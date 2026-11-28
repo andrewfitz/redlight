@@ -521,7 +521,12 @@ try {
     $swatch.Activate()
     [Windows.Forms.Application]::DoEvents()
     $point = $swatch.PointToScreen([Drawing.Point]::new(48, 48))
-    Assert-True ([RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)) 'The primary desktop swatch is not exposed for input.'
+    # Explorer and the tray popup may still be processing activation after Show().
+    # ClickSwatch sends input only after WindowFromPoint confirms this exact HWND.
+    $null = Wait-For 'The primary desktop swatch becomes exposed for input' {
+        [Windows.Forms.Application]::DoEvents()
+        [RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)
+    } { param($clicked) $clicked }
     $null = Wait-For 'Swatch gains focus' {
         [Windows.Forms.Application]::DoEvents()
         [RedlightAcceptance.Native]::GetForegroundWindow()
