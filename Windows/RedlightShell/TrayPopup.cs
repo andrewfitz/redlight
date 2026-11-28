@@ -34,6 +34,8 @@ internal sealed class TrayPopup : IDisposable
         this.panel = panel;
         hwnd = WinRT.Interop.WindowNative.GetWindowHandle(panel);
         root = (FrameworkElement)panel.Content;
+        root.IsTabStop = true;
+        root.UseSystemFocusVisuals = false;
         var presenter = OverlappedPresenter.CreateForToolWindow();
         presenter.SetBorderAndTitleBar(false, false);
         presenter.IsMinimizable = false;
@@ -153,7 +155,9 @@ internal sealed class TrayPopup : IDisposable
 
     private void FocusPanel()
     {
-        if (root.XamlRoot is not null && FocusManager.GetFocusedElement(root.XamlRoot) is null &&
+        // The surface receives Escape and the first Tab without highlighting an action.
+        if (!root.Focus(FocusState.Programmatic) && root.XamlRoot is not null &&
+            FocusManager.GetFocusedElement(root.XamlRoot) is null &&
             FocusManager.FindFirstFocusableElement(root) is Control first)
             first.Focus(FocusState.Programmatic);
     }
