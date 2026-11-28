@@ -16,6 +16,12 @@ namespace RedlightAcceptance
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        private struct Rect
+        {
+            internal int Left, Top, Right, Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         private struct ProcessMachineInformation
         {
             internal ushort Machine;
@@ -176,6 +182,12 @@ namespace RedlightAcceptance
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr window, StringBuilder name, int length);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr window, out Rect bounds);
+
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
         public static extern uint WindowStyle(IntPtr window, int index);
 
@@ -193,6 +205,37 @@ namespace RedlightAcceptance
 
         [DllImport("user32.dll")]
         private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extraInfo);
+
+        public static string DescribeWindow(IntPtr window)
+        {
+            if (window == IntPtr.Zero) return "no window";
+            uint pid;
+            GetWindowThreadProcessId(window, out pid);
+            var title = new StringBuilder(256);
+            var name = new StringBuilder(256);
+            GetWindowText(window, title, title.Capacity);
+            GetClassName(window, name, name.Capacity);
+            Rect bounds;
+            var rect = GetWindowRect(window, out bounds)
+                ? string.Format("({0}, {1})–({2}, {3})", bounds.Left, bounds.Top, bounds.Right, bounds.Bottom)
+                : "unavailable";
+            string image = "unavailable";
+            try
+            {
+                using (var process = System.Diagnostics.Process.GetProcessById((int)pid))
+                    image = ProcessImage(process.Handle);
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            catch (Win32Exception) { }
+            return string.Format("HWND 0x{0:X}, PID {1}, title '{2}', class '{3}', bounds {4}, image '{5}'",
+                window.ToInt64(), pid, title, name, rect, image);
+        }
+
+        public static IntPtr HitWindow(int x, int y)
+        {
+            return WindowFromPoint(new Point { X = x, Y = y });
+        }
 
         public static IntPtr VisibleWindow(uint processId, string title)
         {
@@ -214,7 +257,7 @@ namespace RedlightAcceptance
         public static bool ClickProcess(uint processId, int x, int y)
         {
             uint process;
-            GetWindowThreadProcessId(WindowFromPoint(new Point { X = x, Y = y }), out process);
+            GetWindowThreadProcessId(HitWindow(x, y), out process);
             if (process != processId || !SetCursorPos(x, y)) return false;
             mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
             mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
@@ -294,7 +337,7 @@ namespace RedlightAcceptance
         public static bool ClickSwatch(IntPtr swatch, int x, int y)
         {
             Point previous;
-            if (WindowFromPoint(new Point { X = x, Y = y }) != swatch || !GetCursorPos(out previous))
+            if (HitWindow(x, y) != swatch || !GetCursorPos(out previous))
                 return false;
             if (!SetCursorPos(x, y))
                 return false;

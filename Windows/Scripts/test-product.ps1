@@ -329,6 +329,44 @@ function New-Swatch($Screen, [string]$Title) {
     return $form
 }
 
+function Open-PrimarySwatch($Form, $Screen, $Evidence) {
+    $area = $Screen.WorkingArea
+    $right = [Math]::Max($area.Left, $area.Right - $Form.Width - 44)
+    $bottom = [Math]::Max($area.Top, $area.Bottom - $Form.Height - 44)
+    $locations = @(
+        $Form.Location
+        [Drawing.Point]::new($Form.Left, $bottom)
+        [Drawing.Point]::new([int]($area.Left + ($area.Width - $Form.Width) / 2), $Form.Top)
+        [Drawing.Point]::new($right, $Form.Top)
+    )
+    $Form.Show()
+    $Form.Activate()
+    $Evidence.attempts = [Collections.Generic.List[object]]::new()
+    foreach ($location in $locations) {
+        $Form.Location = $location
+        [Windows.Forms.Application]::DoEvents()
+        $point = $Form.PointToScreen([Drawing.Point]::new(48, 48))
+        Assert-Equal ([Windows.Forms.Screen]::FromPoint($point).DeviceName) $Screen.DeviceName 'Primary swatch click display'
+        $hit = [RedlightAcceptance.Native]::HitWindow($point.X, $point.Y)
+        $observation = [ordered]@{
+            point = "$point"
+            fixture = [RedlightAcceptance.Native]::DescribeWindow($Form.Handle)
+            hit = [RedlightAcceptance.Native]::DescribeWindow($hit)
+            foreground = [RedlightAcceptance.Native]::DescribeWindow([RedlightAcceptance.Native]::GetForegroundWindow())
+        }
+        $Evidence.attempts.Add($observation)
+        if ([RedlightAcceptance.Native]::ClickSwatch($Form.Handle, $point.X, $point.Y)) { return $point }
+    }
+    $null = Wait-For 'The primary desktop swatch becomes exposed for input' {
+        [Windows.Forms.Application]::DoEvents()
+        $observation.hit = [RedlightAcceptance.Native]::DescribeWindow([RedlightAcceptance.Native]::HitWindow($point.X, $point.Y))
+        $observation.foreground = [RedlightAcceptance.Native]::DescribeWindow([RedlightAcceptance.Native]::GetForegroundWindow())
+        $observation.clicked = [RedlightAcceptance.Native]::ClickSwatch($Form.Handle, $point.X, $point.Y)
+        $observation
+    } { param($sample) $sample.clicked }
+    return $point
+}
+
 function Read-IsolationSwatches {
     foreach ($fixture in @($swatch, $secondarySwatch)) {
         $source = if ($fixture -eq $swatch) { $primaryScreen.DeviceName } else { $secondaryScreen.DeviceName }
@@ -517,16 +555,8 @@ try {
     $black.BackColor = [Drawing.Color]::Black
     $black.Bounds = [Drawing.Rectangle]::new(0, 0, 26, 96)
     $swatch.Controls.Add($black)
-    $swatch.Show()
-    $swatch.Activate()
-    [Windows.Forms.Application]::DoEvents()
-    $point = $swatch.PointToScreen([Drawing.Point]::new(48, 48))
-    # Explorer and the tray popup may still be processing activation after Show().
-    # ClickSwatch sends input only after WindowFromPoint confirms this exact HWND.
-    $null = Wait-For 'The primary desktop swatch becomes exposed for input' {
-        [Windows.Forms.Application]::DoEvents()
-        [RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)
-    } { param($clicked) $clicked }
+    $results.capture = [ordered]@{ fixture = [ordered]@{} }
+    $point = Open-PrimarySwatch $swatch $primaryScreen $results.capture.fixture
     $null = Wait-For 'Swatch gains focus' {
         [Windows.Forms.Application]::DoEvents()
         [RedlightAcceptance.Native]::GetForegroundWindow()
@@ -537,7 +567,6 @@ try {
         [Windows.Forms.Application]::DoEvents()
         [int]$swatch.Tag
     } { param($count) $count -gt 0 }
-    $results.capture = [ordered]@{}
     $results.capture.baseline = Wait-For 'Untinted white CAPTUREBLT pixel' { Read-Swatch $swatch } {
         param($pixel) $pixel[0] -ge 248 -and $pixel[1] -ge 248 -and $pixel[2] -ge 248
     }
