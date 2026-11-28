@@ -253,6 +253,7 @@ internal sealed partial class RedlightWindow : Window
         WireAppRuleSlider(color, "color");
         WireAppRuleSlider(whitepoint, "whitepoint");
         WireAppRuleSlider(saturation, "saturation");
+        WireSaturationPreview();
         unavailable = EmberControls.PopoverLabel("", palette.Muted, 11);
         unavailable.TextWrapping = TextWrapping.Wrap;
         AutomationProperties.SetAutomationId(unavailable, "SaturationStatus");
@@ -725,7 +726,10 @@ internal sealed partial class RedlightWindow : Window
         if (updating || !connected)
             return;
         if (!RouteAppRuleLevel(channel, value))
+        {
             pending[channel] = new LevelCommand(channel, value, true);
+            if (channel == "saturation" && saturationPreviewActive) QueueSaturationPreview(value);
+        }
         if (channel == "color")
         {
             if (!palette.HighContrast)
@@ -782,7 +786,7 @@ internal sealed partial class RedlightWindow : Window
         var (key, command) = pending.First();
         pending.Remove(key);
         inFlight.Add(key);
-        await Send(command, key, readStatus: command is not LimitPreviewCommand);
+        await Send(command, key, readStatus: command is not (LimitPreviewCommand or SaturationPreviewCommand));
         if (key.StartsWith("limits-", StringComparison.Ordinal) && !pending.ContainsKey(key))
             editedLimits.Remove(key[7..]);
         if (pending.Count > 0 && !lifetime.IsCancellationRequested)
@@ -1030,7 +1034,7 @@ internal sealed partial class RedlightWindow : Window
         pending.Clear();
         foreach (var (key, command) in batch)
         {
-            var applied = await Send(command, readStatus: command is not LimitPreviewCommand);
+            var applied = await Send(command, readStatus: command is not (LimitPreviewCommand or SaturationPreviewCommand));
             if (key.StartsWith("limits-", StringComparison.Ordinal) && !pending.ContainsKey(key))
                 editedLimits.Remove(key[7..]);
             if (!applied)

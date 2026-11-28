@@ -1,0 +1,43 @@
+using Microsoft.UI.Xaml;
+
+namespace RedlightShell;
+
+internal sealed partial class RedlightWindow
+{
+    private bool saturationPreviewActive;
+    private readonly DispatcherTimer saturationRenewal = new() { Interval = TimeSpan.FromMilliseconds(500) };
+
+    private void WireSaturationPreview()
+    {
+        saturation.SliderInteractionStarted += () =>
+        {
+            if (!connected || capturingAppRuleContext || sliderGestureRule is not null || Bool(status, "saturationEnabled"))
+                return;
+            saturationPreviewActive = true;
+            QueueSaturationPreview(saturation.Value);
+            saturationRenewal.Start();
+        };
+        saturation.SliderInteractionEnded += () =>
+        {
+            if (!saturationPreviewActive) return;
+            saturationPreviewActive = false;
+            saturationRenewal.Stop();
+            QueueSaturationPreview(null);
+        };
+        saturationRenewal.Tick += (_, _) => QueueSaturationPreview(saturation.Value);
+        Closed += (_, _) => saturationRenewal.Stop();
+    }
+
+    private void QueueSaturationPreview(double? value)
+    {
+        const string key = "saturation-preview";
+        if (!value.HasValue) pending.Remove(key);
+        pending[key] = new SaturationPreviewCommand(value);
+        writes.Start();
+    }
+
+    private sealed record SaturationPreviewCommand(double? Value)
+    {
+        public string Command => "saturationPreview";
+    }
+}
