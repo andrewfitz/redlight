@@ -725,7 +725,7 @@ try {
         if ($RequireAutomaticCompositor) {
             Invoke-Control (Wait-Control $window $invertId)
             $inverted = Wait-For 'Automatic inversion activates the primary compositor' { Invoke-Redlight @('status') } {
-                param($s) @($s.outputReports | Where-Object {
+                param($s) !$s.outputError -and @($s.outputReports | Where-Object {
                     $_.key -eq $display.key -and $_.backend -eq 'Windows per-display compositor' -and $_.state -eq 'active'
                 }).Count -eq 1 -and @($s.displays | Where-Object { $_.key -eq $display.key -and $_.inverted }).Count -eq 1
             }
@@ -752,7 +752,7 @@ try {
             $null = Invoke-Redlight @('on')
             Invoke-Control (Wait-Control $window 'SaturationEnabled')
             $saturated = Wait-For 'Automatic saturation activates the primary compositor' { Invoke-Redlight @('status') } {
-                param($s) $s.saturationEnabled -and !$s.fading -and @($s.outputReports | Where-Object {
+                param($s) $s.saturationEnabled -and !$s.fading -and !$s.outputError -and @($s.outputReports | Where-Object {
                     $_.key -eq $display.key -and $_.backend -eq 'Windows per-display compositor' -and $_.state -eq 'active'
                 }).Count -eq 1
             }
@@ -769,7 +769,7 @@ try {
         if ($RequireAutomaticCompositor) {
             Set-Slider $window 'Slider-saturation' 100
             $returned = Wait-For 'Automatic output releases the compositor at neutral saturation' { Invoke-Redlight @('status') } {
-                param($s) $s.saturationEnabled -and $s.saturation.target -eq 100 -and !$s.fading -and
+                param($s) $s.saturationEnabled -and $s.saturation.target -eq 100 -and !$s.fading -and !$s.outputError -and
                     @($s.outputReports | Where-Object {
                         $_.key -eq $display.key -and $_.backend -eq 'Win32 layered overlay' -and $_.state -eq 'inactive'
                     }).Count -eq 1
@@ -1081,18 +1081,29 @@ try {
             param($pixel) $pixel[0] -gt ($pixel[1] + 40) -and $pixel[1] -gt ($pixel[2] + 40)
         }
     }
-    if ($env:REDLIGHT_WINDOWS_MONITOR_COMPOSITOR -eq '1') {
+    if ($RequireAutomaticCompositor -or $env:REDLIGHT_WINDOWS_MONITOR_COMPOSITOR -eq '1') {
         Assert-True ([RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)) 'The compositor capture swatch is not exposed for input.'
         Wait-TrayHidden 'Popup dismisses when the capture swatch is clicked'
         $window = Open-FromTray
         Invoke-Control (Wait-Control $window 'OpenSettings')
         Invoke-Control (Wait-Control $window 'Settings-diagnostics')
-        $null = Wait-Control $window 'UseMonitorCompositor'
+        $compositorSwitch = Wait-Control $window 'UseMonitorCompositor'
+        if ($RequireAutomaticCompositor) {
+            Invoke-Control $compositorSwitch
+            $results.capture.explicitCompositor = Wait-For 'Changing output preferences switches the active layered tint to the compositor' {
+                Invoke-Redlight @('status')
+            } {
+                param($s) $s.outputPreferences.useMonitorCompositor -and $s.on -and !$s.outputError -and
+                    @($s.outputReports | Where-Object {
+                        $_.key -eq $display.key -and $_.backend -eq 'Windows per-display compositor' -and $_.state -eq 'active'
+                    }).Count -eq 1
+            }
+        }
         Invoke-Control (Wait-Control $window 'ExcludeCompositorFromCapture')
         $excluded = Wait-For 'Capture exclusion applies with the compositor active' {
             Invoke-Redlight @('status')
         } {
-            param($s) $s.outputPreferences.excludeCompositorFromCapture -and $s.on -and
+            param($s) $s.outputPreferences.excludeCompositorFromCapture -and $s.on -and !$s.outputError -and
                 @($s.outputReports | Where-Object {
                     $_.key -eq $display.key -and $_.backend -eq 'Windows per-display compositor' -and $_.state -eq 'active'
                 }).Count -eq 1
@@ -1112,12 +1123,26 @@ try {
         }
         Invoke-Control (Wait-Control $window 'ExcludeCompositorFromCapture')
         $null = Wait-For 'Capture exclusion turns off' { Invoke-Redlight @('status') } {
-            param($s) !$s.outputPreferences.excludeCompositorFromCapture
+            param($s) !$s.outputPreferences.excludeCompositorFromCapture -and !$s.outputError
         }
         $null = Wait-For 'Capture includes the tint again' { Read-Swatch $swatch } {
             param($pixel) $pixel[0] -gt ($pixel[1] + 40) -and $pixel[1] -gt ($pixel[2] + 40)
         }
         $results.capture.includedAgainAtUtc = [DateTimeOffset]::UtcNow.ToString('O')
+        if ($RequireAutomaticCompositor) {
+            Invoke-Control (Wait-Control $window 'UseMonitorCompositor')
+            $results.capture.restoredAutomatic = Wait-For 'Restoring automatic output rebuilds the active layered tint' {
+                Invoke-Redlight @('status')
+            } {
+                param($s) $null -eq $s.outputPreferences.useMonitorCompositor -and $s.on -and !$s.outputError -and
+                    @($s.outputReports | Where-Object {
+                        $_.key -eq $display.key -and $_.backend -eq 'Win32 layered overlay' -and $_.state -eq 'active'
+                    }).Count -eq 1
+            }
+            $null = Wait-For 'Restoring automatic output preserves the warm swatch' { Read-Swatch $swatch } {
+                param($pixel) $pixel[0] -gt ($pixel[1] + 40) -and $pixel[1] -gt ($pixel[2] + 40)
+            }
+        }
     }
     if ($secondarySwatch) {
         $secondarySwatch.Show()

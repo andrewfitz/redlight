@@ -678,6 +678,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             }
             catch (Win32Exception error)
             {
+                Close(key);
                 failure ??= error;
                 updated.Add(Report(screen, "error", error.Message));
             }
@@ -778,8 +779,8 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
 
     private void Close(string key)
     {
-        var overlay = overlays[key];
-        overlays.Remove(key);
+        if (!overlays.Remove(key, out var overlay))
+            return;
         surfaces.Remove(overlay.Handle);
         DestroyWindow(overlay.Handle);
     }
