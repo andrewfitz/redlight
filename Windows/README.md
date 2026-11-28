@@ -11,10 +11,11 @@ Run the shared solar tests with `swift test --package-path Packages/RedlightCore
 | [Swift and Win32 probe](ToolchainProbe/README.md) | A native Swift executable loads the matching DLL, checks its ABI, and identifies the process and host architectures. |
 | [Display lab](DisplayLab/README.md) | Enumerate active outputs. Run opt-in, time-bounded ramp tests and record readback and restoration on a selected output. |
 | [Overlay lab](OverlayLab/README.md) | Compare per-monitor swatches, overlay-only output, and a hybrid of a hardware ramp and an overlay. |
+| [Fullscreen matrix lab](MatrixLab/README.md) | Check Magnification API eligibility. A separate, explicitly requested trial tests desaturation across the whole desktop. |
 | [Mac reference ramps](Fixtures/README.md) | Generate digital targets from the production Mac compositor math and current presets. |
 | [WinUI shell](RedlightShell/RedlightShell.csproj) | Launch the native disconnected window on each target architecture. |
 
-The hosted jobs provide native build and software-test coverage. For the release matrix, run on clean Windows 11 24H2 and current-release clients of both architectures. Record the OS build and the actual process architecture. The available physical test PC is AMD64. The existing Windows VM is ARM64. A physical ARM64 panel is still needed for release validation. Test the physical display path on a Snapdragon PC and on an Intel or AMD PC following the [hardware procedure](HARDWARE.md).
+The hosted workflow is configured to build and run software tests on both architectures. The validation script has passed locally in the ARM64 Windows guest. For the release matrix, run on clean Windows 11 24H2 and current-release clients of both architectures. Record the OS build and the actual process architecture. The available physical test PC is AMD64. The existing Windows VM is ARM64. A physical ARM64 panel is still needed for release validation. Test the physical display path on a Snapdragon PC and on an Intel or AMD PC following the [hardware procedure](HARDWARE.md).
 
 ## Initial architecture decisions
 
@@ -24,4 +25,4 @@ The hosted jobs provide native build and software-test coverage. For the release
 - **Data and recovery.** Keep preferences per user. Quit or uninstall may restore only an output with a known baseline and matching session, topology, profile and last-owned ramp. Changing an untouched display would invalidate the release test.
 - **Display feasibility.** A readback or a software swatch prediction is insufficient to certify visible output. Compare deep red, minimum white point and black detail on the panels before selecting the hardware or hybrid backend for a GPU and display mode.
 
-See the [stage plan](../planning/windows/2026-11-27-windows-native-port-plan.md) for dependencies and remaining release criteria.
+See the [build and feasibility results](../planning/windows/2026-11-27-bootstrap-results.md) for measured coverage and the [stage plan](../planning/windows/2026-11-27-windows-native-port-plan.md) for dependencies and release criteria.
