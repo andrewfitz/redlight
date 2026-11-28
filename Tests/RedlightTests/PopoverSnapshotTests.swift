@@ -228,6 +228,8 @@ struct PopoverState {
 
         PopoverState("settings") { $0.manager.applyPreset(3) }
             .showing { $0.menuBarView(page: .settings, MenuBarInitialState(updateAvailable: false)) },
+        PopoverState("settings-kelvin", defaults: ["redlight.colorTempUnit": "kelvin"]) { $0.manager.applyPreset(3) }
+            .showing { $0.menuBarView(page: .settings, MenuBarInitialState(updateAvailable: false)) },
         // As the built app shows it: with the updater's switch, here on.
         PopoverState("settings-automatic-updates") { $0.manager.applyPreset(3) }
             .showing {

@@ -1,0 +1,122 @@
+using System.Runtime.InteropServices;
+
+namespace Redlight.Colorimetry;
+
+internal static unsafe class DxgiDisplay
+{
+    private static readonly Guid FactoryId = new("7b7166ec-21c7-44ae-b21a-c9ae321ae369");
+    private static readonly Guid Output6Id = new("068346e8-aaec-4b84-add7-137f513f77a1");
+    private const int EnumAdaptersSlot = 7;
+    private const int EnumOutputsSlot = 7;
+    private const int GetDesc1Slot = 27;
+    private const uint SdrRgb = 0; // DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+
+    internal readonly record struct Description(DisplayChromaticities Colors, bool Sdr);
+
+    internal static Description? Find(string deviceName)
+    {
+        var id = FactoryId;
+        if (CreateDXGIFactory(ref id, out var factory) < 0)
+            return null;
+
+        try
+        {
+            for (uint adapterIndex = 0; Enumerate(factory, EnumAdaptersSlot, adapterIndex, out var adapter); adapterIndex++)
+            {
+                try
+                {
+                    for (uint outputIndex = 0; Enumerate(adapter, EnumOutputsSlot, outputIndex, out var output); outputIndex++)
+                    {
+                        try
+                        {
+                            if (Describe(output, deviceName) is { } result)
+                                return result;
+                        }
+                        finally
+                        {
+                            Release(output);
+                        }
+                    }
+                }
+                finally
+                {
+                    Release(adapter);
+                }
+            }
+
+            return null;
+        }
+        finally
+        {
+            Release(factory);
+        }
+    }
+
+    internal static bool IsDefaultSrgb(this DisplayChromaticities colors) =>
+        Near(colors.Red, .64, .33) && Near(colors.Green, .30, .60) &&
+        Near(colors.Blue, .15, .06) && Near(colors.White, .3127, .3290);
+
+    private static bool Near(Chromaticity point, double x, double y) =>
+        Math.Abs(point.X - x) < .0005 && Math.Abs(point.Y - y) < .0005;
+
+    private static bool Enumerate(nint instance, int slot, uint index, out nint result)
+    {
+        nint value;
+        var call = (delegate* unmanaged[Stdcall]<nint, uint, nint*, int>)Method(instance, slot);
+        var status = call(instance, index, &value);
+        result = value;
+        return status >= 0 && result != 0;
+    }
+
+    private static Description? Describe(nint output, string deviceName)
+    {
+        nint output6;
+        var id = Output6Id;
+        var query = (delegate* unmanaged[Stdcall]<nint, Guid*, nint*, int>)Method(output, 0);
+        if (query(output, &id, &output6) < 0 || output6 == 0)
+            return null;
+
+        try
+        {
+            OutputDesc1 desc;
+            var getDesc = (delegate* unmanaged[Stdcall]<nint, OutputDesc1*, int>)Method(output6, GetDesc1Slot);
+            if (getDesc(output6, &desc) < 0 || desc.Attached == 0 ||
+                !string.Equals(deviceName, new string(desc.DeviceName), StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            return new(new(new(desc.Red[0], desc.Red[1]), new(desc.Green[0], desc.Green[1]),
+                new(desc.Blue[0], desc.Blue[1]), new(desc.White[0], desc.White[1])), desc.ColorSpace == SdrRgb);
+        }
+        finally
+        {
+            Release(output6);
+        }
+    }
+
+    private static nint Method(nint instance, int index) => (*(nint**)instance)[index];
+
+    private static void Release(nint instance) =>
+        ((delegate* unmanaged[Stdcall]<nint, uint>)Method(instance, 2))(instance);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct OutputDesc1
+    {
+        internal fixed char DeviceName[32];
+        internal fixed int DesktopRect[4];
+        internal int Attached;
+        internal uint Rotation;
+        internal nint Monitor;
+        internal uint BitsPerColor;
+        internal uint ColorSpace;
+        internal fixed float Red[2];
+        internal fixed float Green[2];
+        internal fixed float Blue[2];
+        internal fixed float White[2];
+        internal float MinLuminance;
+        internal float MaxLuminance;
+        internal float MaxFullFrameLuminance;
+    }
+
+    [DllImport("dxgi.dll", ExactSpelling = true)]
+    private static extern int CreateDXGIFactory(ref Guid iid, out nint factory);
+}

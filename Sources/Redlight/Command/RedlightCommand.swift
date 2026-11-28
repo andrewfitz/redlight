@@ -254,7 +254,7 @@ struct Status: Codable, Sendable, Equatable {
     var colorKelvin: Kelvin?
 
     /// A colour temperature in kelvin, nil where the tint is redder than the blackbody curve
-    /// goes (below about 1,000 K).
+    /// goes (below 500 K).
     struct Kelvin: Codable, Sendable, Equatable {
         var set: Double?
         var target: Double?

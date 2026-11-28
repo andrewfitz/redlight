@@ -17,12 +17,46 @@ import Testing
         let y = 1.0, x = 1.5 * p.u / p.v * y, z = (4 - p.u - 10 * p.v) / (2 * p.v) * y
         let back = try #require(KelvinScale.correlatedTemperature(x: x, y: y, z: z))
         #expect(abs(back - 3000) < 5, "\(back)")
-        // Saturated red is far off the curve: no temperature.
-        #expect(KelvinScale.correlatedTemperature(x: 0.41, y: 0.21, z: 0.02) == nil)
+        // sRGB's red primary lies by the curve's red end, at about 990 K.
+        let red = try #require(KelvinScale.correlatedTemperature(x: 0.41, y: 0.21, z: 0.02))
+        #expect(abs(red - 990) < 30, "\(red)")
+        // A saturated green is far off the curve: no temperature.
+        #expect(KelvinScale.correlatedTemperature(x: 0.36, y: 0.72, z: 0.12) == nil)
+    }
+
+    /// Below 1,000 K the curve is summed from Planck's law. It meets Krystek's there, and
+    /// carries on to the deepest red: 1,000 K is x 0.6528, y 0.3444.
+    @Test func theCurveBelowAThousandKelvinMeetsKrystekAndGoesOnToRed() {
+        for t in [900.0, 1_000, 1_500, 2_000, 4_000, 6_500] {
+            let summed = KelvinScale.summedPlanckianUV(t), krystek = KelvinScale.krystekUV(t)
+            #expect(hypot(summed.u - krystek.u, summed.v - krystek.v) < 0.0005, "\(t) K")
+        }
+        let p = KelvinScale.summedPlanckianUV(1_000)
+        let x = 3 * p.u / (2 * p.u - 8 * p.v + 4), y = 2 * p.v / (2 * p.u - 8 * p.v + 4)
+        #expect(abs(x - 0.6528) < 0.001 && abs(y - 0.3444) < 0.001, "\(x), \(y)")
+        // Redder at every step down.
+        var last = KelvinScale.planckianUV(1_000).u
+        for t in stride(from: 990.0, through: 500, by: -10) {
+            let u = KelvinScale.planckianUV(t).u
+            #expect(u > last, "\(t) K")
+            last = u
+        }
+    }
+
+    /// 0% is the display's red primary, and it has a real temperature: lower the wider the
+    /// display's gamut.
+    @Test func zeroPercentIsTheRedPrimarysTemperature() throws {
+        let expected: [(CFString, Double)] = [(CGColorSpace.sRGB, 990), (CGColorSpace.displayP3, 820), (CGColorSpace.itur_2020, 640)]
+        for (name, kelvin) in expected {
+            let scale = KelvinScale(space: try #require(CGColorSpace(name: name)))
+            #expect(scale.kelvins.allSatisfy { $0 != nil }, "\(name)")
+            let bottom = try #require(scale.kelvin(0))
+            #expect(abs(bottom - kelvin) < 30, "\(name): 0% is \(bottom) K")
+        }
     }
 
     /// On an sRGB display Color temp runs from the display's white down the blackbody curve,
-    /// always warmer as it goes, to a red with no temperature.
+    /// always warmer as it goes, to its red primary near 990 K.
     @Test func colorTempOnAnSRGBDisplayRunsFromD65DownTheCurve() throws {
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         let scale = KelvinScale(space: space)
@@ -31,7 +65,8 @@ import Testing
         #expect(abs(top - 6504) < 40, "100% is \(top) K")
         let warm = try #require(scale.kelvin(0.7))
         #expect(abs(warm - 2900) < 150, "70% is \(warm) K")
-        #expect(scale.kelvin(0) == nil, "pure red has a temperature")
+        let red = try #require(scale.kelvin(0))
+        #expect(abs(red - 990) < 30, "0% is \(red) K")
         // Warmer at every step down that has a temperature.
         var last = Double.infinity
         for percent in stride(from: 100, through: 0, by: -1) {
@@ -45,9 +80,9 @@ import Testing
         let scale = KelvinScale(kelvins: (0...100).map { $0 < 20 ? nil : 1000 + Double($0) * 55.37 })
         #expect(scale.text(1) == "6,540 K")
         #expect(scale.text(0.5) == "3,770 K")
-        #expect(scale.text(0.1) == "< 1,000 K")
+        #expect(scale.text(0.1) == "< 500 K")
         #expect(scale.spoken(0.5) == "3770 kelvin")
-        #expect(scale.spoken(0) == "below 1000 kelvin")
+        #expect(scale.spoken(0) == "below 500 kelvin")
         #expect(SliderUnit.kelvin(scale).text(0.5, in: 0...1) == "3,770 K")
         #expect(SliderUnit.percent.text(0.5, in: 0...1) == "50%")
     }
@@ -94,7 +129,7 @@ import Testing
         #expect(try JSONDecoder().decode(Status.self, from: data).colorKelvin?.set == 2900)
         #expect(status.colorKelvin?.text == "2,900 K")
         #expect(Status.Kelvin(set: 2900, target: 1500).text == "2,900 K, target 1,500 K")
-        #expect(Status.Kelvin(set: nil, target: nil).text == "< 1,000 K")
+        #expect(Status.Kelvin(set: nil, target: nil).text == "< 500 K")
         status.colorKelvin = nil
         let older = try JSONEncoder().encode(status)
         #expect(try JSONDecoder().decode(Status.self, from: older).colorKelvin == nil)
