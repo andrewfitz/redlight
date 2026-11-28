@@ -31,7 +31,7 @@ test("Mac CLI discovery keeps the override and original search order", () => {
       "/opt/homebrew/bin/redlight",
       "/usr/local/bin/redlight",
       "/Applications/Redlight.app/Contents/MacOS/Redlight",
-      path.join(home, "Applications/Redlight.app/Contents/MacOS/Redlight"),
+      "/Users/A B/Applications/Redlight.app/Contents/MacOS/Redlight",
     ],
   );
 });
@@ -77,10 +77,17 @@ test("CLI launches from its install directory and preserves arguments containing
   assert.deepEqual(result.args, ["preset", "Warm room", "--json"]);
   assert.equal(await realpath(result.cwd), await realpath(install));
   assert.deepEqual((await client.status()).args, ["status", "--json"]);
-  if (process.platform === "win32") {
-    const standardInstall = new RedlightClient({ environment: { ...environment, REDLIGHT_CLI_PATH: undefined } });
-    assert.equal(await standardInstall.resolveExecutable(), executable);
-  }
+});
+
+test("Windows launches the per-user CLI when the configured override is a directory", {
+  skip: process.platform !== "win32",
+}, async (t) => {
+  const { install, executable, environment } = await cliFixture(t);
+  const invalidOverride = path.join(install, "invalid.exe");
+  await mkdir(invalidOverride);
+  const client = new RedlightClient({ environment: { ...environment, REDLIGHT_CLI_PATH: invalidOverride } });
+  assert.equal(await client.resolveExecutable(), executable);
+  assert.deepEqual((await client.status()).args, ["status", "--json"]);
 });
 
 test("CLI surfaces structured errors and times out a running process", async (t) => {

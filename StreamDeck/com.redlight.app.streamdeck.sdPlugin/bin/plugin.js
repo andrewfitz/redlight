@@ -9285,7 +9285,7 @@ function executableCandidates(platform, environment, home) {
         "/opt/homebrew/bin/redlight",
         "/usr/local/bin/redlight",
         "/Applications/Redlight.app/Contents/MacOS/Redlight",
-        path.join(home, "Applications/Redlight.app/Contents/MacOS/Redlight"),
+        path.posix.join(home, "Applications/Redlight.app/Contents/MacOS/Redlight"),
     ].filter((candidate) => Boolean(candidate));
 }
 async function isExecutable(candidate, platform) {

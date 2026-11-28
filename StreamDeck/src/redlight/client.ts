@@ -142,7 +142,7 @@ export function executableCandidates(
     "/opt/homebrew/bin/redlight",
     "/usr/local/bin/redlight",
     "/Applications/Redlight.app/Contents/MacOS/Redlight",
-    path.join(home, "Applications/Redlight.app/Contents/MacOS/Redlight"),
+    path.posix.join(home, "Applications/Redlight.app/Contents/MacOS/Redlight"),
   ].filter((candidate): candidate is string => Boolean(candidate));
 }
 
