@@ -533,8 +533,9 @@ internal sealed class EmberLevel : StackPanel
         var name = $"{title} {direction} limit";
         var editor = PercentSlider(name, $"EditLimit-{channel}-{direction}");
         editor.Width = 170;
-        editor.Minimum = upper ? low : 0;
-        editor.Maximum = upper ? 100 : high;
+        var pinned = low == high;
+        editor.Minimum = !pinned && upper ? low : 0;
+        editor.Maximum = !pinned && !upper ? high : 100;
         editor.Value = upper ? high : low;
         var read = EmberControls.PopoverLabel(FormatValue(editor.Value), palette.Text, 12, true);
         editor.ValueChanged += (_, args) => read.Text = FormatValue(args.NewValue);
@@ -549,9 +550,10 @@ internal sealed class EmberLevel : StackPanel
         };
         apply.Click += (_, _) =>
         {
-            var value = ClampLimit(upper, editor.Value);
-            SetLocalLimit(upper, value);
-            limitChanging(channel, upper, value);
+            var target = low == high ? EmberSliderMath.ResolvePinned(low, editor.Value - low, upper) : upper;
+            var value = ClampLimit(target, editor.Value);
+            SetLocalLimit(target, value);
+            limitChanging(channel, target, value);
             flyout.Hide();
         };
         flyout.Opened += (_, _) => editor.Focus(FocusState.Programmatic);
