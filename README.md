@@ -502,8 +502,13 @@ True Tone and Night Shift say; nothing in Redlight reads the sensor.
 
 ## Testing
 
+The [macOS regression workflow](.github/workflows/macos-regression.yml) runs the standalone
+shared core and Mac app suites on Apple silicon with Xcode 27.0. Run the same Swift
+tests locally with the project’s locked app dependencies.
+
 ```bash
-swift test
+xcrun swift test --package-path Packages/RedlightCore
+xcrun swift test --only-use-versions-from-resolved-file
 python3 -m unittest discover -s Tools/tests
 ```
 
