@@ -4,6 +4,7 @@ namespace RedlightShell;
 
 internal sealed partial class RedlightWindow
 {
+    private const string SaturationPreviewKey = "saturation-preview";
     private bool saturationPreviewActive;
     private readonly DispatcherTimer saturationRenewal = new() { Interval = TimeSpan.FromMilliseconds(500) };
 
@@ -30,9 +31,9 @@ internal sealed partial class RedlightWindow
 
     private void QueueSaturationPreview(double? value)
     {
-        const string key = "saturation-preview";
-        if (!value.HasValue) pending.Remove(key);
-        pending[key] = new SaturationPreviewCommand(value);
+        if (!value.HasValue)
+            pending.Remove(SaturationPreviewKey);
+        pending[SaturationPreviewKey] = new SaturationPreviewCommand(value);
         writes.Start();
     }
 

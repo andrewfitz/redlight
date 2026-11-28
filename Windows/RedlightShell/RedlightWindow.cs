@@ -449,7 +449,7 @@ internal sealed partial class RedlightWindow : Window
                 inFlight.Remove(writing);
             if (connectionFailed)
                 Disconnect("The Redlight engine is unavailable.");
-            else if (!lifetime.IsCancellationRequested)
+            else if (readStatus && !lifetime.IsCancellationRequested)
                 ApplyStatus();
         }
     }
@@ -736,7 +736,10 @@ internal sealed partial class RedlightWindow : Window
         if (!RouteAppRuleLevel(channel, value))
         {
             pending[channel] = new LevelCommand(channel, value, true);
-            if (channel == "saturation" && saturationPreviewActive) QueueSaturationPreview(value);
+            // A normal saturation write updates the active preview in the host too.
+            // Keep an unsent initial/renewal request current without sending a second IPC per move.
+            if (channel == "saturation" && saturationPreviewActive && pending.ContainsKey(SaturationPreviewKey))
+                pending[SaturationPreviewKey] = new SaturationPreviewCommand(value);
         }
         if (channel == "color")
         {
