@@ -8,6 +8,9 @@ on:
       - 'Package.swift'
       - 'Package.resolved'
       - 'Packages/RedlightCore/**'
+      - 'Sources/Redlight/**'
+      - 'Tests/RedlightTests/**'
+      - 'VERSION'
       - 'StreamDeck/**'
       - 'Windows/**'
   push:
@@ -16,6 +19,9 @@ on:
       - 'Package.swift'
       - 'Package.resolved'
       - 'Packages/RedlightCore/**'
+      - 'Sources/Redlight/**'
+      - 'Tests/RedlightTests/**'
+      - 'VERSION'
       - 'StreamDeck/**'
       - 'Windows/**'
 
@@ -26,7 +32,7 @@ jobs:
   native-smoke:
     name: ${{ matrix.architecture }} on ${{ matrix.image }}
     runs-on: ${{ matrix.image }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -57,11 +63,21 @@ jobs:
         with:
           dotnet-version: 10.0.x
           architecture: ${{ matrix.architecture }}
-      - name: Run native smoke checks
+      - name: Validate and package native Redlight
+        id: validation
         env:
           REDLIGHT_VALIDATION_ARCH: ${{ matrix.architecture }}
         run: |
           ./Windows/Scripts/test-windows.ps1 -Architecture $env:REDLIGHT_VALIDATION_ARCH -BuildDirectory (Join-Path $env:RUNNER_TEMP 'redlight-validation')
+      - name: Upload native Redlight package and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Redlight-win-${{ matrix.architecture }}
+          path: |
+            ${{ steps.validation.outputs.product-directory }}/*.zip
+            ${{ steps.validation.outputs.product-directory }}/*.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
 
   stream-deck:
     name: Stream Deck ${{ matrix.architecture }} on ${{ matrix.image }}

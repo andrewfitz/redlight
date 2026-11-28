@@ -1,5 +1,7 @@
 # Redlight
 
+For Windows 11 on AMD64 or ARM64, see the [Windows app and installation guide](Windows/README.md). The features described below apply to the Mac app.
+
 A Mac app that filters blue light from your screen and reduces brightness without PWM, following the circadian rhythm of your day. A modern alternative to f.lux, Iris and Night Shift.
 
 A macOS menu bar app with independent control of each display, including Sidecar iPads. Auto follows the local sun. Control it from
@@ -142,9 +144,9 @@ Under **Units** in Settings, **Show color temp as** switches Color Temp and its 
 between a percent and kelvin. Kelvin is worked out for your display, not looked up in a table: Redlight
 takes the colour it sends the display at each setting through the display's own ColorSync
 profile and finds the nearest colour temperature on the blackbody curve. 100% is the
-display's own white, which is D65, about 6,500 K, on standard and Apple displays. The tint
-stays close to that curve down to about 1,000 K; nearer pure red it is redder than any
-colour temperature, and reads “< 1,000 K”. The command line takes kelvin too
+display's own white, which is D65, about 6,500 K, on standard and Apple displays. 0% is the
+display's red primary, near the curve's red end: about 990 K on an sRGB display, 820 K on
+Display P3 and lower on wider-gamut displays. The command line takes kelvin too
 (`redlight color 3400K`, `redlight limits color 1200K 5000K`), and `redlight status` shows
 it beside the percent.
 

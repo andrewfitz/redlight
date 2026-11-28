@@ -1,28 +1,71 @@
-# Windows development
+# Redlight for Windows
 
-The port targets Windows 11 24H2 and later. ARM64 and x64 (AMD64) ship together. The current tools support development and physical testing. The Windows application does not yet control a desktop filter.
+Redlight runs in the Windows notification area. The panel gives you a switch for each display, Auto and Manual modes, Color Temp, White Point, optional Saturation, Pause, Peek, and the Day, Warm, Sunset, Night and Late presets. Settings includes per-app rules, keyboard shortcuts, and the solar schedule.
 
-## Build and test
+## Install and try it
 
-Run the shared solar tests with `swift test --package-path Packages/RedlightCore`. On Windows, use [the validation script](Scripts/test-windows.ps1) to exercise the native toolchain and build targets for the host architecture. Set its build directory to a volume with room for the SDK outputs.
+Use Windows 11 version 24H2 (build 26100) or later. Choose the **win-x64** ZIP for an AMD or Intel PC and **win-arm64** for a Windows on Arm PC. Extract the entire archive. Open **Install-Redlight.cmd** to install for the current user, then open **Redlight** from Start. For portable use, open **RedlightShell.exe** inside the extracted folder. Both modes use the same preferences.
 
-| Component | What to verify |
+On first launch, turn on a display and choose **Manual → Warm** to see the effect. Adjust **Color Temp** and **White Point** independently. **Pause** temporarily removes the tint and dimming, and **Resume** reapplies your settings. **Peek** removes the tint and dimming for four seconds. Close the panel to keep the filter running. Click the tray icon to open it again. **Quit** in the tray menu stops the host and releases its display effects.
+
+In **Auto**, choose a location in Settings. You can enter coordinates or ask Windows for device location. Set **Deepest by** or **Clear by** if the schedule should accommodate your sleep times. The Windows host calls the same Swift routines as the Mac app for the sun position, bedtime and wake ramps, and learned settings.
+
+### Keyboard shortcuts
+
+Open **Settings → Keyboard shortcuts** to record a binding or apply the suggested shortcuts. Tap your Pause shortcut to pause or resume. Hold it to peek at the original screen until you release it. Hold a Color Temp or White Point adjustment shortcut to repeat it. The on-screen indicator shows the new value.
+
+### Command line
+
+Run these examples in PowerShell from the installed or extracted folder. An installation lives in `%LOCALAPPDATA%\Programs\Redlight`.
+
+```powershell
+.\redlight.exe on
+.\redlight.exe preset warm
+.\redlight.exe color 70
+.\redlight.exe whitepoint 80
+.\redlight.exe display list --json
+.\redlight.exe pause 5
+.\redlight.exe resume
+.\redlight.exe --help
+```
+
+The CLI, panel, tray, and global shortcuts control a single background host in your desktop session. Preferences live in `%LOCALAPPDATA%\Redlight\State`. To upgrade, run setup from a freshly extracted ZIP. To uninstall, use Windows **Settings → Apps → Installed apps**. Uninstall preserves your preferences.
+
+### Emergency display reset
+
+If an SDR gamma ramp makes the desktop unreadable, press **Windows+R**, enter `"%LOCALAPPDATA%\Programs\Redlight\redlight.exe" reset --force`, and press **Enter**. For a portable copy, use the full path to the extracted `redlight.exe`.
+
+The command works with Redlight closed. If the engine is running, it shuts down before the reset. The command checks every active display source on the unlocked local desktop and applies only to confirmed SDR paths. It prefers a matching captured calibration and otherwise applies a linear ramp, which may temporarily replace custom calibration. Run it in PowerShell for per-display results or add `--json` for machine-readable results. Redlight keeps your preferences and resumes normal operation when you reopen it. Quit and uninstall restore only display state that Redlight still owns.
+
+## Windows display behavior
+
+| Feature | Windows implementation and limits |
 | --- | --- |
-| [Swift and Win32 probe](ToolchainProbe/README.md) | A native Swift executable loads the matching DLL, checks its ABI, and identifies the process and host architectures. |
-| [Display lab](DisplayLab/README.md) | Enumerate active outputs. Run opt-in, time-bounded ramp tests and record readback and restoration on a selected output. |
-| [Overlay lab](OverlayLab/README.md) | Compare per-monitor swatches, overlay-only output, and a hybrid of a hardware ramp and an overlay. |
-| [Fullscreen matrix lab](MatrixLab/README.md) | Check Magnification API eligibility. A separate, explicitly requested trial tests desaturation across the whole desktop. |
-| [Mac reference ramps](Fixtures/README.md) | Generate digital targets from the production Mac compositor math and current presets. |
-| [WinUI shell](RedlightShell/RedlightShell.csproj) | Launch the native disconnected window on each target architecture. |
+| Per-display controls | The host enumerates active displays and reports which Windows backend it can use for each one. A mirrored output may share a single source with another display. |
+| Color and white point | Windows can composite the effect per display. An optional SDR gamma-ramp path uses the Mac tone curve and checks ownership before restoring calibration. Drivers can reject ramp updates. The layered-window fallback approximates warmth and dimming. |
+| Saturation and invert | Available on eligible native color-transform paths. Settings reports the active output path and its capabilities. The optional desktop-wide transform requires all active displays to use the same settings. |
+| Kelvin | Uses a supported Windows color profile or usable SDR display chromaticities. Generic virtual displays can lack enough information for a Kelvin reading. Percent controls remain available. |
+| HDR and capture | An SDR VM can test digital output and restoration. HDR tone mapping, exclusive fullscreen, protected content, physical panel appearance, and which capture apps include the tint depend on the active graphics path. The Mac guarantee for screenshots and recordings is specific to macOS. |
+| Platform integration | Windows provides its own notification icon, Windows global hotkeys, executable-based foreground app rules, per-user startup, CLI, and update checks. Sidecar, Siri, Apple Shortcuts, Control Center and Sparkle belong to the Mac build. |
 
-The hosted workflow is configured to build and run software tests on both architectures. The validation script has passed locally in the ARM64 Windows guest. For the release matrix, run on clean Windows 11 24H2 and current-release clients of both architectures. Record the OS build and the actual process architecture. The available physical test PC is AMD64. The existing Windows VM is ARM64. A physical ARM64 panel is still needed for release validation. Test the physical display path on a Snapdragon PC and on an Intel or AMD PC following the [hardware procedure](HARDWARE.md).
+## Build and verify
 
-## Initial architecture decisions
+The native build requires Swift, the .NET 10 SDK, Visual Studio 2022 or newer with the C++ tools, CMake 3.27 or newer, and the Windows 11 10.0.26100.0 SDK. Run the validation script in PowerShell 7 on the matching host architecture. Supply an external build directory for the SDK outputs and self-contained packages.
 
-- **Packaging.** Use unpackaged WinUI with a self-contained deployment for the development build. The proposed release is a signed per-user installer carrying the matching Swift engine, CLI, WinUI runtime and native bridge in the same version. Validate installation and update on a clean VM before adopting an installer for release.
-- **Process ownership.** Plan one display writer in the interactive user session. It owns the display notifications and tray. A separate WinUI process owns the flyout and settings. The disconnected shell can be tested independently. Measure memory and tray activation latency before deciding whether to keep the shell resident.
-- **Native interop.** Share deterministic behavior in Swift. Keep Win32 and DXGI calls that involve device handles or COM lifetimes in a narrow native adapter. Test the C ABI on ARM64 and x64 with the toolchain probe.
-- **Data and recovery.** Keep preferences per user. Quit or uninstall may restore only an output with a known baseline and matching session, topology, profile and last-owned ramp. Changing an untouched display would invalidate the release test.
-- **Display feasibility.** A readback or a software swatch prediction is insufficient to certify visible output. Compare deep red, minimum white point and black detail on the panels before selecting the hardware or hybrid backend for a GPU and display mode.
+```powershell
+.\Windows\Scripts\test-windows.ps1 -Architecture arm64 -BuildDirectory D:\RedlightBuild
+```
 
-See the [build and feasibility results](../planning/windows/2026-11-27-bootstrap-results.md) for measured coverage and the [stage plan](../planning/windows/2026-11-27-windows-native-port-plan.md) for dependencies and release criteria.
+Quit any running Redlight instance, then run the interactive suite with Windows PowerShell on an unlocked desktop against the packaged shell. It operates a dedicated test profile and exercises UI Automation, IPC, visible color swatches, restoration and relaunch.
+
+```powershell
+powershell.exe -NoProfile -STA -File Windows/Scripts/test-product.ps1 -Executable D:\RedlightBuild\package\RedlightShell.exe -Architecture ARM64 -EvidencePath D:\RedlightBuild\product.json
+```
+
+Replace the example executable path with the path to the packaged shell. The build script writes each run’s package under `Product/<run-id>` within the build directory. For an x64 package running under emulation, pass `-Architecture x64 -HostArchitecture ARM64`. Use the [physical display procedure](HARDWARE.md) to qualify a GPU and monitor. The [HDR profile lab](MhcLab/README.md) documents how to validate an MHC2 profile on a measured display. The [Mac reference fixtures](Fixtures/README.md), [original feasibility results](../planning/windows/2026-11-27-bootstrap-results.md), and [staged port plan](../planning/windows/2026-11-27-windows-native-port-plan.md) cover the engineering background.
+
+To test the installer, sign in to a disposable Windows account with no Redlight installation and run the following against the ZIP. The test exercises installation, upgrade, unrelated-file preservation, and uninstall.
+
+```powershell
+powershell.exe -NoProfile -File Windows/Scripts/test-install.ps1 -Archive D:\RedlightBuild\Redlight-2.0.0-win-arm64.zip -EvidencePath D:\RedlightBuild\installer.json
+```

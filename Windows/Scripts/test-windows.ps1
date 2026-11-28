@@ -5,8 +5,9 @@
 .DESCRIPTION
     Install native Swift, the .NET 10 SDK, CMake 3.27 or newer, and Visual Studio
     2022 or newer with the host C++ toolset and the Windows 11 10.0.26100.0 SDK.
-    The script runs CPU tests and inspects built binaries. Use the elapsed times
-    to compare repeated build and test runs on the same machine.
+    Runs noninteractive tests, publishes a native self-contained Redlight package,
+    and exercises the packaged CLI with an isolated profile. Run test-product.ps1
+    separately in a desktop session with the published shell.
 .EXAMPLE
     ./Windows/Scripts/test-windows.ps1 -Architecture arm64 -BuildDirectory D:/redlight-validation
 #>
@@ -14,7 +15,9 @@
 param(
     [ValidateSet('x64', 'arm64')]
     [string] $Architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant(),
-    [string] $BuildDirectory
+    [string] $BuildDirectory,
+    [string] $SwiftRuntimeDirectory,
+    [string] $NuGetSource
 )
 
 Set-StrictMode -Version Latest
@@ -83,6 +86,78 @@ function Test-NativeLab {
     Invoke-Timed "$Name noninteractive tests" {
         Invoke-Checked ctest @('--test-dir', $labBuild, '-C', 'Release', '--output-on-failure',
             '--no-tests=error', '-R', $TestPattern)
+    }
+}
+
+function Test-ManagedProject {
+    param([string] $Name, [string] $Project)
+    Invoke-Timed $Name {
+        $projectPath = Join-Path $repository "Windows/$Project/$Project.csproj"
+        $artifacts = Join-Path $buildRoot $Project
+        $options = @($projectPath, '-c', 'Release', '--artifacts-path', $artifacts)
+        if ($NuGetSource) {
+            Invoke-Checked $dotnetExecutable @('restore', $projectPath, '--artifacts-path', $artifacts,
+                '--source', $NuGetSource, '-p:NuGetAudit=false')
+            $options += '--no-restore'
+        }
+        Invoke-Checked $dotnetExecutable (@('run', '--project') + $options)
+    }
+}
+
+function Test-PackagedCli {
+    param([string] $PackageRoot, [string] $Version)
+    $cli = Join-Path $PackageRoot 'redlight.exe'
+    $previousProfile = $env:REDLIGHT_PROFILE_DIR
+    $previousPath = $env:Path
+    try {
+        $env:REDLIGHT_PROFILE_DIR = Join-Path $buildRoot ("cli-profile-" + [Guid]::NewGuid().ToString('N'))
+        $env:Path = "$env:SystemRoot/System32;$env:SystemRoot"
+        $actualVersion = (Invoke-Checked $cli @('--version') | Out-String).Trim()
+        if ($actualVersion -ne $Version) { throw "Expected CLI version $Version, got $actualVersion." }
+        foreach ($command in @(@('status'), @('peek', 'on'), @('status'))) {
+            $status = Invoke-Checked $cli ($command + '--json') | Out-String | ConvertFrom-Json -AsHashtable
+            if ($status['running'] -isnot [bool] -or $status['running']) {
+                throw "Expected an offline JSON status after '$($command -join ' ')'."
+            }
+        }
+        $errorOutput = & $cli color 101 --json 2>&1
+        $exitCode = $LASTEXITCODE
+        $diagnostic = $errorOutput | Out-String | ConvertFrom-Json -AsHashtable
+        if ($exitCode -ne 1 -or $diagnostic['v'] -ne 9 -or
+            $diagnostic['ok'] -isnot [bool] -or $diagnostic['ok'] -or
+            $diagnostic['error']['code'] -ne 'invalidInput') {
+            throw "Expected a version 9 invalidInput diagnostic and exit code 1, got $exitCode. $errorOutput"
+        }
+        if (Test-Path -LiteralPath $env:REDLIGHT_PROFILE_DIR) {
+            throw 'Passive CLI commands unexpectedly created a profile.'
+        }
+    } finally {
+        $env:REDLIGHT_PROFILE_DIR = $previousProfile
+        $env:Path = $previousPath
+    }
+}
+
+function Test-PackagedAutomation {
+    param([string] $PackageRoot, [string[]] $RuntimeFiles)
+    $projectName = 'Redlight.Automation.Tests'
+    $projectPath = Join-Path $repository "Windows/$projectName/$projectName.csproj"
+    $artifacts = Join-Path $buildRoot $projectName
+    $testDirectory = Join-Path $artifacts 'app'
+    $options = @('publish', $projectPath, '-c', 'Release', '--artifacts-path', $artifacts, '-o', $testDirectory)
+    if ($NuGetSource) { $options += @('--source', $NuGetSource, '-p:NuGetAudit=false') }
+    Invoke-Checked $dotnetExecutable $options
+    foreach ($file in @('RedlightAutomation.dll') + $RuntimeFiles) {
+        $destination = Join-Path $testDirectory $file
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+        Copy-Item -LiteralPath (Join-Path $PackageRoot $file) -Destination $destination
+    }
+
+    $previousPath = $env:Path
+    try {
+        $env:Path = "$env:SystemRoot/System32;$env:SystemRoot"
+        Invoke-Checked $dotnetExecutable @((Join-Path $testDirectory "$projectName.dll"))
+    } finally {
+        $env:Path = $previousPath
     }
 }
 
@@ -194,8 +269,14 @@ Write-Host $swiftVersion.Trim()
 if ($swiftVersion -notmatch [regex]::Escape($swiftTriple)) {
     throw "Swift must target $swiftTriple."
 }
-Assert-NativeExecutable (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
-$dotnetVersion = (Invoke-Checked dotnet @('--version') | Out-String).Trim()
+if ($SwiftRuntimeDirectory) {
+    $SwiftRuntimeDirectory = (Resolve-Path -LiteralPath $SwiftRuntimeDirectory).Path
+    $env:Path = "$SwiftRuntimeDirectory;$env:Path"
+}
+
+$dotnetExecutable = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
+Assert-NativeExecutable $dotnetExecutable
+$dotnetVersion = (Invoke-Checked $dotnetExecutable @('--version') | Out-String).Trim()
 Write-Host ".NET SDK $dotnetVersion"
 if ($dotnetVersion -notmatch '^10\.') { throw 'Select a .NET 10 SDK on PATH.' }
 
@@ -206,25 +287,69 @@ try {
             '--parallel', '--scratch-path', (Join-Path $buildRoot 'Swift'))
     }
 
-    Invoke-Timed 'Swift and C native toolchain probe' {
+    $probeResult = Invoke-Timed 'Swift and C native toolchain probe' {
         $probe = Join-Path $repository 'Windows/ToolchainProbe/Invoke-ToolchainProbe.ps1'
-        Invoke-Checked (Join-Path $PSHOME 'pwsh.exe') @(
+        $probeOptions = @(
             '-NoProfile', '-NonInteractive', '-File', $probe, '-Architecture', $Architecture,
             '-BuildDirectory', (Join-Path $buildRoot 'ToolchainProbe'))
+        if ($SwiftRuntimeDirectory) { $probeOptions += @('-RuntimeDirectory', $SwiftRuntimeDirectory) }
+        $probeJson = Invoke-Checked (Join-Path $PSHOME 'pwsh.exe') $probeOptions | Out-String
+        Set-Content -LiteralPath (Join-Path $buildRoot 'toolchain-probe.json') -Value $probeJson
+        $probeJson | ConvertFrom-Json -AsHashtable
     }
+    $SwiftRuntimeDirectory = $probeResult['runtime']['sourceDirectory']
 
     Test-NativeLab 'DisplayLab' @('redlight-display-lab', 'display_lab_probe_tests') '^display_lab_probe_tests$'
     Test-DisplayInventoryArchitecture
     Test-NativeLab 'OverlayLab' @('redlight-overlay-lab', 'overlay-math-tests') '^overlay-(math|prediction)$'
     Test-NativeLab 'MatrixLab' @('redlight-matrix-lab', 'matrix-policy-tests') '^matrix-policy$'
+    Test-NativeLab 'Redlight.Gpu' @('redlight-gpu-tests', 'redlight-capture-probe') '^shader-warp$'
 
-    Invoke-Timed 'WinUI shell publish' {
-        $shellBuild = Join-Path $buildRoot 'RedlightShell'
-        $publishPath = Join-Path $shellBuild 'publish'
-        Invoke-Checked dotnet @('publish', 'Windows/RedlightShell/RedlightShell.csproj', '-c', 'Release',
-            "-p:Platform=$platform", '-r', "win-$Architecture", '-o', $publishPath,
-            "-p:BaseIntermediateOutputPath=$shellBuild/obj/", "-p:BaseOutputPath=$shellBuild/bin/")
-        Assert-NativeExecutable (Join-Path $publishPath 'RedlightShell.exe')
+    Test-ManagedProject 'Colorimetry and shared fixtures' 'Redlight.Colorimetry.Tests'
+    Test-ManagedProject 'MHC2 ICC profile fixtures' 'MhcLab.Tests'
+    Test-ManagedProject 'Gamma ownership and Mac fixtures' 'Redlight.GammaTests'
+    Test-ManagedProject 'Product tint and desktop matrix policy' 'Redlight.Output.Tests'
+    Test-ManagedProject 'Engine state, rules and persistence' 'Redlight.Engine.Tests'
+    Test-ManagedProject 'CLI and command protocol' 'Redlight.IpcTests'
+    Test-ManagedProject 'Shortcut and presentation policy' 'Redlight.Services.Tests'
+    Test-ManagedProject 'Update policy' 'Redlight.UpdateTests'
+
+    $automationOutput = Join-Path $buildRoot 'Automation'
+    Invoke-Timed 'Production Swift automation build and policy tests' {
+        $automationOptions = @{ Architecture = $Architecture; OutputDirectory = $automationOutput; Test = $true }
+        & (Join-Path $PSScriptRoot 'build-automation.ps1') @automationOptions
+        Assert-NativeExecutable (Join-Path $automationOutput 'RedlightAutomation.dll')
+    }
+
+    $productOutput = Join-Path $buildRoot "Product/$([Guid]::NewGuid().ToString('N'))"
+    $version = (Get-Content -LiteralPath (Join-Path $repository 'VERSION') -Raw).Trim()
+    $packageRoot = Join-Path $productOutput "Redlight-$version-win-$Architecture"
+    Invoke-Timed 'Publish native WinUI, host, CLI and runtime package' {
+        $packageOptions = @{
+            Architecture = $Architecture
+            OutputDirectory = $productOutput
+            AutomationLibrary = Join-Path $automationOutput 'RedlightAutomation.dll'
+            SwiftRuntimeDirectory = $SwiftRuntimeDirectory
+            Dotnet = $dotnetExecutable
+        }
+        if ($NuGetSource) { $packageOptions.NuGetSource = $NuGetSource }
+        & (Join-Path $PSScriptRoot 'package-redlight.ps1') @packageOptions
+        $archive = "$packageRoot.zip"
+        $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+        $checksum = (Get-Content -LiteralPath "$archive.sha256" -Raw).Trim()
+        if ($checksum -cne "$digest  $(Split-Path -Leaf $archive)") {
+            throw "Checksum mismatch for $archive."
+        }
+    }
+    Invoke-Timed 'Packaged CLI offline JSON contract' {
+        Test-PackagedCli $packageRoot $version
+    }
+    Invoke-Timed 'Packaged Swift runtime and managed automation ABI' {
+        $runtimeFiles = @($probeResult['runtime']['runtimeFiles'] | ForEach-Object { $_['name'] })
+        Test-PackagedAutomation $packageRoot $runtimeFiles
+    }
+    if ($env:GITHUB_OUTPUT) {
+        Add-Content -LiteralPath $env:GITHUB_OUTPUT "product-directory=$productOutput"
     }
 } finally {
     Pop-Location

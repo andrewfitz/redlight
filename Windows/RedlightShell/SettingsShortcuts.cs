@@ -1,0 +1,266 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Input;
+using Windows.System;
+using Windows.UI.Core;
+
+namespace RedlightShell;
+
+internal sealed partial class SettingsPage
+{
+    private static readonly (string Id, string Label)[] ShortcutActions =
+    [
+        ("Toggle", "Turn Redlight on or off"),
+        ("TogglePause", "Pause or resume Redlight"),
+        ("Warmer", "Warmer"),
+        ("Cooler", "Cooler"),
+        ("Dimmer", "Dimmer white point"),
+        ("Brighter", "Brighter white point"),
+        ("ToggleAppearance", "Toggle light and dark appearance"),
+        ("ToggleAdaptive", "Toggle Auto and Manual"),
+        ("PresetDay", "Day preset"),
+        ("PresetWarm", "Warm preset"),
+        ("PresetSunset", "Sunset preset"),
+        ("PresetNight", "Night preset"),
+        ("PresetLate", "Late preset"),
+    ];
+
+    private static readonly (string Name, int Code)[] ShortcutKeys =
+        Enumerable.Range('A', 26).Select(code => (((char)code).ToString(), code))
+            .Concat(Enumerable.Range('0', 10).Select(code => (((char)code).ToString(), code)))
+            .Concat(Enumerable.Range(1, 24).Where(number => number != 12).Select(number => ($"F{number}", 111 + number)))
+            .Concat(new (string, int)[]
+            {
+                ("Left", 0x25), ("Up", 0x26), ("Right", 0x27), ("Down", 0x28),
+                ("Home", 0x24), ("End", 0x23), ("Page Up", 0x21), ("Page Down", 0x22),
+                ("Left bracket", 0xDB), ("Right bracket", 0xDD), ("Minus", 0xBD), ("Equals", 0xBB),
+                ("Comma", 0xBC), ("Period", 0xBE), ("Space", 0x20),
+            }).ToArray();
+
+    private static readonly (string Name, int Flag)[] ShortcutModifiers =
+        [("Ctrl", 2), ("Alt", 1), ("Shift", 4), ("Windows", 8)];
+
+    private bool shortcutRecording;
+    private bool cancelRecording;
+    private Func<Task>? finishRecording;
+
+    public async void CancelShortcutRecording()
+    {
+        cancelRecording = true;
+        if (finishRecording is { } finish)
+            await finish();
+    }
+
+    private void BuildShortcuts()
+    {
+        var panel = Card("Global shortcuts");
+        if (Field(status, "hotkeys").ValueKind != JsonValueKind.Array)
+        {
+            panel.Children.Add(Body("The engine did not report Windows shortcut registration."));
+            return;
+        }
+
+        panel.Children.Add(Body("Tap Pause to pause or resume. Hold it to temporarily remove the tint."));
+        panel.Children.Add(CommandButton("Use suggested shortcuts", "HotkeysSuggested",
+            () => new { command = "useSuggestedHotkeys" }));
+        if (Value(status, "hotkeyError") is { } errorMessage)
+            panel.Children.Add(Body(errorMessage));
+        var bindings = Items(status, "hotkeys").ToArray();
+        if (bindings.Length != 0)
+            panel.Children.Add(CommandButton("Clear all shortcuts", "HotkeysClearAll",
+                () => new { command = "setHotkeys", bindings = Array.Empty<object>() }));
+        var failures = Items(status, "hotkeyFailures").ToArray();
+        foreach (var (id, label) in ShortcutActions)
+        {
+            var binding = bindings.FirstOrDefault(item => Value(item, "action")?.Equals(id, StringComparison.OrdinalIgnoreCase) == true);
+            var modifiers = (int)(Number(binding, "modifiers") ?? 0);
+            var key = (int)(Number(binding, "virtualKey") ?? 0);
+            var failure = failures.FirstOrDefault(item =>
+                Value(Field(item, "binding"), "action")?.Equals(id, StringComparison.OrdinalIgnoreCase) == true);
+            var reason = Value(failure, "reason");
+            var detail = key == 0 ? "Unassigned" : DescribeShortcut(modifiers, key);
+            var caption = reason is null ? $"{label} · {detail}" : $"{label} · {detail} (registration failed)";
+            var options = new StackPanel { Spacing = 8 };
+            var editor = new Expander
+            {
+                Header = caption,
+                Content = options,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(editor, $"Hotkey-{id}");
+            if (!string.IsNullOrWhiteSpace(reason))
+                options.Children.Add(Body(reason));
+
+            var checkboxes = ShortcutModifiers.Select(modifier =>
+                new CheckBox { Content = modifier.Name, IsChecked = (modifiers & modifier.Flag) != 0 }).ToArray();
+            var modifierRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            foreach (var check in checkboxes)
+            {
+                check.MinWidth = 0;
+                modifierRow.Children.Add(check);
+            }
+            options.Children.Add(modifierRow);
+
+            var keyIndex = Array.FindIndex(ShortcutKeys, choice => choice.Code == key);
+            var keyChoice = Choice("Key", $"Hotkey-{id}-key", ShortcutKeys.Select(choice => choice.Name).ToArray(), keyIndex);
+            options.Children.Add(keyChoice);
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            actions.Children.Add(CommandButton("Assign", $"Hotkey-{id}-assign", () =>
+            {
+                var flags = 0;
+                for (var index = 0; index < checkboxes.Length; index++)
+                {
+                    if (checkboxes[index].IsChecked == true)
+                        flags |= ShortcutModifiers[index].Flag;
+                }
+
+                int keyCode = keyChoice.SelectedIndex < 0 ? 0 : ShortcutKeys[keyChoice.SelectedIndex].Code;
+                if (!ValidShortcut(flags, keyCode))
+                {
+                    Report("Choose a key with Ctrl, Alt, or Windows. F13 through F19 can be used alone.");
+                    return null;
+                }
+
+                return new { command = "setHotkey", action = id, modifiers = flags, virtualKey = keyCode };
+            }, $"Assign shortcut for {label}"));
+            if (key != 0)
+                actions.Children.Add(CommandButton("Clear", $"Hotkey-{id}-clear",
+                    () => new { command = "setHotkey", action = id }, $"Clear shortcut for {label}"));
+            var record = EmberControls.Button(palette, "Record", $"Hotkey-{id}-record", $"Record shortcut for {label}");
+            record.Click += async (_, _) =>
+            {
+                if (finishRecording is { } finish)
+                    await finish();
+                else if (!shortcutRecording)
+                    await RecordShortcut(record, id);
+            };
+            actions.Children.Insert(0, record);
+            options.Children.Add(actions);
+            panel.Children.Add(editor);
+        }
+    }
+
+    private async Task RecordShortcut(Button record, string action)
+    {
+        shortcutRecording = true;
+        cancelRecording = false;
+        try
+        {
+            if (!await Execute(new { command = "setHotkeyRecording", value = true }))
+                return;
+            if (cancelRecording || !record.IsLoaded || !record.Focus(FocusState.Programmatic))
+            {
+                await send(new { command = "setHotkeyRecording", value = false });
+                return;
+            }
+
+            string originalName = AutomationProperties.GetName(record);
+            record.Content = "Press shortcut (Esc to cancel)";
+            AutomationProperties.SetName(record, "Recording shortcut. Press keys, or press Escape to cancel.");
+            var timer = DispatcherQueue.CreateTimer();
+            timer.Interval = TimeSpan.FromSeconds(12);
+            timer.IsRepeating = false;
+            bool finishing = false;
+            KeyEventHandler? keyHandler = null;
+
+            async Task Finish(object? assignment = null)
+            {
+                if (finishing)
+                    return;
+                finishing = true;
+                timer.Stop();
+                if (keyHandler is not null)
+                    record.RemoveHandler(KeyDownEvent, keyHandler);
+                record.Unloaded -= OnUnloaded;
+                record.LostFocus -= OnUnloaded;
+                record.Content = "Record";
+                AutomationProperties.SetName(record, originalName);
+                try
+                {
+                    if (assignment is not null)
+                        await Execute(assignment);
+                }
+                finally
+                {
+                    await send(new { command = "setHotkeyRecording", value = false });
+                    finishRecording = null;
+                    shortcutRecording = false;
+                }
+            }
+
+            async void OnUnloaded(object sender, RoutedEventArgs args) => await Finish();
+
+            async void OnKey(object sender, KeyRoutedEventArgs args)
+            {
+                args.Handled = true;
+                var key = args.Key;
+                if (args.KeyStatus.WasKeyDown || key is VirtualKey.Control or VirtualKey.Shift or VirtualKey.Menu
+                    or VirtualKey.LeftWindows or VirtualKey.RightWindows or VirtualKey.LeftControl or VirtualKey.RightControl
+                    or VirtualKey.LeftMenu or VirtualKey.RightMenu or VirtualKey.LeftShift or VirtualKey.RightShift)
+                    return;
+
+                int flags = (Down(VirtualKey.Menu) ? 1 : 0) | (Down(VirtualKey.Control) ? 2 : 0)
+                    | (Down(VirtualKey.Shift) ? 4 : 0)
+                    | (Down(VirtualKey.LeftWindows) || Down(VirtualKey.RightWindows) ? 8 : 0);
+                if (flags == 0 && key == VirtualKey.Escape)
+                {
+                    await Finish();
+                    return;
+                }
+                if (flags is 0 or 4 && key == VirtualKey.Tab)
+                {
+                    args.Handled = false;
+                    await Finish();
+                    return;
+                }
+                if (flags == 0 && key is VirtualKey.Delete or VirtualKey.Back)
+                {
+                    await Finish(new { command = "setHotkey", action });
+                    return;
+                }
+                int code = (int)key;
+                if (!ValidShortcut(flags, code))
+                {
+                    Report("Use Ctrl, Alt, or Windows with a key. F13 through F19 can be used alone.");
+                    return;
+                }
+                await Finish(new { command = "setHotkey", action, modifiers = flags, virtualKey = code });
+            }
+
+            finishRecording = () => Finish();
+            keyHandler = OnKey;
+            record.AddHandler(KeyDownEvent, keyHandler, true);
+            record.Unloaded += OnUnloaded;
+            record.LostFocus += OnUnloaded;
+            timer.Tick += async (_, _) => await Finish();
+            timer.Start();
+        }
+        finally
+        {
+            if (finishRecording is null)
+                shortcutRecording = false;
+        }
+    }
+
+    private static bool Down(VirtualKey key) =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
+
+    private static bool ValidShortcut(int modifiers, int key) =>
+        key is >= 0x7c and <= 0x82 ||
+        (modifiers & 11) != 0 && key is >= 8 and <= 254 and not (0x10 or 0x11 or 0x12 or 0x5b or 0x5c or 0x7b or >= 0xa0 and <= 0xa5);
+
+    private static string DescribeShortcut(int modifiers, int key)
+    {
+        var pieces = ShortcutModifiers.Where(modifier => (modifiers & modifier.Flag) != 0)
+            .Select(modifier => modifier.Name).ToList();
+        var name = ShortcutKeys.FirstOrDefault(choice => choice.Code == key).Name;
+        pieces.Add(name ?? $"Key 0x{key.ToString("X", CultureInfo.InvariantCulture)}");
+        return string.Join(" + ", pieces);
+    }
+}

@@ -1,0 +1,667 @@
+# Run with Windows PowerShell in an unlocked interactive desktop session.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)]
+    [string]$Executable,
+
+    [Parameter(Mandatory)]
+    [ValidateSet('ARM64', 'x64')]
+    [string]$Architecture,
+
+    [ValidateSet('ARM64', 'x64')]
+    [string]$HostArchitecture = $Architecture,
+
+    [ValidateRange(5, 120)]
+    [int]$TimeoutSeconds = 30,
+
+    [string]$EvidencePath,
+
+    [switch]$ExerciseSystemAppearance
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+if (-not ('RedlightAcceptance.Native' -as [type])) {
+    Add-Type -Path (Join-Path $PSScriptRoot 'ProductSwatch.cs')
+}
+
+function Assert-True([bool]$Condition, [string]$Message) {
+    if (!$Condition) { throw $Message }
+}
+
+function Assert-Equal($Actual, $Expected, [string]$Label) {
+    Assert-True ($Actual -eq $Expected) "$Label expected '$Expected', got '$Actual'."
+}
+
+function Wait-For([string]$Label, [scriptblock]$Read, [scriptblock]$Accept) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $value = & $Read
+        if (& $Accept $value) { return ,$value }
+        Start-Sleep -Milliseconds 100
+    } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    $description = ConvertTo-Json -InputObject $value -Depth 8 -Compress
+    throw "$Label failed within $TimeoutSeconds seconds. Last observation: $description"
+}
+
+function Get-ImageMachine([string]$Path) {
+    $image = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+    try {
+        Assert-Equal ($image.ReadUInt16()) 0x5A4D "$Path DOS signature"
+        $image.BaseStream.Position = 0x3C
+        $image.BaseStream.Position = $image.ReadUInt32()
+        Assert-Equal ($image.ReadUInt32()) 0x00004550 "$Path PE signature"
+        return $image.ReadUInt16()
+    } finally {
+        $image.Dispose()
+    }
+}
+
+function Invoke-Redlight([string[]]$Arguments, [int]$ExpectedExit = 0) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $info = [Diagnostics.ProcessStartInfo]::new($cli)
+    $info.Arguments = ($Arguments + '--json' | ForEach-Object {
+        if ($_ -match '\s') { '"{0}"' -f $_ } else { $_ }
+    }) -join ' '
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit(1000 * $TimeoutSeconds)) {
+            $process.Kill()
+            throw "Timed out running redlight $($Arguments -join ' ')."
+        }
+        if (![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), 1000 * $TimeoutSeconds)) {
+            throw "redlight $($Arguments -join ' ') exited but its output streams did not close."
+        }
+        $results.commands.Add([ordered]@{
+            command = $Arguments -join ' '
+            elapsedMs = [Math]::Round($timer.Elapsed.TotalMilliseconds, 2)
+            exitCode = $process.ExitCode
+        })
+        Assert-Equal $process.ExitCode $ExpectedExit "redlight $($Arguments -join ' '), stderr: $($stderr.Result)"
+        $body = if ($ExpectedExit -eq 0) { $stdout.Result } else { $stderr.Result }
+        if ($body.Trim().Length -gt 0) { return ConvertFrom-Json -InputObject $body }
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Start-Redlight {
+    Start-Process -FilePath $exe -WorkingDirectory $package -PassThru
+}
+
+function Get-ShellWindow($Process) {
+    $Process.Refresh()
+    if ($Process.HasExited) { throw "RedlightShell exited with code $($Process.ExitCode)." }
+    if ($Process.MainWindowHandle -eq [IntPtr]::Zero) { return }
+    [Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
+}
+
+function Wait-Control($Window, [string]$AutomationId) {
+    $condition = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty, $AutomationId)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        try {
+            $element = $Window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+            if ($null -ne $element -and $element.Current.IsEnabled) { return $element }
+        } catch [Windows.Automation.ElementNotAvailableException] {
+            # The window just rebuilt part of the tree after new status arrived.
+        }
+        Start-Sleep -Milliseconds 100
+    } while ($timer.Elapsed.TotalSeconds -lt $TimeoutSeconds)
+    $names = $Window.FindAll([Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.Condition]::TrueCondition) | ForEach-Object {
+        "$($_.Current.AutomationId)=$($_.Current.Name)"
+    }
+    throw "Could not find enabled UI Automation control '$AutomationId'. Observed $($names -join ' | ')"
+}
+
+function Invoke-Control($Element) {
+    $pattern = $null
+    if ($Element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Invoke()
+    } elseif ($Element.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+        $pattern.Toggle()
+    } elseif ($Element.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+        $pattern.Select()
+    } else {
+        throw "No Invoke, Toggle, or SelectionItem pattern for '$($Element.Current.AutomationId)'."
+    }
+}
+
+function Set-Slider($Window, [string]$Id, [double]$Value) {
+    $element = Wait-Control $Window $Id
+    $pattern = $element.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
+    $pattern.SetValue($Value)
+}
+
+function Set-Text($Window, [string]$Id, [string]$Value) {
+    $element = Wait-Control $Window $Id
+    $pattern = $element.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    $pattern.SetValue($Value)
+}
+
+function Read-Swatch($Form) {
+    [Windows.Forms.Application]::DoEvents()
+    $center = $Form.PointToScreen([Drawing.Point]::new(48, 48))
+    return ,([RedlightAcceptance.Native]::ScreenPixel($center.X, $center.Y))
+}
+
+function Read-ColoredSwatch($Form) {
+    [Windows.Forms.Application]::DoEvents()
+    $center = $Form.PointToScreen([Drawing.Point]::new(84, 48))
+    return ,([RedlightAcceptance.Native]::ScreenPixel($center.X, $center.Y))
+}
+
+function Measure-Idle($HostProcess, $ShellProcess) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $before = @($HostProcess, $ShellProcess) | ForEach-Object {
+        $_.Refresh()
+        $_.TotalProcessorTime.TotalMilliseconds
+    }
+    Start-Sleep -Seconds 5
+    $after = @($HostProcess, $ShellProcess) | ForEach-Object {
+        $_.Refresh()
+        $_.TotalProcessorTime.TotalMilliseconds
+    }
+    return [ordered]@{
+        sampleMs = [Math]::Round($watch.Elapsed.TotalMilliseconds, 2)
+        hostCpuMs = [Math]::Round($after[0] - $before[0], 2)
+        shellCpuMs = [Math]::Round($after[1] - $before[1], 2)
+        hostWorkingSetBytes = $HostProcess.WorkingSet64
+        shellWorkingSetBytes = $ShellProcess.WorkingSet64
+        hostPrivateBytes = $HostProcess.PrivateMemorySize64
+        shellPrivateBytes = $ShellProcess.PrivateMemorySize64
+    }
+}
+
+function Restore-Appearance {
+    try { $null = Invoke-Redlight @('appearance', $restoreAppearance) }
+    finally {
+        foreach ($name in $themeNames) {
+            if ($originalTheme.ContainsKey($name)) {
+                Set-ItemProperty -LiteralPath $themePath -Name $name -Value $originalTheme[$name]
+            } else {
+                Remove-ItemProperty -LiteralPath $themePath -Name $name -ErrorAction SilentlyContinue
+            }
+        }
+        [RedlightAcceptance.Native]::RefreshTheme()
+    }
+}
+
+$exe = (Resolve-Path -LiteralPath $Executable).ProviderPath
+$package = Split-Path $exe
+$cli = Join-Path $package 'redlight.exe'
+$hostExe = Join-Path $package 'Redlight.Host.exe'
+$machines = @{ ARM64 = 0xAA64; x64 = 0x8664 }
+$processorTypes = @{ ARM64 = 12; x64 = 9 }
+$hostProcessor = Get-CimInstance Win32_Processor | Select-Object -First 1
+Assert-Equal $hostProcessor.Architecture $processorTypes[$HostArchitecture] 'Win32_Processor.Architecture'
+foreach ($binary in @($exe, $cli, $hostExe)) {
+    Assert-Equal (Get-ImageMachine $binary) $machines[$Architecture] "$binary architecture"
+}
+$session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+Assert-True ($session -ne 0 -and [Environment]::UserInteractive) 'Run in an interactive Windows desktop session.'
+$competing = @(Get-Process -Name Redlight.Host, RedlightShell -ErrorAction SilentlyContinue |
+    Where-Object { $_.SessionId -eq $session })
+Assert-True ($competing.Count -eq 0) 'Exit any existing Redlight host and shell in this session before testing.'
+
+$windows = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+$results = [ordered]@{
+    passed = $false
+    windows = $windows.DisplayVersion
+    osBuild = "$($windows.CurrentBuildNumber).$($windows.UBR)"
+    architecture = $Architecture
+    hostArchitecture = $HostArchitecture
+    imagePath = $exe
+    commands = [Collections.Generic.List[object]]::new()
+}
+$previousProfile = $env:REDLIGHT_PROFILE_DIR
+$profileRoot = Join-Path ([IO.Path]::GetTempPath()) ("Redlight.Acceptance." + [Guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($profileRoot)
+$env:REDLIGHT_PROFILE_DIR = $profileRoot
+$shell = $null
+$runtime = $null
+$swatch = $null
+$previousDpiContext = [IntPtr]::Zero
+$restoreAppearance = $null
+$themePath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$themeNames = @('AppsUseLightTheme', 'SystemUsesLightTheme')
+$originalTheme = @{}
+try {
+    $cold = [Diagnostics.Stopwatch]::StartNew()
+    $shell = Start-Redlight
+    $window = Wait-For 'Redlight window' { Get-ShellWindow $shell } { param($w) $null -ne $w }
+    $results.windowObservedMs = $cold.ElapsedMilliseconds
+    Assert-Equal $window.Current.Name 'Redlight' 'Window title'
+    Assert-Equal $window.Current.ProcessId $shell.Id 'Window PID'
+    $null = Wait-Control $window 'Master'
+    $initial = Invoke-Redlight @('status')
+    Assert-True ($initial.running -and @($initial.displays).Count -ge 1) 'Expected a running host with a display.'
+    $display = @($initial.displays)[0]
+    $results.responsiveMs = $cold.ElapsedMilliseconds
+    $results.initial = $initial
+    $runtime = Get-Process -Name Redlight.Host | Where-Object { $_.SessionId -eq $session }
+    Assert-True (@($runtime).Count -eq 1) 'Expected one host after shell launch.'
+    Assert-Equal ([RedlightAcceptance.Native]::ProcessImage($shell.Handle)) $exe 'Running shell executable'
+    Assert-Equal ([RedlightAcceptance.Native]::ProcessImage($runtime.Handle)) $hostExe 'Running host executable'
+    $results.processes = [ordered]@{}
+    foreach ($process in @($shell, $runtime)) {
+        $machine, $native = [RedlightAcceptance.Native]::ProcessMachines($process.Handle)
+        Assert-Equal $native $machines[$HostArchitecture] 'Running process host architecture'
+        $expectedMachine = if ($Architecture -eq $HostArchitecture) { 0 } else { $machines[$Architecture] }
+        Assert-Equal $machine $expectedMachine 'Running process emulation architecture'
+        $results.processes[$process.ProcessName] = [ordered]@{
+            pid = $process.Id
+            processMachine = '0x{0:X4}' -f $machine
+            nativeMachine = '0x{0:X4}' -f $native
+        }
+    }
+
+    $null = Invoke-Redlight @('adaptive', 'off')
+    $null = Invoke-Redlight @('off')
+    $null = Invoke-Redlight @('display', 'all', 'on')
+
+    $previousDpiContext = [RedlightAcceptance.Native]::SetThreadDpiAwarenessContext([IntPtr]::new(-4))
+    Assert-True ($previousDpiContext -ne [IntPtr]::Zero) 'The swatch could not enter Per-Monitor V2 DPI awareness.'
+    $screen = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $swatch = [Windows.Forms.Form]::new()
+    $swatch.Text = 'Redlight output test swatch'
+    $swatch.ShowInTaskbar = $false
+    $swatch.FormBorderStyle = [Windows.Forms.FormBorderStyle]::None
+    $swatch.BackColor = [Drawing.Color]::White
+    $swatch.Tag = 0
+    $swatch.Add_Click({ param($sender, $eventArgs) $sender.Tag = [int]$sender.Tag + 1 })
+    $swatch.StartPosition = [Windows.Forms.FormStartPosition]::Manual
+    $swatch.Bounds = [Drawing.Rectangle]::new($screen.Right - 140, $screen.Bottom - 140, 96, 96)
+    $colored = [Windows.Forms.Panel]::new()
+    $colored.BackColor = [Drawing.Color]::FromArgb(224, 48, 96)
+    $colored.Bounds = [Drawing.Rectangle]::new(70, 0, 26, 96)
+    $swatch.Controls.Add($colored)
+    $swatch.Show()
+    $swatch.Activate()
+    [Windows.Forms.Application]::DoEvents()
+    if ([RedlightAcceptance.Native]::GetForegroundWindow() -ne $swatch.Handle) {
+        $point = $swatch.PointToScreen([Drawing.Point]::new(48, 48))
+        [void][RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)
+    }
+    $null = Wait-For 'Swatch gains focus' {
+        [Windows.Forms.Application]::DoEvents()
+        [RedlightAcceptance.Native]::GetForegroundWindow()
+    } {
+        param($hwnd) $hwnd -eq $swatch.Handle
+    }
+    $results.capture = [ordered]@{}
+    $results.capture.baseline = Wait-For 'Untinted white CAPTUREBLT pixel' { Read-Swatch $swatch } {
+        param($pixel) $pixel[0] -ge 248 -and $pixel[1] -ge 248 -and $pixel[2] -ge 248
+    }
+    $gammaBaseline = [RedlightAcceptance.Native]::PrimaryGamma()
+
+    $null = Invoke-Redlight @('color', '55')
+    $null = Invoke-Redlight @('whitepoint', '85')
+    $null = Invoke-Redlight @('on')
+    $tinted = Wait-For 'Manual output settles' { Invoke-Redlight @('status') } {
+        param($s) $s.on -and !$s.fading -and $s.color.target -eq 55 -and $s.whitepoint.target -eq 85
+    }
+    Assert-True (!$tinted.outputError) "Output returned an error: $($tinted.outputError)"
+    $results.activeOutput = $tinted.outputReports
+    $primaryOutput = $tinted.outputReports | Where-Object { $_.key -eq $display.key }
+    $gammaActive = [RedlightAcceptance.Native]::PrimaryGamma()
+    $results.capture.gammaReadable = $null -ne $gammaBaseline -and $null -ne $gammaActive
+    $results.capture.gammaChanged = $results.capture.gammaReadable -and
+        (($gammaBaseline -join ',') -ne ($gammaActive -join ','))
+    if (!$results.capture.gammaChanged) {
+        $results.capture.active = Wait-For 'Warm, dimmed desktop pixel' { Read-Swatch $swatch } {
+            param($pixel) $pixel[0] -ge 170 -and $pixel[0] -lt 250 -and
+                $pixel[0] -gt ($pixel[1] + 40) -and $pixel[1] -gt ($pixel[2] + 40)
+        }
+    } else {
+        $results.capture.active = Read-Swatch $swatch
+    }
+    Assert-Equal ([RedlightAcceptance.Native]::GetForegroundWindow()) $swatch.Handle 'Tint preserved foreground'
+    $clicks = [int]$swatch.Tag
+    $point = $swatch.PointToScreen([Drawing.Point]::new(48, 48))
+    Assert-True ([RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)) 'The tint changed the swatch hit-test target.'
+    $null = Wait-For 'Click reaches the swatch through the active effect' {
+        [Windows.Forms.Application]::DoEvents()
+        [int]$swatch.Tag
+    } { param($count) $count -gt $clicks }
+    $results.capture.clickThrough = $true
+    $results.activeIdle = Measure-Idle $runtime $shell
+
+    $paused = Invoke-Redlight @('pause', '1')
+    Assert-True ($paused.enabled -and !$paused.on -and $paused.pausedUntil) 'Timed pause should preserve enablement and suspend tint.'
+    $null = Wait-For 'Paused output settles' { Invoke-Redlight @('status') } { param($s) !$s.fading }
+    if ($results.capture.gammaChanged) {
+        Assert-Equal (([RedlightAcceptance.Native]::PrimaryGamma()) -join ',') ($gammaBaseline -join ',') 'Paused gamma restoration'
+    } else {
+        $results.capture.paused = Wait-For 'Pause restores white desktop pixel' { Read-Swatch $swatch } {
+            param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
+        }
+    }
+    $null = Invoke-Redlight @('resume')
+    $resumed = Wait-For 'Output resumes after timed pause' { Invoke-Redlight @('status') } { param($s) $s.on -and !$s.fading }
+    Assert-True (!$resumed.pausedUntil) 'Resume should clear the pause deadline.'
+    $null = Invoke-Redlight @('peek', 'on')
+    $null = Wait-For 'Peek becomes active' { Invoke-Redlight @('status') } { param($s) $s.peeking -and !$s.fading }
+    if ($results.capture.gammaChanged) {
+        Assert-Equal (([RedlightAcceptance.Native]::PrimaryGamma()) -join ',') ($gammaBaseline -join ',') 'Peek gamma restoration'
+    } else {
+        $results.capture.peek = Wait-For 'Peek restores white desktop pixel' { Read-Swatch $swatch } {
+            param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
+        }
+    }
+    $null = Invoke-Redlight @('peek', 'off')
+    $null = Wait-For 'Releasing Peek restores output' { Invoke-Redlight @('status') } { param($s) !$s.peeking -and $s.on }
+
+    $runnerPath = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $null = Wait-For 'Host recognizes the foreground swatch process' { Invoke-Redlight @('status') } {
+        param($s) $s.currentApp.bundleID -eq $runnerPath
+    }
+    $null = Invoke-Redlight @('apps', 'set', $runnerPath, 'hold', '42', '82')
+    $hold = Wait-For 'Foreground Hold applies distinct target levels' { Invoke-Redlight @('status') } {
+        param($s) $s.activeApp.bundleID -eq $runnerPath -and
+            $s.color.set -eq 55 -and $s.color.target -eq 42 -and $s.whitepoint.target -eq 82
+    }
+    $results.appRuleTarget = [ordered]@{ color = $hold.color.target; whitepoint = $hold.whitepoint.target }
+    if (!$results.capture.gammaChanged) {
+        $results.capture.hold = Wait-For 'Foreground Hold changes desktop output' { Read-Swatch $swatch } {
+            param($pixel) $pixel[0] -gt ($pixel[1] + 40) -and $pixel[1] -lt ($results.capture.active[1] - 12)
+        }
+    }
+    $null = Invoke-Redlight @('apps', 'set', $runnerPath, 'shift', '7', '-4')
+    $shift = Wait-For 'Foreground Shift offsets the configured levels' { Invoke-Redlight @('status') } {
+        param($s) $s.activeApp.bundleID -eq $runnerPath -and
+            $s.color.set -eq 55 -and $s.color.target -eq 62 -and $s.whitepoint.target -eq 81
+    }
+    $results.appShiftTarget = [ordered]@{ color = $shift.color.target; whitepoint = $shift.whitepoint.target }
+    $null = Invoke-Redlight @('apps', 'set', $runnerPath, 'pause')
+    $null = Wait-For 'Foreground Pause rule activates' { Invoke-Redlight @('status') } {
+        param($s) $s.activeApp.bundleID -eq $runnerPath -and
+            $null -ne $s.activeApp.rule.PSObject.Properties['pause'] -and !$s.fading
+    }
+    if (!$results.capture.gammaChanged) {
+        $results.capture.appPause = Wait-For 'Foreground Pause restores white desktop pixel' { Read-Swatch $swatch } {
+            param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
+        }
+    }
+    $null = Invoke-Redlight @('apps', 'remove', $runnerPath)
+
+    $null = Invoke-Redlight @('display', [string]$display.number, 'off')
+    $disabled = Invoke-Redlight @('display', 'list')
+    Assert-True (!(($disabled.displays | Where-Object { $_.key -eq $display.key }).enabled)) 'Per-display state did not disable the selected display.'
+    Assert-True (@($disabled.displays | Where-Object { $_.key -ne $display.key -and !$_.enabled }).Count -eq 0) 'Disabling one display also disabled another.'
+    $null = Invoke-Redlight @('display', [string]$display.number, 'on')
+    $null = Invoke-Redlight @('off')
+    $null = Wait-For 'Disabling output settles' { Invoke-Redlight @('status') } { param($s) !$s.on -and !$s.fading }
+    $results.capture.disabled = Wait-For 'Disabling output restores white desktop pixel' { Read-Swatch $swatch } {
+        param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
+    }
+    if ($results.capture.gammaChanged) {
+        Assert-Equal (([RedlightAcceptance.Native]::PrimaryGamma()) -join ',') ($gammaBaseline -join ',') 'Gamma restoration after off'
+    }
+    if ($initial.capabilities.perDisplayInvert -and $primaryOutput.supportsInvert) {
+        $null = Invoke-Redlight @('display', [string]$display.number, 'invert', 'on')
+        $results.capture.inverted = Wait-For 'Inversion changes white to black even with tint disabled' { Read-Swatch $swatch } {
+            param($pixel) $pixel[0] -lt 16 -and $pixel[1] -lt 16 -and $pixel[2] -lt 16
+        }
+        $null = Invoke-Redlight @('display', [string]$display.number, 'invert', 'off')
+        $null = Wait-For 'Removing inversion restores white' { Read-Swatch $swatch } {
+            param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
+        }
+    }
+    if ($initial.capabilities.saturation -and $primaryOutput.supportsSaturation) {
+        $null = Invoke-Redlight @('color', '100')
+        $null = Invoke-Redlight @('whitepoint', '100')
+        $results.capture.colorPatch = Wait-For 'Colored CAPTUREBLT pixel' { Read-ColoredSwatch $swatch } {
+            param($pixel) $pixel[0] -gt 175 -and $pixel[1] -lt 75 -and $pixel[2] -gt 75
+        }
+        $null = Invoke-Redlight @('saturation', '0')
+        $null = Invoke-Redlight @('saturation', 'on')
+        $null = Invoke-Redlight @('on')
+        $results.capture.desaturated = Wait-For 'Saturation 0 produces a gray pixel' { Read-ColoredSwatch $swatch } {
+            param($pixel) [Math]::Abs($pixel[0] - $pixel[1]) -le 6 -and
+                [Math]::Abs($pixel[1] - $pixel[2]) -le 6 -and $pixel[0] -gt 25 -and $pixel[0] -lt 230
+        }
+        $null = Invoke-Redlight @('saturation', 'off')
+        $null = Invoke-Redlight @('off')
+        $null = Wait-For 'Disabling saturation restores the colored patch' { Read-ColoredSwatch $swatch } {
+            param($pixel) ($pixel -join ',') -eq ($results.capture.colorPatch -join ',')
+        }
+    }
+    $swatch.Hide()
+
+    $invalid = Invoke-Redlight @('color', '101') 1
+    Assert-Equal $invalid.v 9 'CLI error protocol'
+    Assert-True (!$invalid.ok -and $invalid.error.code) 'CLI should return a structured error.'
+    $results.ui = [ordered]@{}
+    $state = Invoke-Redlight @('status')
+    Invoke-Control (Wait-Control $window 'Master')
+    $results.ui.power = Wait-For 'Window Power changes the host state' { Invoke-Redlight @('status') } {
+        param($s) $s.enabled -ne $state.enabled
+    }
+    if ($initial.capabilities.perDisplayFilter) {
+        Invoke-Control (Wait-Control $window "DisplayDetails-$($display.number)")
+        Set-Text $window 'Display-color-value' '46'
+        Invoke-Control (Wait-Control $window 'Display-color-set')
+        $null = Wait-For 'Display settings write the selected display override' { Invoke-Redlight @('status') } {
+            param($s) ($s.displays | Where-Object { $_.key -eq $display.key }).colorOverride -eq 46
+        }
+        Invoke-Control (Wait-Control $window 'Display-color-clear')
+        $null = Wait-For 'Display settings restore the global level' { Invoke-Redlight @('status') } {
+            param($s) $null -eq ($s.displays | Where-Object { $_.key -eq $display.key }).colorOverride
+        }
+        Invoke-Control (Wait-Control $window 'SettingsBack')
+        $results.ui.perDisplayOverride = $true
+    }
+
+    $null = Invoke-Redlight @('location', '41.88', '-87.63')
+    $null = Invoke-Redlight @('adaptive', 'bedtime', '23:15')
+    $null = Invoke-Redlight @('adaptive', 'wake', '06:45')
+    Invoke-Control (Wait-Control $window 'ModeAuto')
+    $automatic = Wait-For 'Auto mode calculates solar elevation' { Invoke-Redlight @('status') } {
+        param($s) $s.adaptive -and $null -ne $s.elevation
+    }
+    Assert-Equal $automatic.locationSource 'manual' 'Auto location source'
+    Assert-Equal $automatic.latitude 41.88 'Auto latitude'
+    Assert-Equal $automatic.longitude -87.63 'Auto longitude'
+    Assert-Equal $automatic.bedtime '23:15' 'Auto bedtime'
+    Assert-Equal $automatic.wake '06:45' 'Auto wake time'
+    $results.ui.autoElevation = $automatic.elevation
+    $learning = Invoke-Redlight @('learn', 'off')
+    Assert-True (!$learning.learning.enabled) 'The learned Auto switch did not turn off.'
+    $learning = Invoke-Redlight @('learn', 'on')
+    Assert-True $learning.learning.enabled 'The learned Auto switch did not turn on.'
+    Invoke-Control (Wait-Control $window 'ModeManual')
+    $null = Wait-For 'Window selects Manual mode' { Invoke-Redlight @('status') } { param($s) !$s.adaptive }
+    Set-Slider $window 'Slider-color' 63
+    $null = Wait-For 'Window Color sets the host level' { Invoke-Redlight @('status') } { param($s) $s.color.set -eq 63 }
+    Set-Slider $window 'Slider-whitepoint' 79
+    $null = Wait-For 'Window White Point sets the host level' { Invoke-Redlight @('status') } { param($s) $s.whitepoint.set -eq 79 }
+    $null = Invoke-Redlight @('preset', 'save', 'warm')
+    Invoke-Control (Wait-Control $window 'Preset-day')
+    $null = Wait-For 'Window selects Day preset' { Invoke-Redlight @('status') } { param($s) $s.activePreset -eq 'day' }
+    Invoke-Control (Wait-Control $window 'Preset-warm')
+    $warm = Wait-For 'Window selects Warm preset' { Invoke-Redlight @('status') } { param($s) $s.activePreset -eq 'warm' }
+    Assert-Equal $warm.color.set 63 'Saved Warm preset color'
+    Assert-Equal $warm.whitepoint.set 79 'Saved Warm preset whitepoint'
+    $null = Invoke-Redlight @('apps', 'set', 'redlight-acceptance.exe', 'hold', '42', '82')
+    if ($ExerciseSystemAppearance) {
+        $restoreAppearance = $initial.appearance
+        foreach ($name in $themeNames) {
+            $value = Get-ItemPropertyValue -LiteralPath $themePath -Name $name -ErrorAction SilentlyContinue
+            if ($null -ne $value) { $originalTheme[$name] = $value }
+        }
+        $newAppearance = if ($restoreAppearance -eq 'dark') { 'light' } else { 'dark' }
+        Invoke-Control (Wait-Control $window 'Appearance')
+        $null = Wait-For 'Appearance button changes system appearance' { Invoke-Redlight @('status') } {
+            param($s) $s.appearance -eq $newAppearance
+        }
+        $results.ui.appearance = $newAppearance
+    }
+    $prefs = Invoke-Redlight @('status')
+    Assert-True (@($prefs.appRules | Where-Object { $_.bundleID -eq 'redlight-acceptance.exe' }).Count -eq 1) 'Saved app rule did not reach status.'
+    $null = Invoke-Redlight @('off')
+
+    $results.disabledIdle = Measure-Idle $runtime $shell
+    $latency = for ($sample = 0; $sample -lt 11; $sample++) {
+        $null = Invoke-Redlight @('status')
+        $results.commands[$results.commands.Count - 1].elapsedMs
+    }
+    $latency = @($latency | Sort-Object)
+    $results.warmStatusMs = [ordered]@{ min = $latency[0]; median = $latency[5]; max = $latency[10] }
+
+    $secondary = Start-Process -FilePath $exe -ArgumentList '--settings' -WorkingDirectory $package -PassThru
+    try {
+        Assert-True ($secondary.WaitForExit(1000 * $TimeoutSeconds)) 'A second shell launch did not forward its Settings activation.'
+        Assert-Equal $secondary.ExitCode 0 'Secondary shell activation exit'
+        $null = Wait-Control $window 'SettingsBack'
+        Assert-True (!$shell.HasExited) 'The original shell must own the Settings activation.'
+        $results.ui.secondActivation = $true
+    } finally {
+        $secondary.Dispose()
+    }
+
+    Assert-True ($shell.CloseMainWindow()) 'Could not request close on the open Redlight window.'
+    Assert-True ($shell.WaitForExit(1000 * $TimeoutSeconds)) 'The shell did not close.'
+    $resident = Invoke-Redlight @('status')
+    Assert-True ($resident.running -and !$runtime.HasExited) 'Closing the shell also stopped the display host.'
+    $shell.Dispose()
+    $shell = Start-Redlight
+    $window = Wait-For 'Redlight window reopens from the package' { Get-ShellWindow $shell } { param($w) $null -ne $w }
+    $null = Wait-Control $window 'Master'
+    $results.ui.hostSurvivesShellClose = !$runtime.HasExited
+    Assert-True $results.ui.hostSurvivesShellClose 'Reopening the shell replaced the running display host.'
+
+    $null = Invoke-Redlight @('quit')
+    Assert-True ($runtime.WaitForExit(1000 * $TimeoutSeconds)) 'CLI quit did not terminate the scoped host.'
+    Assert-True ($shell.WaitForExit(1000 * $TimeoutSeconds)) 'CLI quit did not terminate the scoped shell.'
+    $shell.Dispose()
+    $shell = $null
+    $runtime.Dispose()
+    $runtime = $null
+
+    $shell = Start-Redlight
+    $window = Wait-For 'Redlight window after restart' { Get-ShellWindow $shell } { param($w) $null -ne $w }
+    $null = Wait-Control $window 'Master'
+    $persisted = Invoke-Redlight @('status')
+    $runtime = Get-Process -Name Redlight.Host | Where-Object { $_.SessionId -eq $session }
+    Assert-True (@($runtime).Count -eq 1) 'Expected one host after restarting the product.'
+    Assert-True (!$persisted.enabled -and !$persisted.adaptive) 'Manual and disabled states did not survive restart.'
+    Assert-Equal $persisted.color.set $prefs.color.set 'Persisted color'
+    Assert-Equal $persisted.whitepoint.set $prefs.whitepoint.set 'Persisted whitepoint'
+    Assert-Equal $persisted.appearance $prefs.appearance 'Persisted appearance'
+    Assert-Equal $persisted.latitude $prefs.latitude 'Persisted latitude'
+    Assert-Equal $persisted.longitude $prefs.longitude 'Persisted longitude'
+    Assert-Equal $persisted.bedtime $prefs.bedtime 'Persisted bedtime'
+    Assert-Equal $persisted.wake $prefs.wake 'Persisted wake time'
+    Assert-True (@($persisted.appRules | Where-Object { $_.bundleID -eq 'redlight-acceptance.exe' }).Count -eq 1) 'App rule did not survive launch.'
+    $results.persisted = $persisted
+    if ($restoreAppearance) {
+        Restore-Appearance
+        $restoreAppearance = $null
+    }
+    $swatch.Show()
+    $null = Wait-For 'Restart retained neutral output' { Read-Swatch $swatch } {
+        param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
+    }
+    $null = Invoke-Redlight @('color', '55')
+    $null = Invoke-Redlight @('whitepoint', '85')
+    $null = Invoke-Redlight @('on')
+    $null = Wait-For 'Effect settles before checking Quit restoration' { Invoke-Redlight @('status') } {
+        param($s) $s.on -and !$s.fading
+    }
+    if ($results.capture.gammaChanged) {
+        Assert-True ((([RedlightAcceptance.Native]::PrimaryGamma()) -join ',') -ne ($gammaBaseline -join ',')) 'Expected a live effect before Quit.'
+    } else {
+        $null = Wait-For 'Tinted swatch before Quit' { Read-Swatch $swatch } {
+            param($pixel) $pixel[0] -gt ($pixel[1] + 40) -and $pixel[1] -gt ($pixel[2] + 40)
+        }
+    }
+    $null = Invoke-Redlight @('quit')
+    Assert-True ($shell.WaitForExit(1000 * $TimeoutSeconds)) 'The shell stayed running after Quit with a live tint.'
+    Assert-True ($runtime.WaitForExit(1000 * $TimeoutSeconds)) 'The host stayed running after Quit with a live tint.'
+    $offline = Invoke-Redlight @('status')
+    Assert-True (!$offline.running) 'The host stayed available after Quit with a live tint.'
+    $results.capture.afterQuit = Wait-For 'Quit restores the desktop pixel' { Read-Swatch $swatch } {
+        param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
+    }
+    if ($results.capture.gammaChanged) {
+        Assert-Equal (([RedlightAcceptance.Native]::PrimaryGamma()) -join ',') ($gammaBaseline -join ',') 'Gamma restoration after Quit'
+    }
+    $runtime.Dispose()
+    $runtime = $null
+    $shell.Dispose()
+    $shell = $null
+    $coldCli = [Diagnostics.Stopwatch]::StartNew()
+    $cliStarted = Invoke-Redlight @('display', 'list')
+    Assert-True ($cliStarted.running -and @($cliStarted.displays).Count -ge 1) 'The CLI did not start a fresh host.'
+    $results.coldCliMs = $coldCli.ElapsedMilliseconds
+    $runtime = Get-Process -Name Redlight.Host | Where-Object { $_.SessionId -eq $session }
+    Assert-True (@($runtime).Count -eq 1) 'Expected one host after a cold CLI command.'
+    $env:REDLIGHT_PROFILE_DIR = Join-Path $profileRoot 'other-profile'
+    try {
+        $conflict = Invoke-Redlight @('display', 'list') 2
+        Assert-Equal $conflict.v 9 'Conflicting profile protocol version'
+        Assert-Equal $conflict.error.code 'unreachable' 'Conflicting profile error code'
+        Assert-True ($conflict.error.message -match '^Another Redlight profile already owns') 'The conflicting desktop owner was not reported.'
+        $results.profileConflict = $conflict.error
+    } finally {
+        $env:REDLIGHT_PROFILE_DIR = $profileRoot
+    }
+    $null = Invoke-Redlight @('quit')
+    Assert-True ($runtime.WaitForExit(1000 * $TimeoutSeconds)) 'The host started by the CLI did not shut down.'
+    $results.passed = $true
+} catch {
+    $results.failure = $_.ToString()
+    $results.scriptStackTrace = $_.ScriptStackTrace
+    $hostErrorLog = Join-Path $profileRoot 'host-error.log'
+    if (Test-Path -LiteralPath $hostErrorLog) { $results.hostError = Get-Content -Raw -LiteralPath $hostErrorLog }
+    $shellErrorLog = Join-Path $profileRoot 'shell-error.log'
+    if (Test-Path -LiteralPath $shellErrorLog) { $results.shellError = Get-Content -Raw -LiteralPath $shellErrorLog }
+    throw
+} finally {
+    if ($swatch) { $swatch.Dispose() }
+    if ($previousDpiContext -ne [IntPtr]::Zero) {
+        [void][RedlightAcceptance.Native]::SetThreadDpiAwarenessContext($previousDpiContext)
+    }
+    if (!$results.passed) {
+        try {
+            if ($restoreAppearance) { Restore-Appearance }
+            $child = Get-Process -Name Redlight.Host -ErrorAction SilentlyContinue |
+                Where-Object {
+                    $_.SessionId -eq $session -and
+                        [RedlightAcceptance.Native]::ProcessImage($_.Handle) -eq $hostExe
+                }
+            try {
+                if (!$results.passed -and $child) {
+                    $null = Invoke-Redlight @('display', 'all', 'invert', 'off')
+                    $null = Invoke-Redlight @('off')
+                }
+            } finally {
+                $null = Invoke-Redlight @('quit')
+                if (!$child -and $shell -and !$shell.HasExited) { [void]$shell.CloseMainWindow() }
+            }
+            if ($shell) { Assert-True ($shell.WaitForExit(1000 * $TimeoutSeconds)) 'Scoped shell did not exit.' }
+            if ($child) { Assert-True ($child.WaitForExit(1000 * $TimeoutSeconds)) 'Scoped host did not exit.' }
+        } catch { $results.cleanupFailure = $_.ToString(); $results.passed = $false }
+    }
+    if ($shell) { $shell.Dispose() }
+    if ($runtime) { $runtime.Dispose() }
+    $env:REDLIGHT_PROFILE_DIR = $previousProfile
+    if (!$results.cleanupFailure) {
+        try { [IO.Directory]::Delete($profileRoot, $true) }
+        catch { $results.cleanupFailure = $_.ToString(); $results.passed = $false }
+    }
+    if ($EvidencePath) {
+        $results | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $EvidencePath -Encoding UTF8
+    }
+}
+Assert-True $results.passed "Product verification failed. Cleanup: $($results.cleanupFailure)"
+[pscustomobject]$results
