@@ -13,25 +13,23 @@ internal static class CliDiagnosticsTests
             ok = true,
             status = new
             {
-                running = true, version = "2.0.0", on = false, peeking = false,
-                displays = new[] { new { key = "private-display-path", number = 1, name = "Display model", enabled = false } },
+                running = true, version = "2.0.0", on = false, paused = false, peeking = false,
+                displays = new[] { new { number = 1, name = "Display model", enabled = false } },
                 outputReports = new[]
                 {
-                    new { key = "private-display-path", state = "inactive", backend = "overlay",
+                    new { number = (int?)1, state = "inactive", backend = "overlay",
                         supportsColor = true, supportsWhitepoint = true, supportsSaturation = false, supportsInvert = false },
-                    new { key = "private-stale-path", state = "error", backend = "gamma",
+                    new { number = (int?)null, state = "error", backend = "gamma",
                         supportsColor = true, supportsWhitepoint = true, supportsSaturation = false, supportsInvert = false }
                 },
-                latitude = 12.345, currentApp = "private-app", settingsError = "/Users/private/settings"
+                issues = new[] { "settingsError" }
             }
         });
         var host = await CliDiagnostics.ReadHostAsync(new StubClient(() => reply));
         Require(host.Running && host.StatusCheck.Passed && host.Protocol == PipeProtocol.Version, "A healthy host reply was rejected.");
         Require(host.Outputs is [{ Number: 1, State: "inactive", Color: true }, { Number: null, State: "error" }],
             "Output capabilities or a detached output report were lost.");
-        var report = JsonSerializer.Serialize(host);
-        Require(!report.Contains("private", StringComparison.Ordinal) && !report.Contains("12.345", StringComparison.Ordinal),
-            "Diagnostics included private host status fields.");
+        Require(host.Issues.SequenceEqual(["settingsError"]), "Diagnostics lost the settings error indicator.");
 
         host = await CliDiagnostics.ReadHostAsync(new StubClient(() => throw new HostUnavailableException()));
         Require(!host.Running && !host.StatusCheck.Passed && host.StatusCheck.Detail.Contains("stopped"), "A stopped host passed.");

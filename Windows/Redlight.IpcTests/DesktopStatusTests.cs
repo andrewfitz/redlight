@@ -10,6 +10,8 @@ internal static class DesktopStatusTests
 {
     internal static async Task RunAsync(CancellationToken token)
     {
+        await CheckBoundedDiagnostics(token);
+
         var root = Directory.CreateTempSubdirectory("Redlight.DesktopStatusTests-");
         try
         {
@@ -83,6 +85,51 @@ internal static class DesktopStatusTests
         {
             root.Delete(recursive: true);
         }
+    }
+
+    private static async Task CheckBoundedDiagnostics(CancellationToken token)
+    {
+        var longText = new string('界', 4096);
+        const string privateMarker = "private-user-data";
+        var snapshot = new ProductStatus
+        {
+            Version = "2.0.0", On = true, Latitude = 12, Longitude = 34,
+            PausedUntil = DateTimeOffset.UnixEpoch, Peeking = true, StatusLine = privateMarker,
+            SettingsError = privateMarker, Learning = new(true, 1, [privateMarker], 1, 1, 0),
+            AppRules = Enumerable.Range(0, 1000)
+                .Select(index => new AppStatus(privateMarker + index, privateMarker + new string('a', 512),
+                    JsonSerializer.SerializeToElement(new { pause = new { } }))).ToArray(),
+            Displays = Enumerable.Range(1, 70).Select(number => new DisplayStatus(
+                privateMarker + number, number, longText, true, false, null, null, null)
+                { KelvinSource = longText }).ToArray(),
+        };
+        var reports = Enumerable.Range(1, 140).Select(number => new DisplayOutputReport(
+            privateMarker + number, number == 1 ? "partial" : longText, longText,
+            true, true, false, false, privateMarker)).ToArray();
+        Require(DesktopStatusResponse.Encode(new(true, snapshot), [], [], [], new()).Length > PipeProtocol.MaximumFrameBytes,
+            "The oversized profile fixture did not exceed the normal status frame limit.");
+        byte[] payload = DesktopStatusResponse.EncodeDiagnostics(snapshot, reports, true, true, false, false);
+        using var frame = new MemoryStream();
+        await PipeProtocol.WriteAsync(frame, payload, token);
+        frame.Position = 0;
+        byte[] result = await PipeProtocol.ReadAsync(frame, token);
+        using var document = JsonDocument.Parse(result);
+        Require(!document.RootElement.GetRawText().Contains(privateMarker, StringComparison.Ordinal),
+            "Diagnostics transmitted private metadata or output device paths.");
+        var status = document.RootElement.GetProperty("status");
+        Require(status.GetProperty("displays").GetArrayLength() == 64 &&
+            status.GetProperty("outputReports").GetArrayLength() == 128 &&
+            status.GetProperty("paused").GetBoolean() && status.GetProperty("peeking").GetBoolean(),
+            "Diagnostics lost bounded display data or current state.");
+        Require(status.GetProperty("issues").EnumerateArray().Select(issue => issue.GetString()).SequenceEqual(
+            ["settingsError", "trayError", "hotkeyFailures", "truncatedOutputs"]),
+            "Diagnostics lost an issue indicator.");
+        var output = status.GetProperty("outputReports")[0];
+        Require(output.GetProperty("number").GetInt32() == 1 && output.GetProperty("state").GetString() == "partial" &&
+            output.GetProperty("supportsColor").GetBoolean(), "Diagnostics lost the display association or capability.");
+        Require(status.EnumerateObject().Select(property => property.Name).SequenceEqual(
+            ["running", "version", "on", "paused", "peeking", "issues", "displays", "outputReports"]),
+            "Diagnostics status transmitted unrelated fields.");
     }
 
     private static void Require(bool condition, string message)

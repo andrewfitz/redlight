@@ -289,9 +289,13 @@ internal sealed partial class DesktopHost : IDisposable
                     return new(PipeServer.Diagnostic("unreachable", "Redlight is quitting."));
 
                 var name = CommandName(command);
+                if (name == "diagnostics")
+                    return new(DesktopStatusResponse.EncodeDiagnostics(engine.Snapshot(refresh: false),
+                        output.GetReports(), services.HotkeyFailures.Count > 0, services.TrayError is not null,
+                        hotkeys.Error is not null, outputSettings.Error is not null));
+
                 var reply = name switch
                 {
-                    "diagnostics" => new CommandReply(true, engine.Snapshot(refresh: false)),
                     "hotkeys" => new CommandReply(true, engine.Snapshot()),
                     "setHotkeys" => ChangeHotkeys(command),
                     "setHotkey" => ChangeHotkeys(command, single: true),
@@ -306,7 +310,7 @@ internal sealed partial class DesktopHost : IDisposable
                 byte[] payload = Encode(reply);
                 if (exit)
                     quitting = true;
-                else if (name is not ("status" or "displayList" or "appsList" or "hotkeys" or "diagnostics"))
+                else if (name is not ("status" or "displayList" or "appsList" or "hotkeys"))
                     RequestRefresh();
                 return new(payload, exit ? StopHost : null);
             }

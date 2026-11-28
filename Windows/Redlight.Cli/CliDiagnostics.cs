@@ -53,6 +53,9 @@ internal static class CliDiagnostics
                 : "Host and CLI product versions differ. Restart from a complete copy of the same release."));
             checks.Add(new("desktop", desktop, desktop ? "The local desktop has active display sources."
                 : "Active display sources are unavailable. Use the unlocked local Windows desktop."));
+            checks.Add(new("outputInventory", !host.Issues.Contains("truncatedOutputs"),
+                host.Issues.Contains("truncatedOutputs") ? "The display inventory or output reports exceeded the diagnostics limit."
+                    : "The display inventory and output reports fit the diagnostics limit."));
             checks.Add(new("displayOutput", capable && !host.Issues.Contains("outputError") &&
                 host.Outputs.All(output => output.State is "active" or "inactive" or "partial" or "unsupported"),
                 !capable ? "No active display reports both color and white point capability."
@@ -135,26 +138,22 @@ internal static class CliDiagnostics
             if (!status.GetProperty("running").GetBoolean() || string.IsNullOrWhiteSpace(version))
                 throw new InvalidDataException();
             var reports = status.GetProperty("outputReports").EnumerateArray()
-                .GroupBy(report => report.GetProperty("key").GetString()!, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+                .ToLookup(report => report.TryGetProperty("number", out var number) && number.ValueKind != JsonValueKind.Null
+                    ? number.GetInt32() : (int?)null);
             var outputs = new List<Output>();
             foreach (var display in status.GetProperty("displays").EnumerateArray())
             {
-                reports.Remove(display.GetProperty("key").GetString()!, out var matched);
-                foreach (var report in matched ?? [default])
-                    outputs.Add(OutputFromReport(report, display.GetProperty("number").GetInt32(),
-                        display.GetProperty("name").GetString(), StringProperty(display, "kelvinSource"),
-                        display.GetProperty("enabled").GetBoolean()));
+                int number = display.GetProperty("number").GetInt32();
+                foreach (var report in reports[number].DefaultIfEmpty())
+                    outputs.Add(OutputFromReport(report, number, display.GetProperty("name").GetString(),
+                        StringProperty(display, "kelvinSource"), display.GetProperty("enabled").GetBoolean()));
             }
             // A pending restoration can be reported after its source leaves the active inventory.
-            outputs.AddRange(reports.Values.SelectMany(group => group).Select(report => OutputFromReport(report)));
-            var issues = new[] { "outputError", "settingsError", "trayError", "hotkeyError", "outputPreferenceError" }
-                .Where(field => StringProperty(status, field) is { Length: > 0 }).ToList();
-            if (status.TryGetProperty("hotkeyFailures", out var hotkeys) && hotkeys.GetArrayLength() > 0)
-                issues.Add("hotkeyFailures");
+            outputs.AddRange(reports[null].Select(report => OutputFromReport(report)));
+            var issues = status.GetProperty("issues").EnumerateArray().Select(issue => issue.GetString()!).ToArray();
             return new(version, PipeProtocol.Version, true, status.GetProperty("on").GetBoolean(),
-                status.TryGetProperty("pausedUntil", out _), status.GetProperty("peeking").GetBoolean(),
-                issues.ToArray(), outputs.ToArray(),
+                status.GetProperty("paused").GetBoolean(), status.GetProperty("peeking").GetBoolean(),
+                issues, outputs.ToArray(),
                 new("hostProtocol", true, $"Running host answered diagnostics using protocol {PipeProtocol.Version}."));
         }
         catch (HostUnavailableException) { return Unavailable("Redlight's host is stopped. Open Redlight to check the running host."); }
