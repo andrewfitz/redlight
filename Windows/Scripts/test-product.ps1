@@ -448,10 +448,17 @@ function Test-TrayFilteredPixels($Form, $Report) {
         } { param($received) $received }
     }
 
+    function Click-Master($Popup) {
+        $button = (Wait-Control $Popup 'Master').Current.BoundingRectangle
+        Assert-True ([RedlightAcceptance.Native]::ClickProcess($Popup.Current.ProcessId,
+            [int]($button.Left+$button.Width/2),[int]($button.Top+$button.Height/2))) 'The popup must receive the physical master-switch click over the topmost fixture.'
+    }
+
     $state = Invoke-Redlight @('off')
     Assert-True (!$state.outputPreferences.excludeCompositorFromCapture) 'Filtered pixel measurement requires capture inclusion.'
     $oldBounds = $Form.Bounds
     $oldColor = $Form.BackColor
+    $overlap = $null
     try {
         $null = Wait-For 'Tint settles off for the popup baseline' { Invoke-Redlight @('status') } { param($s) !$s.on -and !$s.fading }
         $popup = Open-FromTray
@@ -475,7 +482,35 @@ function Test-TrayFilteredPixels($Form, $Report) {
         $Form.Refresh()
         $Report.baseline = Wait-Matched $popup $false
         Press-TrayEscape $popup
-        $null = Invoke-Redlight @('on')
+
+        # Cover the observed header, including both the sample pixel and the
+        # master switch, while leaving the notification icon and adjacent form free.
+        $overlap = New-Swatch $screen 'Redlight topmost overlap fixture'
+        $overlap.BackColor = [Drawing.Color]::Magenta
+        $overlap.Bounds = [Drawing.Rectangle]::new([int]$bounds.Left,[int]$bounds.Top,[int]$bounds.Width,
+            [Math]::Min([int]$bounds.Height,[Math]::Max(80,2*($Report.baseline.menuPoint[1]-[int]$bounds.Top))))
+        $overlap.TopMost = $true
+        $overlap.Tag = 0
+        $overlap.Add_Click({ param($sender,$eventArgs) $sender.Tag = [int]$sender.Tag + 1 })
+        $overlap.Show()
+        $overlap.Activate()
+        [Windows.Forms.Application]::DoEvents()
+        $sampleX,$sampleY = $Report.baseline.menuPoint
+        Assert-True ([RedlightAcceptance.Native]::ClickSwatch($overlap.Handle,$sampleX,$sampleY)) 'The topmost fixture must own the future popup sample point.'
+        $null = Wait-For 'Topmost fixture receives a real click before opening the popup' {
+            [Windows.Forms.Application]::DoEvents()
+            [int]$overlap.Tag
+        } { param($count) $count -gt 0 }
+        $Report.overlapBaseline = [RedlightAcceptance.Native]::ScreenPixel($sampleX,$sampleY)
+        Assert-True ((Difference $Report.overlapBaseline @(255,0,255)) -le 2) 'The overlapping magenta window must be visible before opening.'
+        $popup = Open-FromTray
+        $Report.openOverTopmostOff = Wait-Matched $popup $false
+        Click-Master $popup
+        $null = Wait-For 'Physical click reaches the neutral popup above a topmost window' { Invoke-Redlight @('status') } {
+            param($s) $s.enabled -and $s.on -and !$s.fading
+        }
+        $Report.enabledOverTopmost = Wait-Matched $popup $true
+        Click-Outside
         $null = Wait-For 'Adjacent fixture shows the active tint before opening the tray' { Read-Swatch $Form } {
             param($rgb) (Difference $rgb $baseline) -ge 8
         }
@@ -490,14 +525,13 @@ function Test-TrayFilteredPixels($Form, $Report) {
             Assert-Equal ([RedlightAcceptance.Native]::GetForegroundWindow()).ToInt64() ([long]$popup.Current.NativeWindowHandle) 'Filtered popup foreground'
             if ($opening -eq 'firstOpen') { Click-Outside }
         }
-        $master = (Wait-Control $popup 'Master').Current.BoundingRectangle
-        Assert-True ([RedlightAcceptance.Native]::ClickProcess($popup.Current.ProcessId,
-            [int]($master.Left+$master.Width/2),[int]($master.Top+$master.Height/2))) 'Filtered master switch must receive a physical click.'
+        Click-Master $popup
         $null = Wait-For 'Physical master click switches off output' { Invoke-Redlight @('status') } { param($s) !$s.enabled -and !$s.fading }
         $Report.afterOff = Wait-Matched $popup $false
         Click-Outside
         $Report.passed = $true
     } finally {
+        if ($overlap) { $overlap.Dispose() }
         $Form.BackColor = $oldColor
         $Form.Bounds = $oldBounds
         $Form.Refresh()
