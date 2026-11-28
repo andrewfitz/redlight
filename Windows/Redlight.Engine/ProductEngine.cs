@@ -383,7 +383,7 @@ public sealed partial class ProductEngine : IDisposable
             CanUpdate = system?.CanUpdate ?? false,
             NextSunrise = sunrise > Now ? sunrise : null,
             NextSunset = settings.Adaptive && sunset > Now ? sunset : null,
-            SolarTimeline = settings.Adaptive ? solarTimeline.ToArray() : []
+            SolarTimeline = SolarTimelineStatus()
         };
     }
 

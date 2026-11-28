@@ -31,7 +31,10 @@ public sealed record DisplayStatus(string Key, int Number, string Name, bool Ena
     public string? KelvinSource { get; init; }
 }
 
-public sealed record SolarSampleStatus(DateTimeOffset At, double Elevation, int Color);
+public sealed record SolarSampleStatus(DateTimeOffset At, double Elevation, int Color)
+{
+    public int? Whitepoint { get; init; }
+}
 public sealed record LevelStatus(int Set, int Target);
 public sealed record BandStatus(double Min, double Max);
 public sealed record LimitStatus(BandStatus Color, BandStatus Whitepoint);

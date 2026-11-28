@@ -211,6 +211,11 @@ static void AutoAndSunrise(string path)
     var automatic = Send(engine, """{"command":"adaptive","value":true}""");
     Check(automatic.Adaptive && automatic.LocationSource == "auto" && automatic.Color.Set == 42
         && automatic.Whitepoint.Set == 63 && automatic.SolarTimeline.Count > 0, "Auto band or location failed.");
+    Check(automatic.SolarTimeline.All(point => point.Color == 42 && point.Whitepoint == 63),
+        "The solar timeline should carry both Auto channels.");
+    var dimmed = Send(engine, """{"command":"whitepoint","value":57}""");
+    Check(dimmed.Whitepoint.Set == 57 && dimmed.SolarTimeline.All(point => point.Whitepoint == 57),
+        "Changing the Auto white point should retint the cached solar timeline immediately.");
     var limits = Send(engine, """{"v":9,"command":{"limits":{"_0":"color","min":40,"max":60}}}""");
     Check(limits.Limits.Color == new BandStatus(40, 60) && limits.Color.Set == 48 && !limits.ColorIsDefault,
         "Auto limits did not remap the solar curve within the v9 band.");

@@ -8,9 +8,10 @@ public sealed partial class ProductEngine
     private DateTimeOffset nextLearningSave;
     private bool away;
     private LearningStatus? learningStatus;
-    private SolarSampleStatus[] solarTimeline = [];
+    private TimelinePoint[] solarTimeline = [];
     private DateTimeOffset? sunset;
     private DateTimeOffset nextTimelineRefresh;
+    private DateTimeOffset timelineDay;
     private AutoSample? plannedSample;
     private LearningStatus? plannedLearning;
 
@@ -99,7 +100,8 @@ public sealed partial class ProductEngine
             if (settings.Adaptive && (now >= nextTimelineRefresh || now < nextTimelineRefresh.AddMinutes(-10)))
             {
                 RefreshTimeline(input);
-                nextTimelineRefresh = now.AddMinutes(10);
+                var midnight = LocalMidnight(input.Now.Date.AddDays(1));
+                nextTimelineRefresh = midnight < now.AddMinutes(10) ? midnight : now.AddMinutes(10);
             }
         }
         catch (Exception error) when (error is not OutOfMemoryException)
@@ -151,6 +153,27 @@ public sealed partial class ProductEngine
         });
     }
 
+    private static DateTimeOffset LocalMidnight(DateTime date)
+    {
+        var midnight = DateTime.SpecifyKind(date, DateTimeKind.Unspecified);
+        var zone = TimeZoneInfo.Local;
+        while (zone.IsInvalidTime(midnight))
+            midnight = midnight.AddMinutes(1);
+        var offset = zone.IsAmbiguousTime(midnight) ? zone.GetAmbiguousTimeOffsets(midnight).Max() : zone.GetUtcOffset(midnight);
+        return new(midnight, offset);
+    }
+
+    private SolarSampleStatus[] SolarTimelineStatus()
+    {
+        if (!settings.Adaptive || LocalMidnight(Now.ToLocalTime().Date) != timelineDay)
+            return [];
+        return solarTimeline.Select(point => new SolarSampleStatus(point.At, point.Elevation,
+            ApplyAuto(point.Color, settings.ColorOffset, settings.Limits.Color))
+        {
+            Whitepoint = ApplyAuto(point.Whitepoint, settings.WhitepointOffset, settings.Limits.Whitepoint),
+        }).ToArray();
+    }
+
     private void RefreshTimeline(AutoInput input)
     {
         const int minutesPerSample = 15;
@@ -158,22 +181,21 @@ public sealed partial class ProductEngine
         // Use local midnight for the visual arc, and include one night beyond it for the
         // next event in far-northern or southern time zones.
         var localZone = TimeZoneInfo.Local;
-        var midnightWallClock = DateTime.SpecifyKind(now.Date, DateTimeKind.Unspecified);
-        var midnight = new DateTimeOffset(midnightWallClock, localZone.GetUtcOffset(midnightWallClock));
-        var tomorrowWallClock = midnightWallClock.AddDays(1);
-        var tomorrow = new DateTimeOffset(tomorrowWallClock, localZone.GetUtcOffset(tomorrowWallClock));
+        var midnight = LocalMidnight(now.Date);
+        var tomorrow = LocalMidnight(now.Date.AddDays(1));
         var plotMinutes = (tomorrow - midnight).TotalMinutes;
-        var samples = new List<SolarSampleStatus>();
+        var samples = new List<TimelinePoint>();
         const double horizon = -.833;
         sunset = null;
-        SolarSampleStatus? previous = null;
+        TimelinePoint? previous = null;
         for (var elapsed = 0; elapsed <= 50 * 60; elapsed += minutesPerSample)
         {
             var time = TimeZoneInfo.ConvertTime(midnight.AddMinutes(elapsed), localZone);
             var position = auto!.Calculate(input with { Now = time });
             if (position.Elevation is not double elevation)
                 break;
-            var point = new SolarSampleStatus(time, elevation, Whole(AutoBaseline(position, settings, LearningChannel.Color)));
+            var point = new TimelinePoint(time, elevation, AutoBaseline(position, settings, LearningChannel.Color),
+                AutoBaseline(position, settings, LearningChannel.Whitepoint));
             if (elapsed <= plotMinutes)
                 samples.Add(point);
             if (previous is { Elevation: > horizon } before && elevation <= horizon && time >= now)
@@ -188,7 +210,10 @@ public sealed partial class ProductEngine
             previous = point;
         }
         solarTimeline = [.. samples];
+        timelineDay = midnight;
     }
+
+    private sealed record TimelinePoint(DateTimeOffset At, double Elevation, double Color, double Whitepoint);
 
     private LearningAction LearningContext(Settings candidate, LearningActionKind kind, LearningChannel channel = LearningChannel.Both,
         double? value = null, double? otherValue = null, bool slider = false)
