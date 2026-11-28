@@ -2,6 +2,9 @@ using System.Globalization;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Input;
 using Windows.System;
 
 namespace RedlightShell;
@@ -13,6 +16,16 @@ internal sealed partial class SettingsPage
         var saved = Value(status, command);
         var fieldId = $"{command}-time";
         var field = Input($"{title} (24-hour time)", fieldId, saved ?? suggested, "HH:mm");
+        field.Header = null;
+        field.Width = 66;
+        field.MinWidth = 0;
+        field.MinHeight = 22;
+        field.Padding = new Thickness(6, 1, 6, 1);
+        field.FontSize = 13;
+        field.Background = palette.Trough;
+        field.BorderBrush = palette.Line;
+        field.CornerRadius = new CornerRadius(6);
+        field.VerticalAlignment = VerticalAlignment.Center;
         object? SetTime()
         {
             if (TimeOnly.TryParseExact(field.Text.Trim(), ["H:mm", "HH:mm"], CultureInfo.InvariantCulture,
@@ -24,15 +37,25 @@ internal sealed partial class SettingsPage
             return null;
         }
 
-        parent.Children.Add(field);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        buttons.Children.Add(CommandButton("Set", $"{command}-set", SetTime, $"Set {title.ToLowerInvariant()}", fieldId));
-        if (saved is not null)
-            buttons.Children.Add(CommandButton("Turn off", $"{command}-off",
-                () => new { command, value = "off" }, $"Turn off {title.ToLowerInvariant()}", fieldId));
-        else
-            buttons.Children.Add(Body("Off"));
-        parent.Children.Add(buttons);
+        var options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var set = CommandButton("Set", $"{command}-set", SetTime, $"Set {title.ToLowerInvariant()}", fieldId);
+        MakeChip(set, prominent: true);
+        void UpdateSet() => set.Visibility = saved is not null && field.Text != saved
+            ? Visibility.Visible : Visibility.Collapsed;
+        UpdateSet();
+        field.TextChanged += (_, _) => UpdateSet();
+        var toggle = SwitchControl(title, $"{command}-enabled", saved is not null, on =>
+        {
+            if (on)
+                return SetTime();
+
+            SaveDraft(DraftKey(fieldId), field.Text, suggested);
+            return new { command, value = "off" };
+        }, fieldId);
+        options.Children.Add(field);
+        options.Children.Add(set);
+        options.Children.Add(toggle);
+        AddDividedRow(parent, LabeledRow(title, options));
         BindEnter(field, SetTime, fieldId);
     }
 
@@ -46,26 +69,46 @@ internal sealed partial class SettingsPage
         var toggle = Switch("Learn my adjustments", "LearningEnabled", enabled,
             on => new { command = "learn", value = on ? "on" : "off" });
         ToolTipService.SetToolTip(toggle, "Auto learns how you set the sliders at different times of day.");
-        parent.Children.Add(toggle);
+        AddDividedRow(parent, toggle);
         if (enabled)
         {
             var summary = Items(learning, "summary").Where(item => item.ValueKind == JsonValueKind.String)
                 .Select(item => item.GetString()).ToArray();
-            parent.Children.Add(Body(summary.Length == 0
-                ? "Adjust the sliders in Auto to teach Redlight your preferences."
-                : string.Join("\n", summary)));
+            var description = Body(summary.Length == 0
+                ? "Nothing learned yet. Adjust the sliders in Auto and it learns how you like them."
+                : string.Join("\n", summary));
+            description.FontSize = 11;
+            description.Margin = new Thickness(0, 2, 0, 8);
+            parent.Children.Add(description);
             if (Number(learning, "anchors") > 0)
             {
                 var confirm = new StackPanel { Spacing = 6, Visibility = Visibility.Collapsed };
-                var showConfirm = ActionButton("Reset learning", "LearningReset", () => confirm.Visibility = Visibility.Visible);
+                Button? showConfirm = null;
+                showConfirm = ActionButton("Reset learning", "LearningReset", () =>
+                {
+                    showConfirm!.Visibility = Visibility.Collapsed;
+                    confirm.Visibility = Visibility.Visible;
+                    if (FocusManager.FindFirstFocusableElement(confirm) is Control first)
+                        first.Focus(FocusState.Programmatic);
+                });
+                MakeChip(showConfirm);
+                showConfirm.Margin = new Thickness(0, 0, 0, 6);
                 confirm.Children.Add(Body("Reset what Redlight learned on both sliders? Your limits are kept."));
-                confirm.Children.Add(CommandButton("Reset both sliders", "LearningConfirmReset",
-                    () => new { command = "learn", value = "reset" }));
-                confirm.Children.Add(ActionButton("Cancel", "LearningCancelReset", () =>
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                var cancel = ActionButton("Cancel", "LearningCancelReset", () =>
                 {
                     confirm.Visibility = Visibility.Collapsed;
+                    showConfirm.Visibility = Visibility.Visible;
                     showConfirm.Focus(FocusState.Programmatic);
-                }));
+                });
+                MakeChip(cancel);
+                var reset = CommandButton("Reset both sliders", "LearningConfirmReset",
+                    () => new { command = "learn", value = "reset" });
+                MakeChip(reset, prominent: true);
+                actions.Children.Add(cancel);
+                actions.Children.Add(reset);
+                confirm.Children.Add(actions);
+                confirm.Margin = new Thickness(0, 0, 0, 6);
                 parent.Children.Add(showConfirm);
                 parent.Children.Add(confirm);
             }
@@ -75,49 +118,150 @@ internal sealed partial class SettingsPage
                 () => new { command = "learn", value = "restore" }));
     }
 
-    private void BuildLocation()
-    {
-        var panel = Card("Source");
-        var source = Value(status, "locationSource");
-        var usesWindowsLocation = Truth(status, "deviceLocationEnabled");
-        var manual = source?.Equals("manual", StringComparison.OrdinalIgnoreCase) == true;
-        panel.Children.Add(Body(source?.ToLowerInvariant() switch
-        {
-            "manual" => "Auto uses your saved coordinates.",
-            "auto" or "locationservices" or "windows" or "system" or "device" => "Auto uses the last location provided by Windows.",
-            "timezone" => "Auto estimates your location from the Windows time zone.",
-            _ => "Location is unavailable.",
-        }));
-        if (!Connected)
-            return;
+    private static readonly string[] LocationFields = ["LocationSource", "Latitude", "Longitude"];
 
-        string[] locationFields = ["LocationSource", "Latitude", "Longitude"];
-        var mode = Choice("Location source", "LocationSource", ["Automatic", "Coordinates"], manual ? 1 : 0, draft: true);
-        panel.Children.Add(mode);
-        var coordinates = new StackPanel { Spacing = 8, Visibility = manual ? Visibility.Visible : Visibility.Collapsed };
-        var latitude = Input("Latitude (−90 to 90)", "Latitude", CoordinateText("latitude"));
-        var longitude = Input("Longitude (−180 to 180)", "Longitude", CoordinateText("longitude"));
+    private void AddLocation(StackPanel parent)
+    {
+        var source = Value(status, "locationSource")?.ToLowerInvariant();
+        var manual = source == "manual";
+        var selected = drafts.TryGetValue(DraftKey("LocationSource"), out var draft) && draft is int preference
+            ? preference : manual ? 1 : 0;
+        var panel = new StackPanel { Spacing = 8 };
+        var sourceLabel = EmberControls.Label("Now using", palette.Muted, 12);
+        var (sourceTitle, sourceHelp) = source switch
+        {
+            "manual" => ("Manual", "Auto follows the coordinates you entered."),
+            "timezone" => ("Time zone", "Auto estimates your location from the Windows time zone."),
+            _ => ("Automatic", "Auto uses the last location provided by Windows."),
+        };
+        var current = EmberControls.Label(sourceTitle, palette.Text, 12);
+        current.HorizontalAlignment = HorizontalAlignment.Right;
+        var sourceRow = new Grid { MinHeight = 15 };
+        ToolTipService.SetToolTip(sourceRow, sourceHelp);
+        sourceRow.Children.Add(sourceLabel);
+        sourceRow.Children.Add(current);
+        panel.Children.Add(sourceRow);
+
+        var segments = new SettingsSegments(palette, "LocationSource",
+            [("Automatic", "Automatic"), ("Coordinates", "Coordinates")], selected, 24);
+        panel.Children.Add(segments);
+
+        var coordinates = new Grid
+        {
+            ColumnSpacing = 6,
+            Visibility = selected == 1 ? Visibility.Visible : Visibility.Collapsed,
+        };
+        coordinates.ColumnDefinitions.Add(new ColumnDefinition());
+        coordinates.ColumnDefinitions.Add(new ColumnDefinition());
+        coordinates.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        TextBox CoordinateInput(string label, string id, string key)
+        {
+            var input = Input(label, id, CoordinateText(key), id);
+            input.Header = null;
+            input.MinWidth = 0;
+            input.MinHeight = 24;
+            input.Padding = new Thickness(6, 2, 6, 2);
+            input.FontSize = 13;
+            input.Background = palette.Strong;
+            input.BorderBrush = palette.Line;
+            input.CornerRadius = new CornerRadius(7);
+            return input;
+        }
+
+        var latitude = CoordinateInput("Latitude (−90 to 90)", "Latitude", "latitude");
+        var longitude = CoordinateInput("Longitude (−180 to 180)", "Longitude", "longitude");
+        var validation = Body("");
+        validation.FontSize = 11;
+        validation.Visibility = Visibility.Collapsed;
+        validation.Foreground = palette.Warning;
+        AutomationProperties.SetLiveSetting(validation, AutomationLiveSetting.Polite);
+        void ShowValidation(string text)
+        {
+            validation.Text = text;
+            validation.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+
         object? SetCoordinates()
         {
-            if (!ReadCoordinate(latitude.Text, 90, out var lat) || !ReadCoordinate(longitude.Text, 180, out var lon))
+            if (!ReadCoordinate(latitude.Text, 90, out var lat))
             {
-                Report("Enter latitude from −90 to 90 and longitude from −180 to 180.");
+                ShowValidation("Latitude must be a number from −90 to 90.");
                 return null;
             }
+            if (!ReadCoordinate(longitude.Text, 180, out var lon))
+            {
+                ShowValidation("Longitude must be a number from −180 to 180.");
+                return null;
+            }
+            ShowValidation("");
             return new { command = "location", value = "manual", latitude = lat, longitude = lon };
         }
 
-        coordinates.Children.Add(latitude);
-        coordinates.Children.Add(longitude);
-        coordinates.Children.Add(CommandButton("Set coordinates", "SetCoordinates", SetCoordinates, savedFields: locationFields));
-        BindEnter(latitude, SetCoordinates, locationFields);
-        BindEnter(longitude, SetCoordinates, locationFields);
+        var set = CommandButton("Set", "SetCoordinates", SetCoordinates, "Set manual location", LocationFields);
+        MakeChip(set, prominent: true);
+        EmberControls.Column(coordinates, latitude, 0);
+        EmberControls.Column(coordinates, longitude, 1);
+        EmberControls.Column(coordinates, set, 2);
+
+        BindEnter(latitude, SetCoordinates, LocationFields);
+        BindEnter(longitude, SetCoordinates, LocationFields);
         panel.Children.Add(coordinates);
-        var automatic = CommandButton("Use the time-zone estimate", "SetAutomaticLocation",
-            () => new { command = "location", value = "timezone" }, savedFields: locationFields);
-        automatic.Visibility = !manual && usesWindowsLocation ? Visibility.Visible : Visibility.Collapsed;
-        panel.Children.Add(automatic);
+        panel.Children.Add(validation);
+        segments.Selected += async index =>
+        {
+            ShowValidation("");
+            Report(null);
+            if (index == 1)
+            {
+                SaveDraft(DraftKey("LocationSource"), index, manual ? 1 : 0);
+                segments.Select(1);
+                coordinates.Visibility = Visibility.Visible;
+                return;
+            }
+
+            if (manual)
+            {
+                segments.SetEnabled(false);
+                try
+                {
+                    if (!await Execute(new { command = "location", value = "automatic" }, LocationFields))
+                        return;
+                }
+                finally { segments.SetEnabled(true); }
+            }
+            else
+            {
+                latitude.Text = CoordinateText("latitude");
+                longitude.Text = CoordinateText("longitude");
+                foreach (var field in LocationFields)
+                    drafts.Remove(DraftKey(field));
+            }
+            segments.Select(0);
+            coordinates.Visibility = Visibility.Collapsed;
+        };
+        latitude.TextChanged += (_, _) => { if (validation.Visibility == Visibility.Visible) ShowValidation(""); };
+        longitude.TextChanged += (_, _) => { if (validation.Visibility == Visibility.Visible) ShowValidation(""); };
+        parent.Children.Add(panel);
+    }
+
+    private void BuildLocation()
+    {
+        if (!Connected)
+        {
+            Children.Add(Body("Connect to the Redlight engine to change location settings."));
+            return;
+        }
+        AddLocation(Card("Location for Auto", compact: true, verticalPadding: 10));
         var windows = Card("Windows location services");
+        windows.Children.Add(Body(Value(status, "locationSource")?.ToLowerInvariant() switch
+        {
+            "manual" => "Auto uses your saved coordinates.",
+            "auto" => "Auto uses the last location provided by Windows.",
+            _ => "Auto estimates your location from the Windows time zone.",
+        }));
+        if (Truth(status, "deviceLocationEnabled"))
+            windows.Children.Add(CommandButton("Use the time-zone estimate", "SetAutomaticLocation",
+                () => new { command = "location", value = "timezone" }, savedFields: LocationFields));
         var device = EmberControls.Button(palette, "Use Windows location", "UseWindowsLocation");
         device.Click += async (_, _) =>
         {
@@ -127,7 +271,7 @@ internal sealed partial class SettingsPage
             {
                 var result = await DeviceLocation.ReadAsync();
                 if (result.Latitude is double lat && result.Longitude is double lon)
-                    await Execute(new { command = "location", value = "device", latitude = lat, longitude = lon }, locationFields);
+                    await Execute(new { command = "location", value = "device", latitude = lat, longitude = lon }, LocationFields);
                 else
                     Report(result.Error ?? "Windows could not determine your location.");
             }
@@ -135,14 +279,6 @@ internal sealed partial class SettingsPage
         };
         windows.Children.Add(device);
         windows.Children.Add(Link("Open Windows location permissions", "WindowsLocationPrivacy", "ms-settings:privacy-location"));
-        mode.SelectionChanged += (_, _) =>
-        {
-            if (!restoringChoices)
-                Report(null);
-            coordinates.Visibility = mode.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
-            automatic.Visibility = mode.SelectedIndex == 0 && (manual || usesWindowsLocation)
-                ? Visibility.Visible : Visibility.Collapsed;
-        };
     }
 
     private string CoordinateText(string field) =>

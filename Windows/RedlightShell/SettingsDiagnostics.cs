@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
@@ -181,13 +183,35 @@ internal sealed partial class SettingsPage
 
     private void BuildAbout()
     {
-        var about = Card("Redlight for Windows");
-        about.Children.Add(Body("By Andrew Fitzgerald"));
+        var about = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Stretch };
+        about.Children.Add(new Image
+        {
+            Source = new BitmapImage(new Uri("ms-appx:///Redlight.ico")),
+            Width = 72,
+            Height = 72,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 8, 0, 0),
+        });
+
+        TextBlock Centered(string text, Microsoft.UI.Xaml.Media.Brush brush, double size, bool bold = false)
+        {
+            var label = EmberControls.Label(text, brush, size, bold);
+            label.HorizontalAlignment = HorizontalAlignment.Center;
+            return label;
+        }
+
+        about.Children.Add(Centered("Redlight", palette.Text, 22, bold: true));
+        about.Children.Add(Centered("by Andrew Fitzgerald", palette.Muted, 12));
         var version = Value(status, "version") ??
-            typeof(Redlight.Updates.ReleaseChecker).Assembly.GetName().Version?.ToString(3);
-        if (version is not null)
-            about.Children.Add(Body($"Version {version}"));
-        about.Children.Add(Body($"Process architecture {RuntimeInformation.ProcessArchitecture}"));
-        about.Children.Add(Link("Redlight on GitHub", "OpenRedlightRepository", "https://github.com/andrewfitz/redlight"));
+            typeof(Redlight.Updates.ReleaseChecker).Assembly.GetName().Version?.ToString(3) ?? "development";
+        about.Children.Add(Centered($"Version {version}", palette.Muted, 11));
+        var repository = Link("github.com/andrewfitz/redlight", "OpenRedlightRepository",
+            "https://github.com/andrewfitz/redlight");
+        repository.Background = Transparent;
+        repository.Foreground = palette.Muted;
+        repository.HorizontalAlignment = HorizontalAlignment.Center;
+        repository.Margin = new Thickness(0, 1, 0, 6);
+        about.Children.Add(repository);
+        Children.Add(about);
     }
 }

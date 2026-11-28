@@ -9,12 +9,17 @@ namespace RedlightShell;
 
 internal sealed partial class SettingsPage
 {
-    private void AddUpdateControls(StackPanel parent)
+    private void AddUpdateControls()
     {
         var resultMessage = Body("");
         resultMessage.Visibility = Visibility.Collapsed;
         AutomationProperties.SetLiveSetting(resultMessage, AutomationLiveSetting.Polite);
         var check = EmberControls.Button(palette, "Check for updates", "CheckForUpdates");
+        MakePill(check);
+        var about = ActionButton("About", "Settings-about", () => ShowSection("about"), "About Redlight");
+        MakePill(about);
+        var quit = CommandButton("Quit", "QuitRedlight", () => new { command = "quit" }, "Quit Redlight");
+        MakePill(quit);
         var open = EmberControls.Button(palette, "Open release page", "OpenUpdateRelease");
         open.Visibility = Visibility.Collapsed;
         UpdateResult? result = null;
@@ -45,8 +50,20 @@ internal sealed partial class SettingsPage
                 Report("Windows could not open the Redlight release page.");
             }
         };
-        parent.Children.Add(check);
-        parent.Children.Add(resultMessage);
-        parent.Children.Add(open);
+        var bar = new Grid { ColumnSpacing = 6 };
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.ColumnDefinitions.Add(new ColumnDefinition());
+        EmberControls.Column(bar, check, 0);
+        EmberControls.Column(bar, about, 1);
+        if (Connected)
+        {
+            quit.HorizontalAlignment = HorizontalAlignment.Right;
+            EmberControls.Column(bar, quit, 2);
+        }
+
+        Children.Add(bar);
+        Children.Add(resultMessage);
+        Children.Add(open);
     }
 }
