@@ -19,6 +19,9 @@ public sealed class RedlightClient : IProductClient
     public static string ShellExitEventName => @"Local\" + InstanceScope + ".ShellExit";
     private static string HostPath => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, HostExecutable));
 
+    [SupportedOSPlatform("windows")]
+    public static bool IsHostProcess(uint processId) => WindowsPipeAccess.HasImagePath(processId, HostPath);
+
     public Task<JsonElement> SendAsync(object command, CancellationToken cancellationToken = default) =>
         SendAsync(command, startIfMissing: true, cancellationToken);
 

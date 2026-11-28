@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -52,9 +53,7 @@ internal sealed class TrayPopup : IDisposable
         presenter.IsMinimizable = false;
         presenter.IsMaximizable = false;
         presenter.IsResizable = false;
-        // Activation raises the panel within the normal window band. The actual
-        // display filter stays above it, including when a page resizes the panel.
-        presenter.IsAlwaysOnTop = false;
+        presenter.IsAlwaysOnTop = true;
         panel.AppWindow.SetPresenter(presenter);
         panel.AppWindow.IsShownInSwitchers = false;
         windowProcedure = HandleWindowMessage;
@@ -98,6 +97,9 @@ internal sealed class TrayPopup : IDisposable
         // WinUI can restore non-client style bits during its initial activation.
         ApplyNativeChrome();
         SetForegroundWindow(hwnd);
+        // Activation can reorder the HWND even when its bounds have not changed.
+        SetWindowPos(hwnd, PopupOrder(), 0, 0, 0, 0, PositionWithoutActivation | 0x0203);
+
 
         if (opening && root.IsLoaded)
             FocusPanel();
@@ -323,6 +325,32 @@ internal sealed class TrayPopup : IDisposable
         return false;
     }
 
+    // A topmost app may cover the tray's work area. Place the popup ahead of that
+    // app while leaving the actual per-monitor layered or Magnifier surface above it.
+    private nint PopupOrder()
+    {
+        var monitor = MonitorFromWindow(hwnd, 2);
+        nint after = -1; // HWND_TOPMOST when this monitor has no filter window.
+        var name = new StringBuilder(128);
+        EnumWindows((candidate, _) =>
+        {
+            if (candidate == hwnd || !IsWindowVisible(candidate) ||
+                MonitorFromWindow(candidate, 0) != monitor ||
+                ((long)GetWindowLongPtr(candidate, ExtendedStyle) & 8) == 0)
+                return true;
+
+            if (GetClassName(candidate, name, name.Capacity) == 0) return true;
+            var className = name.ToString();
+            if (!className.StartsWith("Redlight.Output.", StringComparison.Ordinal) &&
+                !className.StartsWith("Redlight.MonitorEffects.", StringComparison.Ordinal))
+                return true;
+            GetWindowThreadProcessId(candidate, out var pid);
+            if (RedlightClient.IsHostProcess(pid)) after = candidate;
+            return true; // Enumeration is front to back. Keep the lowest matching filter.
+        }, 0);
+        return after;
+    }
+
     private nint HandleWindowMessage(nint window, uint message, nuint wParam, nint lParam, nuint id, nuint data)
     {
         const uint Activate = 0x0006;
@@ -343,6 +371,18 @@ internal sealed class TrayPopup : IDisposable
 
         if (!IsOpen)
             return result;
+
+        if (message == 0x0046) // WM_WINDOWPOSCHANGING
+        {
+            var pos = Marshal.PtrToStructure<WindowPosition>(lParam);
+            if ((pos.Flags & PreserveZOrder) == 0 && (pos.After == 0 || pos.After == -1))
+            {
+                // Intercept WinUI's activation raise before Windows presents it. Size
+                // animations carry SWP_NOZORDER and never enumerate desktop windows.
+                var after = PopupOrder();
+                if (after != -1) Marshal.WriteIntPtr(lParam, IntPtr.Size, after);
+            }
+        }
 
         if (message is DpiChanged or DisplayChange or SettingChange)
             QueueLayout();
@@ -397,6 +437,14 @@ internal sealed class TrayPopup : IDisposable
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPosition { public nint Window, After; public int X, Y, Width, Height; public uint Flags; }
+
+    private delegate bool WindowEnumerator(nint window, nint data);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(WindowEnumerator callback, nint data);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(nint window, StringBuilder name, int size);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MonitorInfo { public uint Size; public Rect Monitor, Work; public uint Flags; }
