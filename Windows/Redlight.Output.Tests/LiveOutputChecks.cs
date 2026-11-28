@@ -12,7 +12,7 @@ internal static class LiveOutputChecks
         using var swatch = new DesktopSwatch();
         Require(swatch.WaitFor(pixel => pixel == 0xffffff) == 0xffffff, "The baseline white patch was obscured.");
         using var output = new WindowsDisplayOutput(preferSdrGamma: false, allowDesktopColorTransform: false,
-            useMonitorCompositor: useCompositor);
+            useMonitorCompositor: useCompositor, excludeCompositorFromCapture: false);
         var screen = output.GetDisplays().FirstOrDefault(screen => screen.Primary) ??
             throw new InvalidOperationException("A primary display is required.");
         DisplayEffect[] active = [new(screen.Key, true, 70, 85, 100, false)];

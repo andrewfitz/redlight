@@ -11,6 +11,25 @@ internal static class DesktopPreferenceTests
         {
             var outputPath = Path.Combine(directory.FullName, "output.json");
             var shortcutPath = Path.Combine(directory.FullName, "hotkeys.json");
+            var fresh = new OutputSettings(directory.FullName);
+            fresh.Load();
+            bool supported = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041);
+            if (fresh.Error is not null || fresh.Current.ExcludeCompositorFromCapture != supported ||
+                File.Exists(outputPath) != supported)
+                throw new Exception("New profiles must persist capture exclusion on supported Windows versions.");
+            File.Delete(outputPath);
+            File.WriteAllText(Path.Combine(directory.FullName, "settings.json"), "{}");
+            var legacy = new OutputSettings(directory.FullName);
+            legacy.Load();
+            if (legacy.Current.ExcludeCompositorFromCapture || File.Exists(outputPath))
+                throw new Exception("Legacy profiles without output preferences must retain capture inclusion.");
+            foreach (bool exclude in new[] { false, true })
+            {
+                File.WriteAllText(outputPath, JsonSerializer.Serialize(new { excludeCompositorFromCapture = exclude }));
+                legacy.Load();
+                if (legacy.Current.ExcludeCompositorFromCapture != exclude)
+                    throw new Exception("Loading a saved capture preference must preserve the explicit choice.");
+            }
             var oversizedOutput = new string(' ', 16 * 1024) + "{}";
             var oversizedShortcuts = new string(' ', 64 * 1024) + "[]";
             File.WriteAllText(outputPath, oversizedOutput);
@@ -44,7 +63,7 @@ internal static class DesktopPreferenceTests
                 File.WriteAllText(outputPath, serialized);
                 output = new OutputSettings(directory.FullName);
                 output.Load();
-                if (output.Error is not null || output.Current.UseMonitorCompositor != expected)
+                if (output.Error is not null || output.Current.UseMonitorCompositor != expected || output.Current.ExcludeCompositorFromCapture)
                     throw new Exception($"Unexpected compositor preference when loading {serialized}.");
 
                 var wire = JsonSerializer.SerializeToElement(output.Current, CommandReply.JsonOptions);

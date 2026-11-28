@@ -129,12 +129,6 @@ internal static class NativeMethods
     internal static extern bool SetLayeredWindowAttributes(nint window, uint key, byte alpha, uint flags);
 
     [DllImport("user32.dll", SetLastError = true)]
-    internal static extern bool SetWindowDisplayAffinity(nint window, uint affinity);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    internal static extern bool GetWindowDisplayAffinity(nint window, out uint affinity);
-
-    [DllImport("user32.dll", SetLastError = true)]
     internal static extern bool SetWindowPos(nint window, nint order, int x, int y, int width, int height, uint flags);
 
     [DllImport("user32.dll")]

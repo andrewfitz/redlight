@@ -510,12 +510,24 @@ try {
     $results.responsiveMs = $cold.ElapsedMilliseconds
     $results.initial = $initial
     if ($RequireAutomaticCompositor) {
-        Assert-True (!(Test-Path (Join-Path $profileRoot 'output.json')) -and
-            $null -ne $initial.outputPreferences.PSObject.Properties['useMonitorCompositor'] -and
+        Assert-True ($null -ne $initial.outputPreferences.PSObject.Properties['useMonitorCompositor'] -and
             $null -eq $initial.outputPreferences.useMonitorCompositor) 'Expected a fresh profile with automatic output.'
         $primaryInitialOutput = $initial.outputReports | Where-Object { $_.key -eq $display.key }
         Assert-True ($initial.capabilities.saturation -and $initial.capabilities.perDisplayInvert -and
             $primaryInitialOutput.supportsSaturation -and $primaryInitialOutput.supportsInvert) 'Native automatic output did not expose saturation and inversion.'
+    }
+    $supportsCaptureExclusion = [int]$windows.CurrentBuildNumber -ge 19041
+    Assert-Equal $initial.outputPreferences.excludeCompositorFromCapture $supportsCaptureExclusion 'New profile capture preference'
+    if ($supportsCaptureExclusion) {
+        # The remaining baseline measurements intentionally sample the filtered desktop.
+        Invoke-Control (Wait-Control $window 'OpenSettings')
+        Invoke-Control (Wait-Control $window 'Settings-diagnostics')
+        Invoke-Control (Wait-Control $window 'ExcludeCompositorFromCapture')
+        $null = Wait-For 'Enable capture inclusion for color measurements' { Invoke-Redlight @('status') } {
+            param($s) !$s.outputPreferences.excludeCompositorFromCapture
+        }
+        Invoke-Control (Wait-Control $window 'SettingsBack')
+        Invoke-Control (Wait-Control $window 'SettingsBack')
     }
     $runtime = Get-Process -Name Redlight.Host | Where-Object { $_.SessionId -eq $session }
     Assert-True (@($runtime).Count -eq 1) 'Expected one host after shell launch.'

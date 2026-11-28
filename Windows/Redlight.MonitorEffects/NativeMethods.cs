@@ -86,6 +86,9 @@ internal static class NativeMethods
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern bool SetWindowDisplayAffinity(nint window, uint affinity);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern bool GetWindowDisplayAffinity(nint window, out uint affinity);
+
     [DllImport("Magnification.dll", SetLastError = true)]
     internal static extern bool MagInitialize();
 

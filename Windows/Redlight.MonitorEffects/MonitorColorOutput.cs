@@ -15,7 +15,6 @@ public sealed class MonitorColorOutput : IDisposable
     private const uint Popup = 0x80000000;
     private const uint VisibleChild = 0x50000000;
     private const uint ShowWithoutActivating = 0x0050;
-    private const uint ExcludeFromCapture = 0x11;
     private const uint AlphaBlend = 2;
     private const uint ReceivesInput = 6;
     private const uint WmTimer = 0x0113;
@@ -32,7 +31,7 @@ public sealed class MonitorColorOutput : IDisposable
     private bool ownsMutex, registered, initialized, disposed, excludeFromCapture;
     private string? permanentFailure;
 
-    private sealed record Surface(nint Host, nint Control, Rect Bounds)
+    private sealed record Surface(nint Host, nint Control, Rect Bounds, string? CaptureError)
     {
         internal DisplayEffect? Effect { get; set; }
     }
@@ -64,8 +63,6 @@ public sealed class MonitorColorOutput : IDisposable
                 return permanentFailure;
             try
             {
-                if (excludeFromCapture && !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
-                    return "Capture exclusion requires Windows 10 version 2004 or later.";
                 if (!IsWow64Process2(GetCurrentProcess(), out ushort emulatedMachine, out ushort nativeMachine) ||
                     emulatedMachine != 0 || (RuntimeInformation.ProcessArchitecture, nativeMachine) is not
                         ((Architecture.X64, 0x8664) or (Architecture.Arm64, 0xaa64)))
@@ -134,7 +131,8 @@ public sealed class MonitorColorOutput : IDisposable
                 }
                 surface.Effect = effect;
             }
-            detail = excludeFromCapture ? ActiveDetail + " Windows capture exclusion requested." : ActiveDetail;
+            detail = surface.CaptureError is { } error ? ActiveDetail + " " + error :
+                excludeFromCapture ? ActiveDetail + " Windows capture exclusion requested." : ActiveDetail;
             return true;
         }
         catch (Exception error) when (error is Win32Exception or EntryPointNotFoundException or DllNotFoundException
@@ -147,6 +145,9 @@ public sealed class MonitorColorOutput : IDisposable
             return false;
         }
     }
+
+    public bool HasCaptureError(string source) =>
+        surfaces.TryGetValue(source, out var surface) && surface.CaptureError is not null;
 
     public void Close(string source)
     {
@@ -225,14 +226,13 @@ public sealed class MonitorColorOutput : IDisposable
         try
         {
             Require(SetLayeredWindowAttributes(host, 0, byte.MaxValue, AlphaBlend), "Make compositor input transparent");
-            if (excludeFromCapture)
-                Require(SetWindowDisplayAffinity(host, ExcludeFromCapture), "Exclude compositor from capture");
+            string? captureError = excludeFromCapture ? WindowCapturePreference.Apply(host, true) : null;
             nint control = CreateWindowEx(0, "Magnifier", "", VisibleChild, 0, 0, bounds.Width, bounds.Height, host, 0, instance, 0);
             Require(control != 0, "Create Magnifier control");
             float* identity = stackalloc float[9] { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
             Require(MagSetWindowTransform(control, identity), "Set unit magnification");
             Require(MagSetWindowSource(control, bounds), "Set compositor display bounds");
-            return new(host, control, bounds);
+            return new(host, control, bounds, captureError);
         }
         catch
         {

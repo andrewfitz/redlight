@@ -25,6 +25,8 @@ internal sealed class OutputSettings(string directory)
             }
             else
             {
+                bool fresh = !File.Exists(Path.Combine(directory, "settings.json")) &&
+                    !File.Exists(Path.Combine(directory, "hotkeys.json"));
                 Current = new(Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_SDR_GAMMA") == "1",
                     Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_DESKTOP_TRANSFORM") == "1",
                     Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_MONITOR_COMPOSITOR") switch
@@ -32,7 +34,14 @@ internal sealed class OutputSettings(string directory)
                         "1" => true,
                         "0" => false,
                         _ => null
-                    });
+                    }, fresh && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041));
+                if (Current.ExcludeCompositorFromCapture)
+                {
+                    // Record the first-launch choice before the engine creates its settings.
+                    Directory.CreateDirectory(directory);
+                    File.WriteAllBytes(path + ".new", JsonSerializer.SerializeToUtf8Bytes(Current, PipeProtocol.JsonOptions));
+                    File.Move(path + ".new", path);
+                }
             }
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)

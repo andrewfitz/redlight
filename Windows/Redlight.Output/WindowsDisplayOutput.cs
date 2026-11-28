@@ -56,7 +56,8 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private sealed class Overlay(nint handle)
     {
         internal nint Handle { get; } = handle;
-        internal bool CaptureExcluded { get; set; }
+        internal bool RequestedExclusion { get; set; }
+        internal string? CaptureError { get; set; }
         internal OverlayTint Tint { get; set; }
         internal Rect Bounds { get; set; }
     }
@@ -632,7 +633,8 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                         compositorDetail += " SDR gamma fallback. " + gammaDetail;
                     if (wantsMatrix && matrixError is not null)
                         compositorDetail += " " + matrixError;
-                    updated.Add(new(key, "active", CompositorBackend, true, true, true, true, compositorDetail));
+                    updated.Add(new(key, compositor.HasCaptureError(screen.Source) ? "partial" : "active",
+                        CompositorBackend, true, true, true, true, compositorDetail));
                     continue;
                 }
                 canComposite = false;
@@ -672,9 +674,11 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
 
             try
             {
-                Show(screen, tint);
+                string? captureError = Show(screen, tint);
+                if (captureError is not null)
+                    reportDetail = reportDetail is null ? captureError : reportDetail + " " + captureError;
                 kept.Add(key);
-                updated.Add(Report(screen, matrixRestorePending ? "error" : unsupported is null ? "active" : "partial",
+                updated.Add(Report(screen, matrixRestorePending ? "error" : unsupported is null && captureError is null ? "active" : "partial",
                     reportDetail ?? (matrixActive
                         ? "Composited tint and dimming with verified desktop-wide color effect readback."
                         : "Composited tint and dimming. Tone curve and capture behavior may differ from hardware output."),
@@ -735,7 +739,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             compositor!.Close(source);
     }
 
-    private void Show(Screen screen, OverlayTint tint)
+    private string? Show(Screen screen, OverlayTint tint)
     {
         string key = screen.Descriptor.Key;
         Rect bounds = screen.Bounds;
@@ -757,18 +761,10 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             !SetLayeredWindowAttributes(overlay.Handle, 0, tint.Alpha, 2))
             throw NativeError("SetLayeredWindowAttributes");
 
-        if (overlay.CaptureExcluded != excludeCompositorFromCapture)
+        if (overlay.RequestedExclusion != excludeCompositorFromCapture)
         {
-            if (excludeCompositorFromCapture && !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
-                throw new Win32Exception(50, "Excluding a tint window requires Windows 10 version 2004 or later.");
-            uint affinity = excludeCompositorFromCapture ? 0x11u : 0u;
-            if (!SetWindowDisplayAffinity(overlay.Handle, affinity))
-                throw NativeError("SetWindowDisplayAffinity");
-            if (!GetWindowDisplayAffinity(overlay.Handle, out uint appliedAffinity))
-                throw NativeError("GetWindowDisplayAffinity");
-            if (appliedAffinity != affinity)
-                throw new Win32Exception(50, "Windows did not apply the requested tint window capture preference.");
-            overlay.CaptureExcluded = excludeCompositorFromCapture;
+            overlay.CaptureError = WindowCapturePreference.Apply(overlay.Handle, excludeCompositorFromCapture);
+            overlay.RequestedExclusion = excludeCompositorFromCapture;
         }
 
         overlay.Tint = tint;
@@ -782,6 +778,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             InvalidateRect(overlay.Handle, 0, false);
             UpdateWindow(overlay.Handle);
         }
+        return overlay.CaptureError;
     }
 
     private static void PaintOverlay(Overlay overlay)
