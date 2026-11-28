@@ -22,8 +22,9 @@
 
   <ItemGroup>
     <ProjectReference Include="../Redlight.Client/Redlight.Client.csproj" />
-    <Content Include="Assets/Fonts/Nunito.ttf;Assets/Fonts/Nunito-OFL.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../Packaging/Fonts/Nunito.ttf" Link="Assets/Fonts/Nunito.ttf" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../Packaging/Redlight.ico" Link="Redlight.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../Packaging/Fonts/Nunito-OFL.txt" Link="Assets/Fonts/Nunito-OFL.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
     <ProjectReference Include="../Redlight.Updates/Redlight.Updates.csproj" />
   </ItemGroup>
