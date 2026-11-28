@@ -175,7 +175,9 @@ $compiledDLL = Join-Path $buildPath 'RedlightProbe.dll'
 $moduleCache = Join-Path $buildPath 'module-cache'
 $swiftVersion = (Invoke-Compiler $swift @('--version')).Output
 $null = Invoke-Compiler $cl @('/nologo', '/W4', '/WX', '/O2', '/MT', '/LD', (Join-Path $PSScriptRoot 'Probe.c'), '/link', "/OUT:$compiledDLL", 'Kernel32.lib')
-$null = Invoke-Compiler $swift @('-O', '-target', $swiftTarget, '-module-cache-path', $moduleCache, (Join-Path $PSScriptRoot 'Probe.swift'), '-lKernel32', '-o', $compiledProbe)
+# Use the Swift toolchain's native linker. The default MSVC discovery may
+# select an x86 linker, which redirects SDK paths inside System32.
+$null = Invoke-Compiler $swift @('-O', '-target', $swiftTarget, '-use-ld=lld', '-module-cache-path', $moduleCache, (Join-Path $PSScriptRoot 'Probe.swift'), '-lKernel32', '-o', $compiledProbe)
 
 $exeMachine = Get-PeMachine $compiledProbe
 $dllMachine = Get-PeMachine $compiledDLL
