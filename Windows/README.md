@@ -31,6 +31,10 @@ Run these examples in PowerShell from the installed or extracted folder. An inst
 
 The CLI, panel, tray, and global shortcuts control a single background host in your desktop session. Preferences live in `%LOCALAPPDATA%\Redlight\State`. To upgrade, run setup from a freshly extracted ZIP. To uninstall, use Windows **Settings → Apps → Installed apps**. Uninstall preserves your preferences.
 
+### Updates
+
+Settings shows newer releases for the running architecture. A signed per-user installation can download a publisher-verified update in the background and install it after a normal Quit. Turn **Update automatically** off to choose when to upgrade. Portable and unsigned builds provide a release-page link and manual installation.
+
 ### Diagnostics and self-test
 
 Run these commands from the same folder as the Redlight copy you’re checking.

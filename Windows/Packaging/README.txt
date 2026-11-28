@@ -22,8 +22,11 @@ in %LOCALAPPDATA%\Programs\Redlight on the next launch of its plugin.
 
 Set launch at login in Redlight Settings, or run setup with
 -StartAtLogin. Existing login preferences carry forward on upgrade.
-When Redlight offers an update, open the release page, download the ZIP
-for your processor, and run setup from the newly extracted folder.
+Settings shows available releases for your processor. In a signed
+installation, Update automatically downloads and verifies a signed
+release and applies it the next time you choose Quit. For manual
+upgrades or a development copy, open the release page, extract the
+matching ZIP into a new folder, and run setup.
 
 Uninstall from Settings > Apps > Installed apps. Your Redlight settings
 are kept. The portable and installed apps use the same per-user settings.
