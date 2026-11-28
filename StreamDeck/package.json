@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "validate": "streamdeck validate com.redlight.app.streamdeck.sdPlugin",
     "pack": "streamdeck pack com.redlight.app.streamdeck.sdPlugin --output dist --force",
-    "test": "tsc --outDir .test-build --rootDir src && node --test \"test/*.test.mjs\""
+    "test": "tsc --outDir .test-build --rootDir src && node --test \"test/*.test.mjs\"",
+    "test:windows-product": "tsc --outDir .test-build --rootDir src && node test/windows-product.mjs"
   },
   "dependencies": {
     "@elgato/streamdeck": "^3.0.6"

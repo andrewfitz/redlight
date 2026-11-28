@@ -141,6 +141,10 @@
     {
       "Platform": "mac",
       "MinimumVersion": "14"
+    },
+    {
+      "Platform": "windows",
+      "MinimumVersion": "11"
     }
   ],
   "SDKVersion": 2,

@@ -9206,7 +9206,7 @@ class RedlightClient {
             if (await isExecutable(candidate, this.platform))
                 return candidate;
         }
-        const install = this.platform === "win32" ? "Install the Redlight Windows CLI" : "Install Redlight";
+        const install = this.platform === "win32" ? "Install Redlight for Windows" : "Install Redlight";
         throw new RedlightError(`Redlight CLI was not found. ${install} or configure REDLIGHT_CLI_PATH.`);
     }
     async run(args) {
