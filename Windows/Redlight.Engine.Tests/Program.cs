@@ -7,6 +7,7 @@ try
 {
     ManualAndPersistence(Path.Combine(root, "manual"));
     ManualSmokeSequence(Path.Combine(root, "native-manual-sequence"));
+    DisplayPanelInventory(Path.Combine(root, "panel-inventory"));
     RulesAndPause(Path.Combine(root, "rules"));
     PopupRuleSliders(Path.Combine(root, "rule-sliders"));
     SaturationDragPreview(Path.Combine(root, "saturation-preview"));
@@ -59,6 +60,22 @@ static DisplayDescriptor[] Displays() =>
     },
     new("mobile", "Wide Companion")
 ];
+
+static void DisplayPanelInventory(string path)
+{
+    using var engine = new ProductEngine(path, new TestOutput(), clock: new ManualClock());
+    var panel = new DisplayDescriptor("internal", "Generic Monitor") { InternalPanel = true };
+    var external = new DisplayDescriptor("external", "Generic Monitor", true) { InternalPanel = false };
+    engine.SetDisplays([external, panel]);
+    var first = engine.Snapshot().Displays;
+    Check(first[0].InternalPanel == false && first[1].InternalPanel == true, "Display class must follow connector identity, even with identical names and an external primary display.");
+
+    engine.SetDisplays([panel, external with { InternalPanel = null }]);
+    var reconnected = JsonSerializer.SerializeToElement(engine.Snapshot().Displays, CommandReply.JsonOptions);
+    Check(reconnected[0].GetProperty("key").GetString() == "internal" && reconnected[0].GetProperty("internalPanel").GetBoolean(),
+        "A reordered built-in panel must keep its connector class on the wire.");
+    Check(!reconnected[1].TryGetProperty("internalPanel", out _), "A new unknown connector must not keep its former classification.");
+}
 
 static void SaturationDragPreview(string path)
 {

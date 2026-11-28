@@ -136,6 +136,7 @@ internal sealed partial class RedlightWindow
             var enabled = Bool(items[i], "enabled");
             var inverted = Bool(items[i], "inverted");
             bool supported = canInvert && (!invertible.TryGetValue(row.Identity.Key, out var invert) || invert);
+            row.Glyph.Glyph = Bool(items[i], "internalPanel") ? "\uE7F8" : "\uE7F4";
             row.Glyph.Foreground = row.Name.Foreground = enabled ? palette.Text : palette.Tertiary;
             row.Invert.IsEnabled = supported;
             row.Invert.IsChecked = inverted;

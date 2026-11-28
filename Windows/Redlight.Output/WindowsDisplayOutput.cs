@@ -495,8 +495,11 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                 name = active.Count == 1 && !string.IsNullOrWhiteSpace(active[0].Description)
                     ? active[0].Description : info.Source;
             // Profile IO occurs after enumeration, outside of the unmanaged monitor callback.
-            output.Add(new Screen(new DisplayDescriptor(key, name, (info.Flags & 1) != 0), info.Source,
-                info.Bounds, shared, target?.Sdr == true));
+            var descriptor = new DisplayDescriptor(key, name, (info.Flags & 1) != 0)
+            {
+                InternalPanel = shared ? null : target?.InternalPanel
+            };
+            output.Add(new Screen(descriptor, info.Source, info.Bounds, shared, target?.Sdr == true));
             return 1;
         };
 

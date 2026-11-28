@@ -36,7 +36,16 @@ internal static unsafe class DisplayConfiguration
         return null;
     }
 
-    internal sealed record Output(string MonitorPath, string FriendlyName, bool Sdr);
+    internal sealed record Output(string MonitorPath, string FriendlyName, bool Sdr, bool? InternalPanel);
+
+    // DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY. Indirect, wireless, and unknown
+    // targets have no physical connector from which to identify a built-in panel.
+    internal static bool? InternalPanel(uint technology) => technology switch
+    {
+        6 or 11 or 13 or 0x80000000 => true, // LVDS, embedded DisplayPort, embedded UDI, internal
+        <= 5 or 8 or 9 or 10 or 12 or 14 or 18 => false, // external physical connectors
+        _ => null,
+    };
 
     internal static IReadOnlyDictionary<string, List<Output>> ActiveOutputs()
     {
@@ -65,7 +74,8 @@ internal static unsafe class DisplayConfiguration
                 outputs.Add(sourceName, targets);
             }
             targets.Add(new(knownTarget ? new string(target.MonitorPath) : "",
-                knownTarget ? new string(target.Friendly) : "", sdr));
+                knownTarget ? new string(target.Friendly) : "", sdr,
+                path.Target.Available != 0 ? InternalPanel(path.Target.Technology) : null));
         }
         return outputs;
     }

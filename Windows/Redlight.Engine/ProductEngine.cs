@@ -359,6 +359,7 @@ public sealed partial class ProductEngine : IDisposable
                 return new DisplayStatus(display.Key, index + 1, display.Name, preference.Enabled, preference.Inverted,
                     preference.ColorOverride, preference.WhitepointOverride, preference.SaturationOverride)
                 {
+                    InternalPanel = display.InternalPanel,
                     Kelvins = display.Kelvins?.ToArray(),
                     KelvinSource = display.KelvinSource
                 };

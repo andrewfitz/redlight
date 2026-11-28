@@ -5,6 +5,13 @@ using Redlight.Output;
 DesktopColorTransformTests.Run();
 MonitorColorMatrixTests.Run();
 
+foreach (uint connector in new uint[] { 6, 11, 13, 0x80000000 })
+    Require(DisplayConfiguration.InternalPanel(connector) == true, $"Built-in connector {connector} was not recognized.");
+foreach (uint connector in new uint[] { 0, 1, 2, 3, 4, 5, 8, 9, 10, 12, 14, 18 })
+    Require(DisplayConfiguration.InternalPanel(connector) == false, $"External connector {connector} was not recognized.");
+foreach (uint connector in new uint[] { 7, 15, 16, 17, 99, uint.MaxValue })
+    Require(DisplayConfiguration.InternalPanel(connector) is null, $"Unknown or indirect connector {connector} was classified as physical.");
+
 var neutral = new DisplayEffect("source", true, 100, 100, 100, false);
 Require(OverlayTint.For(neutral) == default, "Neutral settings must remove the tint.");
 Require(OverlayTint.For(neutral with { Enabled = false, Color = 0, Whitepoint = 0, Inverted = true }) == default,

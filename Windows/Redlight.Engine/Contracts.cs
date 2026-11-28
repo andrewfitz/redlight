@@ -5,6 +5,7 @@ namespace Redlight.Engine;
 
 public sealed record DisplayDescriptor(string Key, string Name, bool Primary = false)
 {
+    public bool? InternalPanel { get; init; }
     public IReadOnlyList<double?>? Kelvins { get; init; }
     public string? KelvinSource { get; init; }
 }
@@ -28,6 +29,7 @@ public sealed record PresetStatus(string Id, string Name, int Color, int Whitepo
 public sealed record DisplayStatus(string Key, int Number, string Name, bool Enabled, bool Inverted,
     int? ColorOverride, int? WhitepointOverride, int? SaturationOverride)
 {
+    public bool? InternalPanel { get; init; }
     public IReadOnlyList<double?>? Kelvins { get; init; }
     public string? KelvinSource { get; init; }
 }
