@@ -312,6 +312,7 @@ try {
     Test-ManagedProject 'Product tint and desktop matrix policy' 'Redlight.Output.Tests'
     Test-ManagedProject 'Engine state, rules and persistence' 'Redlight.Engine.Tests'
     Test-ManagedProject 'CLI and command protocol' 'Redlight.IpcTests'
+    Test-ManagedProject 'Ember slider gestures and keyboard limits' 'RedlightShell.Tests'
     Test-ManagedProject 'Shortcut and presentation policy' 'Redlight.Services.Tests'
     Test-ManagedProject 'Update policy' 'Redlight.UpdateTests'
 
