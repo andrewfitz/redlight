@@ -316,6 +316,11 @@ try {
     Test-ManagedProject 'Update policy' 'Redlight.UpdateTests'
 
     $automationOutput = Join-Path $buildRoot 'Automation'
+    if ($IncludeSymbols) {
+        Invoke-Timed 'Crash symbol identity mismatch regression' {
+            & (Join-Path $PSScriptRoot 'tests/test-package-symbols.ps1') -TestDirectory $buildRoot -Dotnet $dotnetExecutable
+        }
+    }
     Invoke-Timed 'Production Swift automation build and policy tests' {
         $automationOptions = @{ Architecture = $Architecture; OutputDirectory = $automationOutput; Test = $true }
         if ($IncludeSymbols) { $automationOptions.IncludeSymbols = $true }

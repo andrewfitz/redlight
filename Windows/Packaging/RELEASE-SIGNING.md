@@ -28,4 +28,6 @@ Keep `Redlight-<version>-win-<architecture>-symbols.zip` with the exact product 
 
 Run the Windows validation workflow manually with `retain-symbols` enabled to exercise this path for x64 and ARM64. That run retains a separate symbol artifact per architecture for up to 90 days with the matching unsigned validation archives. For local validation, pass `-IncludeSymbols` to `test-windows.ps1`.
 
+Run `./Windows/Scripts/tests/test-package-symbols.ps1 -TestDirectory $testDirectory` with the .NET 10 SDK to check that the verifier rejects a same-named portable PDB from a different build.
+
 To exercise argument validation without a signing certificate, run `./Windows/Scripts/tests/test-package-signing.ps1 -TestDirectory $testDirectory`. On Windows, pass `-SignTool $signToolPath` to include the missing-certificate check.
