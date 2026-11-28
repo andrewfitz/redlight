@@ -1,14 +1,4 @@
-# Physical Windows verification
-
-To test the published Redlight product on a physical AMD64 PC with one monitor, use the [product check](PHYSICAL-PRODUCT.md). Build its portable kit from an existing published ZIP and SHA256 sidecar. Run from the repository root and set the product path to the release you want to test.
-
-```sh
-python3 Windows/Scripts/physical/package-physical.py \
-  --product-zip ../artifacts/windows/2.0.0/Redlight-2.0.0-win-x64.zip \
-  --output ../artifacts/physical
-```
-
-## Stage 0A physical display lab
+# Stage 0A physical display lab
 
 Use the ARM64 kit on a physical Snapdragon Windows PC and the x64 kit on a physical AMD or Intel Windows PC. Run the probes on Windows 11 24H2 or newer as a standard user from local PowerShell. The kit is portable and runs offline. Inventory works with one monitor. For paired swatch trials, use two physical monitors in Extend mode and keep a terminal and a static test patch on the second monitor. Leave that monitor untouched during the trials.
 

@@ -73,3 +73,13 @@ To test the installer, sign in to a disposable Windows account with no Redlight 
 ```powershell
 powershell.exe -NoProfile -File Windows/Scripts/test-install.ps1 -Archive D:\RedlightBuild\Redlight-2.0.0-win-arm64.zip -EvidencePath D:\RedlightBuild\installer.json
 ```
+
+## Verify the product on a physical AMD64 PC
+
+The [physical product check](PHYSICAL-PRODUCT.md) runs the packaged x64 app on an AMD or Intel Windows 11 PC with one monitor. To build the kit, use a published product ZIP that supports the `diagnostics` and `self-test` commands and keep its SHA256 sidecar next to it.
+
+```sh
+python3 Windows/Scripts/physical/package-physical.py \
+  --product-zip ../artifacts/windows/2.0.0/Redlight-2.0.0-win-x64.zip \
+  --output ../artifacts/physical
+```
