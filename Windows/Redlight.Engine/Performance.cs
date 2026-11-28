@@ -12,7 +12,7 @@ public sealed partial class ProductEngine
             var delay = maximum;
             if (fade is { } transition)
             {
-                Earlier(TimeSpan.FromMilliseconds(100));
+                Earlier(TimeSpan.FromMilliseconds(output.SupportsFastTransitions ? 33 : 100));
                 Earlier(transition.Duration - clock.GetElapsedTime(transition.Timestamp, timestamp));
             }
 

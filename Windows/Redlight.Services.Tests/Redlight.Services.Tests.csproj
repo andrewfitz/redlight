@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Redlight.Services/ShortcutGestures.cs" Link="ShortcutGestures.cs" />
+    <Compile Include="../Redlight.Services/DesktopTypes.cs" Link="DesktopTypes.cs" />
+    <Compile Include="../Redlight.Services/PresencePolicy.cs" Link="PresencePolicy.cs" />
+  </ItemGroup>
+</Project>

@@ -50,6 +50,8 @@ internal static class RefreshScheduleTests
         engine.Refresh();
         ExpectDelay(TimeSpan.FromSeconds(2), cap);
         ExpectDelay(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        CheckFrames(Path.Combine(path, "fallback"), fast: false, expectedTicks: 7, minimumChanges: 6);
+        CheckFrames(Path.Combine(path, "compositor"), fast: true, expectedTicks: 22, minimumChanges: 18);
 
         void ExpectDelay(TimeSpan expected, TimeSpan maximum)
         {
@@ -60,10 +62,66 @@ internal static class RefreshScheduleTests
 
         void Send(string json)
         {
-            using var request = JsonDocument.Parse(json);
-            var result = engine.Execute(request.RootElement);
-            if (!result.Ok)
-                throw new Exception(result.Error?.Message ?? json);
+            Execute(engine, json);
         }
+    }
+
+    private static void CheckFrames(string path, bool fast, int expectedTicks, int minimumChanges)
+    {
+        var output = new CountingOutput(fast);
+        var clock = new ManualClock();
+        using var engine = new ProductEngine(path, output, clock: clock);
+        TimeSpan steady = TimeSpan.FromSeconds(5);
+        engine.SetDisplays([new("desk", "Desk", true)]);
+        Execute(engine, """{"command":"master","value":"on"}""");
+        clock.Advance(TimeSpan.FromSeconds(1));
+        engine.Refresh();
+        Execute(engine, """{"command":"preset","value":"deep-red"}""");
+        int applies = output.Applies;
+        int ticks = AdvanceFade(steady);
+        if (ticks != expectedTicks || output.Applies - applies < minimumChanges || output.Effects[0].Color != 0)
+            throw new Exception($"Unexpected preset fade for fast={fast}: {ticks} ticks, {output.Applies - applies} output changes.");
+
+        Execute(engine, """{"command":"color","value":99}""");
+        Execute(engine, """{"command":"reset","value":"color"}""");
+        applies = output.Applies;
+        AdvanceFade(steady);
+        if (output.Applies - applies != 1 || output.Effects[0].Color != 100)
+            throw new Exception("Rounded frames must not repeat output writes during a tiny fade.");
+
+        int AdvanceFade(TimeSpan maximum)
+        {
+            int count = 0;
+            while (count < 100 && engine.NextRefreshDelay(maximum) < maximum)
+            {
+                clock.Advance(engine.NextRefreshDelay(maximum));
+                engine.Refresh();
+                count++;
+            }
+            return count;
+        }
+    }
+
+    private static void Execute(ProductEngine engine, string json)
+    {
+        using var request = JsonDocument.Parse(json);
+        var result = engine.Execute(request.RootElement);
+        if (!result.Ok)
+            throw new Exception(result.Error?.Message ?? json);
+    }
+
+    private sealed class CountingOutput(bool fast) : IDisplayOutput
+    {
+        public bool SupportsFastTransitions => fast;
+        public int Applies { get; private set; }
+        public IReadOnlyList<DisplayEffect> Effects { get; private set; } = [];
+
+        public void Apply(IReadOnlyList<DisplayEffect> effects)
+        {
+            Applies++;
+            Effects = effects.ToArray();
+        }
+
+        public void Dispose() { }
     }
 }

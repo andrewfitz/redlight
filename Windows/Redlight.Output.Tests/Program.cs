@@ -1,0 +1,61 @@
+using System.Diagnostics;
+using Redlight.Engine;
+using Redlight.Output;
+
+DesktopColorTransformTests.Run();
+MonitorColorMatrixTests.Run();
+
+var neutral = new DisplayEffect("source", true, 100, 100, 100, false);
+Require(OverlayTint.For(neutral) == default, "Neutral settings must remove the tint.");
+Require(OverlayTint.For(neutral with { Enabled = false, Color = 0, Whitepoint = 0, Inverted = true }) == default,
+    "Disabling a display must remove the tint independently of other settings.");
+Require(OverlayTint.For(neutral with { Saturation = 0, Inverted = true }) == default,
+    "An unsupported request must never produce an unrelated tint.");
+Require(OverlayTint.For(neutral with { Whitepoint = 0 }) == new OverlayTint(191, 0),
+    "Minimum neutral whitepoint must use a transparent black surface.");
+
+var clock = Stopwatch.StartNew();
+for (int whitepoint = 0; whitepoint <= 100; whitepoint++)
+{
+    int previousGreen = 0;
+    int previousBlue = 0;
+    for (int color = 0; color <= 100; color++)
+    {
+        var tint = OverlayTint.For(neutral with { Color = color, Whitepoint = whitepoint });
+        Require(tint.Alpha <= OverlayTint.MaximumOpacity, "No setting may obscure the entire desktop.");
+        int red = WhitePatch(tint, 0);
+        int green = WhitePatch(tint, 8);
+        int blue = WhitePatch(tint, 16);
+        double white = 255 * (0.25 + 0.75 * whitepoint / 100.0);
+        int darkest = 255 - OverlayTint.MaximumOpacity;
+        Require(Math.Abs(red - white) <= 1, "Whitepoint must track the reference red endpoint.");
+        Require(Math.Abs(green - Math.Max(darkest, white * color / 100.0)) <= 1,
+            "Tint must approximate the reference green endpoint.");
+        Require(Math.Abs(blue - Math.Max(darkest, white * Math.Max(0, (color - 50) / 50.0))) <= 1,
+            "Tint must approximate the reference blue endpoint.");
+        Require(red >= green && green >= blue, "Tint must avoid changing to a cooler channel ordering.");
+        Require(green >= previousGreen && blue >= previousBlue, "Increasing color must remove tint monotonically.");
+        previousGreen = green;
+        previousBlue = blue;
+    }
+}
+Console.WriteLine($"10,201 tint mappings verified in {clock.Elapsed.TotalMilliseconds:F2} ms.");
+
+if (args.Contains("--live", StringComparer.Ordinal))
+{
+    if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
+        throw new PlatformNotSupportedException("The live check requires a Windows desktop.");
+    LiveOutputChecks.Run();
+}
+
+static int WhitePatch(OverlayTint tint, int channel)
+{
+    int component = (int)((tint.ColorRef >> channel) & 255);
+    return 255 - tint.Alpha + (component * tint.Alpha + 127) / 255;
+}
+
+static void Require(bool condition, string message)
+{
+    if (!condition)
+        throw new InvalidOperationException(message);
+}

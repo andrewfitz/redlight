@@ -1,0 +1,152 @@
+using System.Runtime.InteropServices;
+
+namespace Redlight.Output;
+
+internal static unsafe class DisplayConfiguration
+{
+    internal const uint OnlyActivePaths = 2;
+    internal const uint GetAdvancedColorInfo2 = 15;
+    internal const uint AdvancedColorActive = 2;
+    private const int InsufficientBuffer = 122;
+
+    internal static (Path[] Paths, Mode[] Modes)? QueryActive(uint flags, uint maxPaths = uint.MaxValue,
+        uint maxModes = uint.MaxValue)
+    {
+        flags |= OnlyActivePaths;
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            if (GetDisplayConfigBufferSizes(flags, out uint pathCount, out uint modeCount) != 0 ||
+                pathCount == 0 || pathCount > maxPaths || modeCount > maxModes)
+                return null;
+
+            var paths = new Path[pathCount];
+            var modes = new Mode[modeCount];
+            int result = QueryDisplayConfig(flags, ref pathCount, paths, ref modeCount, modes, 0);
+            if (result == InsufficientBuffer)
+                continue;
+            if (result != 0)
+                return null;
+
+            if (pathCount != paths.Length)
+                Array.Resize(ref paths, (int)pathCount);
+            if (modeCount != modes.Length)
+                Array.Resize(ref modes, (int)modeCount);
+            return (paths, modes);
+        }
+        return null;
+    }
+
+    internal sealed record Output(string MonitorPath, string FriendlyName, bool Sdr);
+
+    internal static IReadOnlyDictionary<string, List<Output>> ActiveOutputs()
+    {
+        var outputs = new Dictionary<string, List<Output>>(StringComparer.OrdinalIgnoreCase);
+        if (QueryActive(OnlyActivePaths, 128, 512) is not { } configuration)
+            return outputs;
+
+        foreach (var path in configuration.Paths)
+        {
+            var source = new SourceName { Header = new(1, (uint)sizeof(SourceName), path.Source.Adapter, path.Source.Id) };
+            if (DisplayConfigGetDeviceInfo(&source.Header) != 0 || source.Name[0] == '\0')
+                continue;
+
+            var target = new TargetName { Header = new(2, (uint)sizeof(TargetName), path.Target.Adapter, path.Target.Id) };
+            var color = new ColorInfo
+            {
+                Header = new(GetAdvancedColorInfo2, (uint)sizeof(ColorInfo), path.Target.Adapter, path.Target.Id)
+            };
+            string sourceName = new(source.Name);
+            bool knownTarget = DisplayConfigGetDeviceInfo(&target.Header) == 0;
+            bool sdr = path.Target.Available != 0 && DisplayConfigGetDeviceInfo(&color.Header) == 0 &&
+                (color.Flags & AdvancedColorActive) == 0 && color.Mode == 0;
+            if (!outputs.TryGetValue(sourceName, out var targets))
+            {
+                targets = [];
+                outputs.Add(sourceName, targets);
+            }
+            targets.Add(new(knownTarget ? new string(target.MonitorPath) : "",
+                knownTarget ? new string(target.Friendly) : "", sdr));
+        }
+        return outputs;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal readonly record struct Luid(uint Low, int High);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal readonly record struct DeviceHeader(uint Type, uint Size, Luid Adapter, uint Id);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ColorInfo
+    {
+        internal DeviceHeader Header;
+        internal uint Flags, Encoding, Bits, Mode;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct SourceName
+    {
+        internal DeviceHeader Header;
+        internal fixed char Name[32];
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct TargetName
+    {
+        internal DeviceHeader Header;
+        internal uint Flags, Technology;
+        internal ushort Manufacturer, Product;
+        internal uint ConnectorInstance;
+        internal fixed char Friendly[64];
+        internal fixed char MonitorPath[128];
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct AdapterName
+    {
+        internal DeviceHeader Header;
+        internal fixed char DevicePath[128];
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct SourcePath
+    {
+        internal Luid Adapter;
+        internal uint Id, ModeIndex, Status;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct TargetPath
+    {
+        internal Luid Adapter;
+        internal uint Id, ModeIndex, Technology, Rotation, Scaling, RefreshNumerator, RefreshDenominator, Scanline;
+        internal int Available;
+        internal uint Status;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Path
+    {
+        internal SourcePath Source;
+        internal TargetPath Target;
+        internal uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Mode
+    {
+        internal uint Type, Id;
+        internal Luid Adapter;
+        internal fixed uint Data[12];
+    }
+
+    [DllImport("user32.dll")]
+    internal static extern int GetDisplayConfigBufferSizes(uint flags, out uint paths, out uint modes);
+
+    [DllImport("user32.dll")]
+    internal static extern int QueryDisplayConfig(uint flags, ref uint pathCount, [Out] Path[] paths,
+        ref uint modeCount, [Out] Mode[] modes, nint topology);
+
+    [DllImport("user32.dll")]
+    internal static extern int DisplayConfigGetDeviceInfo(DeviceHeader* request);
+}

@@ -1,0 +1,61 @@
+using System.Text.Json;
+using Redlight.Client;
+using Redlight.Output;
+
+namespace Redlight.Host;
+
+internal sealed class OutputSettings(string directory)
+{
+    private const string Name = "output.json";
+
+    public OutputPreferences Current { get; private set; } = new();
+    public string? Error { get; private set; }
+
+    public void Load()
+    {
+        var path = Path.Combine(directory, Name);
+        try
+        {
+            if (File.Exists(path))
+            {
+                if (new FileInfo(path).Length > 16 * 1024)
+                    throw new InvalidDataException("Output settings exceed 16 KiB.");
+                Current = JsonSerializer.Deserialize<OutputPreferences>(File.ReadAllBytes(path), PipeProtocol.JsonOptions) ?? new();
+            }
+            else
+            {
+                Current = new(Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_SDR_GAMMA") == "1",
+                    Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_DESKTOP_TRANSFORM") == "1");
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            Error = "Redlight could not load the display output settings. " + error.Message;
+        }
+    }
+
+    public void Save(OutputPreferences next, WindowsDisplayOutput output)
+    {
+        if (next == Current)
+            return;
+
+        Directory.CreateDirectory(directory);
+        var target = Path.Combine(directory, Name);
+        var temporary = target + ".new";
+        File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(next, PipeProtocol.JsonOptions));
+        // Keep the live backend and saved preferences consistent when reconfiguration
+        // or replacing the file fails.
+        try
+        {
+            output.Configure(next.PreferSdrGamma, next.AllowDesktopColorTransform);
+            File.Move(temporary, target, overwrite: true);
+            Current = next;
+            Error = null;
+        }
+        catch
+        {
+            output.Configure(Current.PreferSdrGamma, Current.AllowDesktopColorTransform);
+            throw;
+        }
+    }
+}

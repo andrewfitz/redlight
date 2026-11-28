@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Exercise the production provider without starting a desktop session. -->
+    <Compile Include="../Redlight.Output/GammaOwnershipJournal.cs" Link="GammaOwnershipJournal.cs" />
+    <Compile Include="../Redlight.Output/NativeGammaOutput.cs" Link="NativeGammaOutput.cs" />
+    <Compile Include="../Redlight.Output/DisplayConfiguration.cs" Link="DisplayConfiguration.cs" />
+    <Compile Include="../Redlight.Output/GammaWindowsEndpoint.cs" Link="GammaWindowsEndpoint.cs" />
+    <Compile Include="../Redlight.Output/EmergencyGammaReset.cs" Link="EmergencyGammaReset.cs" />
+    <Compile Include="../Redlight.Cli/CliEmergencyReset.cs" Link="CliEmergencyReset.cs" />
+    <Compile Include="../Redlight.Cli/CommandLine.cs" Link="CommandLine.cs" />
+    <ProjectReference Include="../Redlight.Client/Redlight.Client.csproj" />
+    <Compile Include="../Redlight.Engine/Contracts.cs" Link="Contracts.cs" />
+    <None Include="../Fixtures/generated/*" Link="Fixtures/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

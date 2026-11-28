@@ -1,0 +1,750 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using Redlight.Colorimetry;
+using Redlight.Engine;
+using Redlight.MonitorEffects;
+using static Redlight.Output.NativeMethods;
+
+namespace Redlight.Output;
+
+public sealed record DisplayOutputReport(string Key, string State, string Backend, bool SupportsColor,
+    bool SupportsWhitepoint, bool SupportsSaturation, bool SupportsInvert, string Detail);
+
+[SupportedOSPlatform("windows10.0.15063")]
+public sealed class WindowsDisplayOutput : IDisplayOutput
+{
+    private const string Backend = "Win32 layered overlay";
+    private const string GammaBackend = "Windows SDR gamma ramp";
+    private const string MatrixBackend = "Windows desktop-wide color transform";
+    private const string CompositorBackend = "Windows per-display compositor";
+    private const string MatrixOptIn = "REDLIGHT_WINDOWS_DESKTOP_TRANSFORM";
+    private const string ForceLayeredOverlay = "REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY";
+    private readonly object submission = new();
+    private readonly Queue<OutputRequest> requests = new();
+    private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Thread thread;
+    private readonly string windowClass = $"Redlight.Output.{Guid.NewGuid():N}";
+    private readonly WindowProcedure procedure;
+    private readonly Dictionary<string, Overlay> overlays = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<nint, Overlay> surfaces = new();
+    private readonly HashSet<string> gammaSources = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DisplayColorProfiles profiles = new();
+    private readonly Dictionary<string, Rect> compositors = new(StringComparer.OrdinalIgnoreCase);
+    private readonly bool forceOverlay = Environment.GetEnvironmentVariable(ForceLayeredOverlay) == "1";
+    private NativeGammaOutput? gamma;
+    private DesktopColorTransform? matrix;
+    private WindowsDesktopColorTransform? matrixNative;
+    private MonitorColorOutput? compositor;
+    private bool preferSdrGamma, allowDesktopColorTransform, compositorAvailable, compositorAccessibilityInactive, matrixAvailable;
+    private DisplayEffect[] desired = [];
+    private DisplayEffect[]? applied;
+    private Screen[] screens = [];
+    private IReadOnlyList<DisplayDescriptor> displays = Array.Empty<DisplayDescriptor>();
+    private IReadOnlyList<DisplayOutputReport> reports = Array.Empty<DisplayOutputReport>();
+    private nint instance, watcher;
+    private bool disposed, refreshPending, applying, nativeWatch, suspended;
+    private bool desktopAvailable = true;
+    private Win32Exception? inventoryError;
+    private string? cleanupError;
+
+    private sealed record Screen(DisplayDescriptor Descriptor, string Source, Rect Bounds, bool Shared, bool Sdr);
+    private sealed record OutputRequest(Action Work, TaskCompletionSource Completion);
+    private sealed class Overlay(nint handle)
+    {
+        internal nint Handle { get; } = handle;
+        internal OverlayTint Tint { get; set; }
+        internal Rect Bounds { get; set; }
+    }
+
+    public WindowsDisplayOutput(bool? preferSdrGamma = null, bool? allowDesktopColorTransform = null)
+    {
+        this.preferSdrGamma = preferSdrGamma ?? (Environment.GetEnvironmentVariable(NativeGammaOutput.OptInVariable) == "1");
+        this.allowDesktopColorTransform = allowDesktopColorTransform ?? (Environment.GetEnvironmentVariable(MatrixOptIn) == "1");
+        procedure = WindowProc;
+        thread = new Thread(Run) { IsBackground = true, Name = "Redlight display output" };
+        thread.Start();
+        ready.Task.GetAwaiter().GetResult();
+    }
+
+    public OutputCapabilities Capabilities => new(Saturation: Volatile.Read(ref compositorAvailable),
+        PerDisplayInvert: Volatile.Read(ref compositorAvailable), PerDisplayFilter: true,
+        DesktopWideColorTransform: Volatile.Read(ref allowDesktopColorTransform) && Volatile.Read(ref matrixAvailable));
+    public bool SupportsFastTransitions
+    {
+        get
+        {
+            var current = GetReports();
+            return current.Any(report => report.Backend == CompositorBackend)
+                && current.All(report => report.State == "inactive" ||
+                    report is { State: "active", Backend: CompositorBackend });
+        }
+    }
+    public event Action? DisplaysChanged;
+    public string? ShutdownError => Volatile.Read(ref cleanupError);
+    public IReadOnlyList<DisplayDescriptor> GetDisplays() => Volatile.Read(ref displays);
+    public IReadOnlyList<DisplayOutputReport> GetReports() => Volatile.Read(ref reports);
+
+    public void Apply(IReadOnlyList<DisplayEffect> effects) => Invoke(effects: effects);
+
+    public void Configure(bool preferSdrGamma, bool allowDesktopColorTransform) => Invoke(() =>
+    {
+        if (this.preferSdrGamma == preferSdrGamma && this.allowDesktopColorTransform == allowDesktopColorTransform)
+            return;
+        this.preferSdrGamma = preferSdrGamma;
+        Volatile.Write(ref this.allowDesktopColorTransform, allowDesktopColorTransform);
+        if (inventoryError is not null)
+            throw inventoryError;
+        Reconcile(throwOnError: true);
+    });
+
+    public void SetDesktopAvailable(bool available) => Invoke(() =>
+    {
+        if (desktopAvailable == available)
+            return;
+        desktopAvailable = available;
+        if (available)
+            Refresh();
+        else
+            Reconcile(throwOnError: false);
+    });
+
+    private void Invoke(Action? operation = null, IReadOnlyList<DisplayEffect>? effects = null)
+    {
+        TaskCompletionSource completion;
+        lock (submission)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (stopped.Task.IsCompleted)
+                throw new InvalidOperationException("The Windows display output thread stopped.");
+
+            var previous = Volatile.Read(ref applied);
+            if (!applying && requests.Count == 0 && previous is not null && effects is not null &&
+                SameEffects(effects, previous))
+                return;
+
+            if (effects is not null)
+            {
+                var next = effects.ToArray();
+                operation = () =>
+                {
+                    desired = next;
+                    if (inventoryError is not null)
+                        throw inventoryError;
+                    Reconcile(throwOnError: true);
+                };
+            }
+            // The native message pump cannot dequeue while this lock is held.
+            completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!PostMessage(watcher, Dispatch))
+                throw NativeError("PostMessage");
+            requests.Enqueue(new(operation!, completion));
+        }
+
+        var completed = Task.WhenAny(completion.Task, stopped.Task).GetAwaiter().GetResult();
+        if (completed == stopped.Task)
+            throw new InvalidOperationException("The Windows display output thread stopped.");
+        completion.Task.GetAwaiter().GetResult();
+    }
+
+    private static bool SameEffects(IReadOnlyList<DisplayEffect> effects, DisplayEffect[] previous)
+    {
+        if (effects.Count != previous.Length)
+            return false;
+        for (int i = 0; i < previous.Length; i++)
+        {
+            if (effects[i] != previous[i])
+                return false;
+        }
+        return true;
+    }
+
+    public void Dispose()
+    {
+        lock (submission)
+        {
+            if (!disposed)
+            {
+                if (!stopped.Task.IsCompleted && !PostMessage(watcher, Stop))
+                    throw NativeError("PostMessage");
+                disposed = true;
+            }
+        }
+        thread.Join();
+    }
+
+    private void Run()
+    {
+        bool registered = false;
+        try
+        {
+            if (SetThreadDpiAwarenessContext(-4) == 0)
+                throw NativeError("SetThreadDpiAwarenessContext");
+            instance = GetModuleHandle(0);
+            var registration = new WindowClass { Procedure = procedure, Instance = instance, Name = windowClass };
+            registered = RegisterClass(in registration) != 0;
+            if (!registered)
+                throw NativeError("RegisterClass");
+            watcher = CreateWindowEx(0, windowClass, "Redlight display notifications", Popup, 0, 0, 0, 0,
+                0, 0, instance, 0);
+            if (watcher == 0)
+                throw NativeError("CreateWindowEx");
+
+            gamma = new NativeGammaOutput();
+            gammaSources.UnionWith(gamma.Recover());
+            matrixNative = new WindowsDesktopColorTransform();
+            matrix = new DesktopColorTransform(matrixNative, DesktopMatrixRecovery.ForCurrentSession());
+            if (!forceOverlay)
+                compositor = new MonitorColorOutput();
+            using var profileWatcher = profiles.WatchChanges(() => PostMessage(watcher, ProfilesChanged));
+            Refresh();
+            ready.SetResult();
+            while (true)
+            {
+                int result = GetMessage(out var message, 0, 0, 0);
+                if (result == 0)
+                    break;
+                if (result == -1)
+                    throw NativeError("GetMessage");
+                DispatchMessage(in message);
+            }
+        }
+        catch (Exception error)
+        {
+            if (!ready.TrySetException(error))
+                System.Diagnostics.Trace.TraceError(error.ToString());
+        }
+        finally
+        {
+            foreach (string key in overlays.Keys.ToArray())
+                Close(key);
+            ShutdownNativeBackends();
+            if (watcher != 0)
+                DestroyWindow(watcher);
+            if (registered)
+                UnregisterClass(windowClass, instance);
+            Volatile.Write(ref reports, Array.Empty<DisplayOutputReport>());
+            stopped.TrySetResult();
+            lock (submission)
+                requests.Clear();
+        }
+    }
+
+    private void ShutdownNativeBackends()
+    {
+        var errors = new List<string>();
+        foreach (string source in compositors.Keys.ToArray())
+        {
+            try { CloseCompositor(source); }
+            catch (Exception error) { errors.Add(error.Message); }
+        }
+        try
+        {
+            if (matrix?.HasPendingRecovery == true)
+                errors.Add(matrix.Error ?? "Redlight could not recover the previous desktop color transform.");
+            matrix?.Dispose();
+            if (matrix?.Error is { } error)
+                errors.Add(error);
+        }
+        catch (Exception error) { errors.Add(error.Message); }
+        try { compositor?.Dispose(); }
+        catch (Exception error) { errors.Add(error.Message); }
+        try
+        {
+            if (gamma is not null)
+            {
+                foreach (string source in gammaSources)
+                {
+                    if (!gamma.Restore(source, out var detail))
+                        errors.Add(detail);
+                }
+            }
+        }
+        catch (Exception error) { errors.Add(error.Message); }
+        finally
+        {
+            try { gamma?.Dispose(); }
+            catch (Exception error) { errors.Add(error.Message); }
+        }
+        if (errors.Count != 0)
+            Volatile.Write(ref cleanupError, string.Join(" ", errors.Distinct(StringComparer.Ordinal)));
+    }
+
+    private nint WindowProc(nint window, uint message, nuint wParam, nint lParam)
+    {
+        if (window == watcher)
+        {
+            switch (message)
+            {
+                case Dispatch:
+                    OutputRequest? request;
+                    lock (submission)
+                        applying = requests.TryDequeue(out request);
+                    if (request is not null)
+                        RunRequest(request);
+                    return 0;
+                case Stop:
+                    PostQuitMessage(0);
+                    return 0;
+                case ProfilesChanged:
+                    profiles.Invalidate();
+                    ScheduleRefresh();
+                    return 0;
+                case RefreshDisplays:
+                    refreshPending = false;
+                    try { Refresh(); }
+                    catch (Exception error)
+                    {
+                        System.Diagnostics.Trace.TraceError(error.ToString());
+                        Volatile.Write(ref applied, null);
+                    }
+                    return 0;
+                case WmTimer when wParam == 1:
+                    if (nativeWatch)
+                        ScheduleRefresh();
+                    return 0;
+                case WmPowerBroadcast when wParam == 4: // PBT_APMSUSPEND
+                    suspended = true;
+                    try
+                    {
+                        Reconcile(throwOnError: false);
+                    }
+                    catch (Exception error)
+                    {
+                        System.Diagnostics.Trace.TraceError(error.ToString());
+                    }
+                    return 1;
+                case WmPowerBroadcast when wParam == 18: // PBT_APMRESUMEAUTOMATIC
+                    suspended = false;
+                    ScheduleRefresh();
+                    return 1;
+                case WmDeviceChange when wParam == 7: // DBT_DEVNODES_CHANGED
+                case WmDisplayChange:
+                case WmDwmCompositionChanged:
+                case WmSettingChange:
+                    ScheduleRefresh();
+                    break;
+            }
+        }
+        else
+        {
+            switch (message)
+            {
+                case WmDpiChanged:
+                    ScheduleRefresh();
+                    return 0;
+                case WmEraseBackground:
+                    return 1;
+                case WmMouseActivate:
+                    return 3; // MA_NOACTIVATE
+                case WmPaint when surfaces.TryGetValue(window, out var overlay):
+                    PaintOverlay(overlay);
+                    return 0;
+            }
+        }
+        return DefWindowProc(window, message, wParam, lParam);
+    }
+
+    private void ScheduleRefresh()
+    {
+        if (!refreshPending && watcher != 0)
+            refreshPending = PostMessage(watcher, RefreshDisplays);
+    }
+
+    private void RunRequest(OutputRequest request)
+    {
+        Exception? failure = null;
+        try { request.Work(); }
+        catch (Exception error) { failure = error; }
+        lock (submission)
+            applying = false;
+        if (failure is null)
+            request.Completion.SetResult();
+        else
+            request.Completion.SetException(failure);
+    }
+
+    private void Refresh()
+    {
+        Screen[] discovered;
+        try
+        {
+            discovered = EnumerateScreens();
+            inventoryError = null;
+        }
+        catch (Win32Exception error)
+        {
+            inventoryError = error;
+            Volatile.Write(ref applied, null);
+            foreach (string key in overlays.Keys.ToArray())
+                Close(key);
+            foreach (string source in compositors.Keys.ToArray())
+                CloseCompositor(source);
+            Volatile.Write(ref compositorAvailable, false);
+            matrix?.Apply([], []);
+            foreach (string source in gammaSources)
+                gamma?.Restore(source, out _);
+            Volatile.Write(ref reports, Array.AsReadOnly(screens.Select(screen =>
+                Report(screen, "error", error.Message)).ToArray()));
+            return;
+        }
+
+        bool inventoryChanged = !discovered.SequenceEqual(screens);
+        Volatile.Write(ref matrixAvailable, matrix?.Available == true);
+        compositorAccessibilityInactive = compositor is not null && matrixNative?.WindowedAccessibilityInactive() == true;
+        if (inventoryChanged)
+        {
+            foreach (string key in overlays.Keys.ToArray())
+            {
+                if (!discovered.Any(screen => screen.Descriptor.Key == key && !screen.Shared &&
+                    screen.Bounds == overlays[key].Bounds))
+                    Close(key);
+            }
+            foreach (string source in compositors.Keys.ToArray())
+            {
+                if (!discovered.Any(screen => screen.Source == source && !screen.Shared && screen.Sdr &&
+                    screen.Bounds == compositors[source]))
+                    CloseCompositor(source);
+            }
+        }
+        screens = discovered;
+        if (inventoryChanged)
+            Volatile.Write(ref displays, Array.AsReadOnly(screens.Select(screen => screen.Descriptor).ToArray()));
+        Reconcile(throwOnError: false);
+        if (inventoryChanged && DisplaysChanged is { } notify)
+        {
+            // Engine callbacks may call Apply while handling a display change.
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                foreach (Action listener in notify.GetInvocationList())
+                {
+                    try { listener(); }
+                    catch (Exception error) { System.Diagnostics.Trace.TraceError(error.ToString()); }
+                }
+            });
+        }
+    }
+
+    private Screen[] EnumerateScreens()
+    {
+        var output = new List<Screen>();
+        var configured = DisplayConfiguration.ActiveOutputs();
+        Win32Exception? callbackError = null;
+        MonitorProcedure callback = (monitor, _, _, _) =>
+        {
+            var info = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
+            if (!GetMonitorInfo(monitor, ref info))
+            {
+                callbackError = NativeError("GetMonitorInfo");
+                return 0;
+            }
+
+            var active = new List<DisplayDevice>();
+            for (uint index = 0; ; index++)
+            {
+                var device = new DisplayDevice { Size = (uint)Marshal.SizeOf<DisplayDevice>() };
+                if (!EnumDisplayDevices(info.Source, index, ref device, 1))
+                    break;
+                if ((device.Flags & 1) != 0)
+                    active.Add(device);
+            }
+            var targets = configured.GetValueOrDefault(info.Source);
+            bool shared = targets is { Count: > 1 } || active.Count > 1;
+            var target = targets is { Count: 1 } ? targets[0] : null;
+            string? monitorPath = target?.MonitorPath;
+            if (string.IsNullOrWhiteSpace(monitorPath) && active.Count == 1)
+                monitorPath = active[0].Interface;
+            string key = !shared && !string.IsNullOrWhiteSpace(monitorPath)
+                ? "windows:monitor:" + monitorPath.ToUpperInvariant()
+                : "windows:source:" + info.Source.ToUpperInvariant();
+            string name = target?.FriendlyName ?? "";
+            if (string.IsNullOrWhiteSpace(name))
+                name = active.Count == 1 && !string.IsNullOrWhiteSpace(active[0].Description)
+                    ? active[0].Description : info.Source;
+            // Profile IO occurs after enumeration, outside of the unmanaged monitor callback.
+            output.Add(new Screen(new DisplayDescriptor(key, name, (info.Flags & 1) != 0), info.Source,
+                info.Bounds, shared, target?.Sdr == true));
+            return 1;
+        };
+
+        if (!EnumDisplayMonitors(0, 0, callback, 0))
+            throw callbackError ?? NativeError("EnumDisplayMonitors");
+
+        // A shared or overlapping desktop region cannot display independent effects.
+        return output.Select(screen => screen with
+            {
+                Shared = screen.Shared || output.Any(other => !ReferenceEquals(screen, other) &&
+                    (Overlap(screen.Bounds, other.Bounds) || screen.Descriptor.Key == other.Descriptor.Key))
+            })
+            .Select(screen =>
+            {
+                var scale = screen.Shared ? null : profiles.Get(screen.Source);
+                return scale is null ? screen : screen with
+                {
+                    Descriptor = screen.Descriptor with { Kelvins = scale.Kelvins, KelvinSource = scale.Source }
+                };
+            })
+            .DistinctBy(screen => screen.Descriptor.Key)
+            .OrderByDescending(screen => screen.Descriptor.Primary)
+            .ThenBy(screen => screen.Descriptor.Key, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    private static bool Overlap(Rect first, Rect second) =>
+        first.Left < second.Right && second.Left < first.Right &&
+        first.Top < second.Bottom && second.Top < first.Bottom;
+
+    private void Reconcile(bool throwOnError)
+    {
+        Volatile.Write(ref applied, null);
+        var updated = new List<DisplayOutputReport>(screens.Length);
+        var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var keptCompositors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Win32Exception? failure = null;
+        var effective = suspended || !desktopAvailable ? [] : desired;
+        var effects = effective.DistinctBy(effect => effect.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(effect => effect.Key, StringComparer.OrdinalIgnoreCase);
+        bool wantsMatrix = allowDesktopColorTransform &&
+            effective.Any(effect => !ColorTransformDemand.For(effect).IsNeutral);
+        bool matrixUniform = wantsMatrix && screens.Length == effective.Length &&
+            effective.Select(ColorTransformDemand.For).Distinct().Count() == 1;
+        string[] displayKeys = screens.Select(screen => screen.Descriptor.Key).ToArray();
+        bool recoveredMatrix = !desktopAvailable || suspended || matrix!.Recover(displayKeys);
+        var gammaRestoreErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var gammaEligible = screens.Where(screen => recoveredMatrix && !matrixUniform && preferSdrGamma && !screen.Shared &&
+                CanUseGamma(effects.GetValueOrDefault(screen.Descriptor.Key)))
+            .Select(screen => screen.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (string source in gammaSources.ToArray())
+        {
+            if (!gammaEligible.Contains(source) && !gamma!.Restore(source, out string detail))
+                gammaRestoreErrors[source] = detail;
+            if (!gamma!.HasRetainedLease(source))
+                gammaSources.Remove(source);
+        }
+
+        // Restore the previous backend before another global/native path can take ownership.
+        if (recoveredMatrix && matrixUniform && gammaRestoreErrors.Count == 0)
+            matrix!.Apply(effective, displayKeys);
+        else if (matrix!.HasPendingRestore)
+            matrix.Apply([], displayKeys);
+        bool matrixActive = matrix.IsActive;
+        bool matrixRestorePending = !recoveredMatrix || (matrix.HasPendingRestore && !matrixActive);
+        string? matrixError = !recoveredMatrix ? matrix.Error : wantsMatrix && !matrixUniform
+            ? "The desktop-wide transform requires matching settings on every active display."
+            : matrixUniform && gammaRestoreErrors.Count != 0
+                ? "The previous SDR gamma ramp could not be restored."
+                : matrix.Error;
+        string? compositorUnavailable = compositor is null
+            ? null
+            : compositor.AvailabilityDetail ??
+                (compositorAccessibilityInactive ? null : "The per-display compositor requires an active local desktop without Windows accessibility transforms.");
+        bool compositorReady = compositor is not null && compositorUnavailable is null;
+        Volatile.Write(ref compositorAvailable, compositorReady && screens.Any(screen => !screen.Shared && screen.Sdr));
+
+        foreach (var screen in screens)
+        {
+            string key = screen.Descriptor.Key;
+            var effect = effects.GetValueOrDefault(key);
+            if (screen.Shared)
+            {
+                updated.Add(Report(screen, "unsupported", "Multiple outputs share these desktop coordinates."));
+                continue;
+            }
+
+            var tint = effect is null ? default : OverlayTint.For(effect);
+            bool canComposite = recoveredMatrix && compositorReady && screen.Sdr && !matrix.HasPendingRestore && !matrixActive;
+            string? gammaDetail = gammaRestoreErrors.GetValueOrDefault(screen.Source);
+            if (gammaDetail is null && effect is not null && !matrix.HasPendingRestore && gammaEligible.Contains(screen.Source))
+            {
+                var gammaEffect = effect.Enabled ? effect : effect with { Enabled = true, Color = 100, Whitepoint = 100 };
+                bool success = gamma!.TryApply(screen.Source, gammaEffect, out gammaDetail);
+                if (gamma.HasRetainedLease(screen.Source))
+                    gammaSources.Add(screen.Source);
+                else
+                    gammaSources.Remove(screen.Source);
+                if (success)
+                {
+                    updated.Add(new(key, "active", GammaBackend, true, true, canComposite, effect.Inverted || canComposite,
+                        gammaDetail + " Hardware optical output has not been measured."));
+                    continue;
+                }
+            }
+            if (gamma!.HasPendingRestore(screen.Source))
+            {
+                updated.Add(new(key, "error", GammaBackend, true, true, false, false,
+                    gammaDetail ?? "The previous gamma ramp could not be restored."));
+                continue;
+            }
+
+            string? compositorDetail = effect is not null && MonitorColorMatrix.IsNeeded(effect) && compositor is not null
+                ? !screen.Sdr ? "Windows did not confirm an SDR target." : compositorUnavailable
+                : null;
+            if (canComposite && effect is not null && MonitorColorMatrix.IsNeeded(effect))
+            {
+                Rect bounds = screen.Bounds;
+                if (compositor!.TryApply(screen.Source, bounds.Left, bounds.Top, bounds.Width, bounds.Height, effect,
+                    out compositorDetail))
+                {
+                    compositors[screen.Source] = bounds;
+                    keptCompositors.Add(screen.Source);
+                    if (gammaDetail is not null)
+                        compositorDetail += " SDR gamma fallback. " + gammaDetail;
+                    if (wantsMatrix && matrixError is not null)
+                        compositorDetail += " " + matrixError;
+                    updated.Add(new(key, "active", CompositorBackend, true, true, true, true, compositorDetail));
+                    continue;
+                }
+            }
+            CloseCompositor(screen.Source);
+
+            bool invert = !matrixActive && effect?.Inverted == true;
+            bool saturation = !matrixActive && effect is { Enabled: true, Saturation: < 100 };
+            string? unsupported = (invert, saturation) switch
+            {
+                (true, true) => "Per-display inversion and saturation are unavailable.",
+                (true, false) => "Per-display inversion is unavailable.",
+                (false, true) => "Per-display saturation is unavailable.",
+                _ => null
+            };
+            if ((wantsMatrix || matrixRestorePending) && matrixError is not null)
+                unsupported = matrixError;
+            string? reportDetail = unsupported;
+            if (!string.IsNullOrEmpty(gammaDetail))
+                reportDetail = (reportDetail is null ? "" : reportDetail + " ") + "SDR gamma fallback. " + gammaDetail;
+            if (compositorDetail is not null)
+                reportDetail = (reportDetail is null ? "" : reportDetail + " ") + "Per-display compositor fallback. " + compositorDetail;
+            if (tint.Alpha == 0)
+            {
+                string state = matrixRestorePending ? "error" : matrixActive ? "active" :
+                    unsupported is null ? "inactive" : "unsupported";
+                string detail = reportDetail ?? (matrixActive ? "Verified desktop-wide color effect readback." : "No tint is active.");
+                updated.Add(canComposite && compositorDetail is null
+                    ? new(key, state, CompositorBackend, true, true, true, true, detail)
+                    : Report(screen, state, detail, matrixActive ? MatrixBackend : Backend));
+                continue;
+            }
+
+            try
+            {
+                Show(screen, tint);
+                kept.Add(key);
+                updated.Add(Report(screen, matrixRestorePending ? "error" : unsupported is null ? "active" : "partial",
+                    reportDetail ?? (matrixActive
+                        ? "Composited tint and dimming with verified desktop-wide color effect readback."
+                        : "Composited tint and dimming. Tone curve and capture behavior may differ from hardware output."),
+                    matrixActive ? Backend + " + " + MatrixBackend : Backend));
+            }
+            catch (Win32Exception error)
+            {
+                failure ??= error;
+                updated.Add(Report(screen, "error", error.Message));
+            }
+        }
+        foreach (var (source, detail) in gammaRestoreErrors)
+        {
+            if (!screens.Any(screen => screen.Source == source))
+                updated.Add(new("windows:source:" + source.ToUpperInvariant(), "error", GammaBackend,
+                    false, false, false, false, detail));
+        }
+
+        foreach (string key in overlays.Keys.ToArray())
+        {
+            if (!kept.Contains(key))
+                Close(key);
+        }
+        foreach (string source in compositors.Keys.ToArray())
+        {
+            if (!keptCompositors.Contains(source))
+                CloseCompositor(source);
+        }
+        Volatile.Write(ref reports, Array.AsReadOnly(updated.ToArray()));
+        bool watch = !suspended && desktopAvailable &&
+            (matrix.HasPendingRestore || matrix.HasPendingRecovery || gammaSources.Any(gamma!.HasPendingRestore));
+        if (watch && !nativeWatch)
+            nativeWatch = SetTimer(watcher, 1, 2000, 0) != 0;
+        else if (!watch && nativeWatch)
+        {
+            KillTimer(watcher, 1);
+            nativeWatch = false;
+        }
+        if (failure is null)
+            Volatile.Write(ref applied, desired);
+        if (throwOnError && failure is not null)
+            throw failure;
+    }
+
+    private static bool CanUseGamma(DisplayEffect? effect) => effect is not null &&
+        (!effect.Enabled || effect.Saturation >= 100) &&
+        (effect.Inverted || (effect.Enabled && (effect.Color < 100 || effect.Whitepoint < 100)));
+
+    private static DisplayOutputReport Report(Screen screen, string state, string detail, string backend = Backend) =>
+        new(screen.Descriptor.Key, state, backend, !screen.Shared, !screen.Shared, false, false, detail);
+
+    private void CloseCompositor(string source)
+    {
+        if (compositors.Remove(source))
+            compositor!.Close(source);
+    }
+
+    private void Show(Screen screen, OverlayTint tint)
+    {
+        string key = screen.Descriptor.Key;
+        Rect bounds = screen.Bounds;
+        bool created = !overlays.TryGetValue(key, out var overlay);
+        if (overlay is null)
+        {
+            nint handle = CreateWindowEx(OverlayStyle, windowClass, "Redlight display tint", Popup,
+                bounds.Left, bounds.Top, bounds.Width, bounds.Height, 0, 0, instance, 0);
+            if (handle == 0)
+                throw NativeError("CreateWindowEx");
+            overlay = new Overlay(handle);
+            overlays.Add(key, overlay);
+            surfaces.Add(handle, overlay);
+        }
+
+        bool moved = created || overlay.Bounds != bounds;
+        bool recolored = created || overlay.Tint.ColorRef != tint.ColorRef;
+        if ((created || overlay.Tint.Alpha != tint.Alpha) &&
+            !SetLayeredWindowAttributes(overlay.Handle, 0, tint.Alpha, 2))
+            throw NativeError("SetLayeredWindowAttributes");
+
+        overlay.Tint = tint;
+        overlay.Bounds = bounds;
+        if (moved && !SetWindowPos(overlay.Handle, Topmost, bounds.Left, bounds.Top,
+            bounds.Width, bounds.Height, ShowWithoutActivating))
+            throw NativeError("SetWindowPos");
+
+        if (moved || recolored)
+        {
+            InvalidateRect(overlay.Handle, 0, false);
+            UpdateWindow(overlay.Handle);
+        }
+    }
+
+    private static void PaintOverlay(Overlay overlay)
+    {
+        nint dc = BeginPaint(overlay.Handle, out var paint);
+        if (dc != 0)
+        {
+            SetDCBrushColor(dc, overlay.Tint.ColorRef);
+            FillRect(dc, in paint.UpdateRect, GetStockObject(18)); // DC_BRUSH
+        }
+        EndPaint(overlay.Handle, in paint);
+    }
+
+    private void Close(string key)
+    {
+        var overlay = overlays[key];
+        overlays.Remove(key);
+        surfaces.Remove(overlay.Handle);
+        DestroyWindow(overlay.Handle);
+    }
+
+    private static Win32Exception NativeError(string operation)
+    {
+        int code = Marshal.GetLastPInvokeError();
+        return new Win32Exception(code, $"{operation} failed (Win32 {code}).");
+    }
+}

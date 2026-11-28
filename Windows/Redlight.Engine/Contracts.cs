@@ -15,6 +15,7 @@ public sealed record OutputCapabilities(bool Saturation = true, bool PerDisplayI
 public interface IDisplayOutput : IDisposable
 {
     OutputCapabilities Capabilities => new();
+    bool SupportsFastTransitions => false;
     void Apply(IReadOnlyList<DisplayEffect> displays);
 }
 
