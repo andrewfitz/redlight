@@ -11,6 +11,36 @@ internal static class ShellPreferences
 
     public static event Action? UnitsChanged;
 
+    private static string SchedulePath(string command) =>
+        Path.Combine(Redlight.Client.ProductProfile.SettingsDirectory, $"{command}-draft.txt");
+
+    public static string? ScheduleDraft(string command)
+    {
+        try
+        {
+            var time = File.ReadAllText(SchedulePath(command));
+            return TimeOnly.TryParseExact(time, "HH:mm", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out _) ? time : null;
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+        {
+            return null;
+        }
+    }
+
+    public static void RememberScheduleDraft(string command, string time)
+    {
+        var path = SchedulePath(command);
+        Directory.CreateDirectory(Redlight.Client.ProductProfile.SettingsDirectory);
+        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temporary, time);
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally { File.Delete(temporary); }
+    }
+
     private static bool ReadUseKelvin()
     {
         try

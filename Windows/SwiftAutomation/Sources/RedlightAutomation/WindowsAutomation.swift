@@ -119,7 +119,25 @@ private struct TimelinePrediction: Encodable {
     let nextSunset: Double?
 }
 
+private struct LearnedShape: Encodable {
+    let learned: [Double]
+    let plain: [Double]
+    let known: [Bool]
+
+    init?(_ channel: HabitModel.Channel, visible: Bool) {
+        guard visible, !channel.isFixed else { return nil }
+        let order: [SolarCurve.Anchor] = [.late, .morningNight, .morningNautical, .morningCivil,
+            .morningSunset, .morningWarm, .day, .eveningWarm, .eveningSunset, .eveningCivil,
+            .eveningNautical, .eveningNight, .late]
+        learned = order.map { channel.shown(at: $0.rawValue) }
+        plain = order.map { channel.state.base[$0.rawValue] }
+        known = order.map { channel.isLearnedAnchor($0.rawValue) }
+    }
+}
+
 private struct LearningStatus: Encodable {
+    let colorShape: LearnedShape?
+    let whitepointShape: LearnedShape?
     let enabled: Bool
     let anchors: Int
     let summary: [String]
@@ -535,7 +553,10 @@ private final class AutomationSession {
         cachedModel = model
         return LearnedResponse(
             sample: sample, limits: Limits(color: PercentBand(colorBand), whitepoint: PercentBand(whitepointBand)),
-            state: newState, learning: LearningStatus(enabled: enabled, anchors: colorAnchors + whitepointAnchors,
+            state: newState, learning: LearningStatus(
+                colorShape: LearnedShape(color, visible: colorAnchors + whitepointAnchors > 0),
+                whitepointShape: LearnedShape(whitepoint, visible: colorAnchors + whitepointAnchors > 0),
+                enabled: enabled, anchors: colorAnchors + whitepointAnchors,
                 summary: enabled ? model.sentences() : [], colorAnchors: colorAnchors,
                 whitepointAnchors: whitepointAnchors, backups: backups.count),
             colorOffset: clamp(enabled ? color.flat : colorOffset, to: -1...1) * 100,

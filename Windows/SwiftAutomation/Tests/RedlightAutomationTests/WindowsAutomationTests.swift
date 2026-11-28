@@ -55,6 +55,20 @@ private final class Session {
                                          channel: "color", value: 25), "learned")
     let learnedState = try #require(tweaked["state"] as? String)
 
+    let model = try storedModel(learnedState)
+    let learning = try object(tweaked, "learning")
+    for (key, channel) in [("colorShape", model.color), ("whitepointShape", model.whitepoint)] {
+        let shape = try object(learning, key)
+        let samples = try #require(shape["learned"] as? [Double])
+        let baseline = try #require(shape["plain"] as? [Double])
+        let known = try #require(shape["known"] as? [Bool])
+        #expect(samples.count == 13 && baseline.count == 13 && known.count == 13)
+        #expect(samples.first == samples.last)
+        #expect(samples[6] == channel.shown(at: SolarCurve.Anchor.day.rawValue))
+        #expect(known[6] == channel.isLearnedAnchor(SolarCurve.Anchor.day.rawValue))
+        #expect(baseline[6] == channel.state.base[SolarCurve.Anchor.day.rawValue])
+    }
+
     let timeline = try object(session.call("calculate", time: noon, state: learnedState, timeline: true), "timeline")
     let points = try #require(timeline["points"] as? [[String: Double]])
     #expect(points.count == 73)

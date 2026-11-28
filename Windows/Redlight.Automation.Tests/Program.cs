@@ -41,6 +41,9 @@ Check(wake.Color == 100 && wake.StatusLine.Contains("wake time", StringCompariso
 var learned = calculator.EvaluateLearning(input, null, new(LearningActionKind.Nudge, LearningChannel.Color, 35));
 Check(Math.Abs(learned.Sample.Color - 35) < 1e-8 && learned.Learning.ColorAnchors > 0,
     "The Swift bridge did not retain a learned nudge.");
+Check(learned.Learning.ColorShape is { Learned.Count: 13, Plain.Count: 13, Known.Count: 13 } shape
+    && shape.Known.Contains(true) && shape.Learned[0] == shape.Learned[^1],
+    "The Swift bridge did not carry the learned-day chart and anchor markers into managed status.");
 var chartInput = input with { Now = new(2025, 6, 21, 17, 0, 0, TimeSpan.Zero), Bedtime = "22:15" };
 var chart = calculator.PredictTimeline(chartInput, learned.State, new());
 Check(chart?.Points.Count == 73 && chart.Points[36].At == chartInput.Now && chart.NextSunset > chartInput.Now,

@@ -5,6 +5,9 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Shapes;
+using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
 using Windows.System;
 
 namespace RedlightShell;
@@ -15,7 +18,26 @@ internal sealed partial class SettingsPage
     {
         var saved = Value(status, command);
         var fieldId = $"{command}-time";
-        var field = Input($"{title} (24-hour time)", fieldId, saved ?? suggested, "HH:mm");
+        var remembered = ShellPreferences.ScheduleDraft(command);
+        var field = Input($"{title} (24-hour time)", fieldId, saved ?? remembered ?? suggested, "HH:mm");
+        void RememberTime()
+        {
+            if (!TimeOnly.TryParseExact(field.Text.Trim(), ["H:mm", "HH:mm"], CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var time))
+                return;
+            var normalized = time.ToString("HH:mm", CultureInfo.InvariantCulture);
+            if (remembered == normalized)
+                return;
+            try
+            {
+                ShellPreferences.RememberScheduleDraft(command, normalized);
+                remembered = normalized;
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
+            {
+                Report("Windows could not remember the schedule time for the next visit.");
+            }
+        }
         field.Header = null;
         field.Width = 66;
         field.MinWidth = 0;
@@ -43,13 +65,18 @@ internal sealed partial class SettingsPage
         void UpdateSet() => set.Visibility = saved is not null && field.Text != saved
             ? Visibility.Visible : Visibility.Collapsed;
         UpdateSet();
-        field.TextChanged += (_, _) => UpdateSet();
+        field.TextChanged += (_, _) =>
+        {
+            UpdateSet();
+            RememberTime();
+        };
         var toggle = SwitchControl(title, $"{command}-enabled", saved is not null, on =>
         {
             if (on)
                 return SetTime();
 
-            SaveDraft(DraftKey(fieldId), field.Text, suggested);
+            RememberTime();
+            SaveDraft(DraftKey(fieldId), field.Text, remembered ?? suggested);
             return new { command, value = "off" };
         }, fieldId);
         options.Children.Add(field);
@@ -74,13 +101,31 @@ internal sealed partial class SettingsPage
         {
             var summary = Items(learning, "summary").Where(item => item.ValueKind == JsonValueKind.String)
                 .Select(item => item.GetString()).ToArray();
-            var description = Body(summary.Length == 0
-                ? "Nothing learned yet. Adjust the sliders in Auto and it learns how you like them."
-                : string.Join("\n", summary));
-            description.FontSize = 11;
-            description.Margin = new Thickness(0, 2, 0, 8);
-            parent.Children.Add(description);
-            if (Number(learning, "anchors") > 0)
+            var hasAnchors = Number(learning, "anchors") > 0;
+            var chartCount = 0;
+            if (hasAnchors)
+            {
+                foreach (var (property, label) in new[] { ("colorShape", "Color temp"), ("whitepointShape", "White point") })
+                {
+                    var description = summary.FirstOrDefault(text => text?.StartsWith(label, StringComparison.Ordinal) == true)
+                        ?? "So far your settings match Auto's own.";
+                    if (LearningChart(Field(learning, property), label, description) is { } chart)
+                    {
+                        parent.Children.Add(chart);
+                        chartCount++;
+                    }
+                }
+            }
+            if (chartCount == 0)
+            {
+                var description = Body(summary.Length > 0 ? string.Join("\n", summary) : hasAnchors
+                    ? "So far your settings match Auto's own."
+                    : "Nothing learned yet. Adjust the sliders in Auto and it learns how you like them.");
+                description.FontSize = 11;
+                description.Margin = new Thickness(0, 2, 0, 8);
+                parent.Children.Add(description);
+            }
+            if (hasAnchors)
             {
                 var confirm = new StackPanel { Spacing = 6, Visibility = Visibility.Collapsed };
                 Button? showConfirm = null;
@@ -116,6 +161,59 @@ internal sealed partial class SettingsPage
         if (Number(learning, "backups") > 0)
             parent.Children.Add(CommandButton("Restore last learning backup", "LearningRestore",
                 () => new { command = "learn", value = "restore" }));
+    }
+
+    private FrameworkElement? LearningChart(JsonElement shape, string label, string description)
+    {
+        var learned = Items(shape, "learned").Select(item => item.GetDouble()).ToArray();
+        var plain = Items(shape, "plain").Select(item => item.GetDouble()).ToArray();
+        var known = Items(shape, "known").Select(item => item.GetBoolean()).ToArray();
+        if (learned.Length < 2 || plain.Length != learned.Length || known.Length != learned.Length)
+            return null;
+
+        var canvas = new Canvas { Height = 40, IsHitTestVisible = false };
+        canvas.SizeChanged += (_, args) =>
+        {
+            canvas.Children.Clear();
+            Point Sample(int index, double value) => new(
+                3 + index * Math.Max(0, args.NewSize.Width - 6) / (learned.Length - 1),
+                3 + (1 - Math.Clamp(value, 0, 1)) * 34);
+            void DrawLine(double[] values, bool baseline)
+            {
+                var line = new Polyline { Stroke = baseline ? palette.Tertiary : palette.Muted,
+                    StrokeThickness = baseline ? 1 : 1.5 };
+                if (baseline)
+                    line.StrokeDashArray = new DoubleCollection { 2, 3 };
+                var points = new PointCollection();
+                for (var i = 0; i < values.Length; i++)
+                    points.Add(Sample(i, values[i]));
+                line.Points = points;
+                canvas.Children.Add(line);
+            }
+            DrawLine(plain, true);
+            DrawLine(learned, false);
+            for (var i = 0; i < known.Length; i++)
+            {
+                var point = Sample(i, learned[i]);
+                var dot = new Ellipse { Width = 4, Height = 4, StrokeThickness = 1,
+                    Stroke = known[i] ? palette.Muted : palette.Tertiary,
+                    Fill = known[i] ? palette.Muted : palette.Surface };
+                Canvas.SetLeft(dot, point.X - 2);
+                Canvas.SetTop(dot, point.Y - 2);
+                canvas.Children.Add(dot);
+            }
+        };
+        var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(70) });
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        var title = EmberControls.Label(label, palette.Tertiary, 11);
+        title.VerticalAlignment = VerticalAlignment.Center;
+        EmberControls.Column(row, title, 0);
+        EmberControls.Column(row, canvas, 1);
+        AutomationProperties.SetName(row, $"{label} through the day. {description}");
+        AutomationProperties.SetAccessibilityView(row, AccessibilityView.Content);
+        ToolTipService.SetToolTip(row, description);
+        return row;
     }
 
     private static readonly string[] LocationFields = ["LocationSource", "Latitude", "Longitude"];

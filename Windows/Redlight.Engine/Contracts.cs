@@ -41,8 +41,9 @@ public sealed record BandStatus(double Min, double Max);
 public sealed record LimitStatus(BandStatus Color, BandStatus Whitepoint);
 public sealed record LoginStatus(bool Enabled, bool RequiresApproval);
 public sealed record KelvinStatus(double? Set, double? Target);
+public sealed record LearnedShape(IReadOnlyList<double> Learned, IReadOnlyList<double> Plain, IReadOnlyList<bool> Known);
 public sealed record LearningStatus(bool Enabled, int Anchors, IReadOnlyList<string> Summary,
-    int ColorAnchors, int WhitepointAnchors, int Backups);
+    int ColorAnchors, int WhitepointAnchors, int Backups, LearnedShape? ColorShape = null, LearnedShape? WhitepointShape = null);
 public sealed record AppStatus([property: JsonPropertyName("bundleID")] string BundleID, string Name, JsonElement Rule);
 
 public sealed record ProductStatus

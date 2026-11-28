@@ -9,6 +9,13 @@ namespace RedlightShell;
 
 internal sealed partial class SettingsPage
 {
+    private static UpdateResult? lastCheck;
+    private static UpdateResult? availableRelease;
+    private static bool checking;
+    public static bool UpdateAvailable => availableRelease is not null;
+    public static event Action? UpdateAvailabilityChanged;
+    private static event Action? UpdateCheckChanged;
+
     private void AddUpdateControls()
     {
         var resultMessage = Body("");
@@ -22,26 +29,45 @@ internal sealed partial class SettingsPage
         MakePill(quit);
         var open = EmberControls.Button(palette, "Open release page", "OpenUpdateRelease");
         open.Visibility = Visibility.Collapsed;
-        UpdateResult? result = null;
+        void Refresh()
+        {
+            check.IsEnabled = !checking;
+            resultMessage.Text = checking ? "Checking for updates…" : lastCheck?.Message ?? "";
+            resultMessage.Visibility = resultMessage.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            open.Visibility = UpdateAvailable ? Visibility.Visible : Visibility.Collapsed;
+        }
+        Refresh();
+        check.Loaded += (_, _) =>
+        {
+            UpdateCheckChanged += Refresh;
+            Refresh();
+        };
+        check.Unloaded += (_, _) => UpdateCheckChanged -= Refresh;
         check.Click += async (_, _) =>
         {
-            check.IsEnabled = false;
-            open.Visibility = Visibility.Collapsed;
-            resultMessage.Text = "Checking for updates…";
-            resultMessage.Visibility = Visibility.Visible;
+            if (checking)
+                return;
+            checking = true;
+            UpdateCheckChanged?.Invoke();
             try
             {
                 using var checker = new ReleaseChecker();
-                result = await checker.CheckAsync();
-                resultMessage.Text = result.Message;
-                if (result.Status == UpdateStatus.Available)
-                    open.Visibility = Visibility.Visible;
+                lastCheck = await checker.CheckAsync();
+                var wasAvailable = UpdateAvailable;
+                if (lastCheck.Status != UpdateStatus.Failed)
+                    availableRelease = lastCheck.Status == UpdateStatus.Available ? lastCheck : null;
+                if (wasAvailable != UpdateAvailable)
+                    UpdateAvailabilityChanged?.Invoke();
             }
-            finally { check.IsEnabled = true; }
+            finally
+            {
+                checking = false;
+                UpdateCheckChanged?.Invoke();
+            }
         };
         open.Click += (_, _) =>
         {
-            if (result is null)
+            if (availableRelease is not { } result)
                 return;
 
             try { ReleaseChecker.OpenReleasePage(result); }
