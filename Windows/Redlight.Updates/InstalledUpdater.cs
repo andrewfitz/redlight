@@ -1,11 +1,12 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Security.Principal;
 
 namespace Redlight.Updates;
 
 internal static class InstalledUpdater
 {
-    // Hold both files read-only until the signed script returns. Derive their paths from
+    // Hold both files read-only through dispatch into the signed script. Derive their paths from
     // the canonical install, never from a release response, profile setting or PATH.
     private const string Bootstrap = """
         $ErrorActionPreference = 'Stop'
@@ -81,6 +82,18 @@ internal static class InstalledUpdater
     {
         try
         {
+            if (!OperatingSystem.IsWindows())
+                return false;
+            using var identity = WindowsIdentity.GetCurrent();
+            // Older Redlight installers send ordinary Quit. They hold this mutex before
+            // touching the running app and must exclusively own the upgrade or uninstall.
+            if (identity.User is null)
+                return false;
+            if (Mutex.TryOpenExisting(@"Global\Redlight.Setup." + identity.User.Value, out var setup))
+            {
+                setup.Dispose();
+                return false;
+            }
             using var process = Launch("Install", version);
             return process is not null;
         }
