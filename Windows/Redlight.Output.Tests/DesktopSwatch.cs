@@ -9,14 +9,16 @@ internal sealed class DesktopSwatch : IDisposable
 {
     private const int Origin = 48;
     private const int Size = 32;
-    private readonly WindowProcedure procedure = DefWindowProc;
+    private readonly WindowProcedure procedure;
     private readonly string name = $"Redlight.Output.Tests.WhitePatch.{Guid.NewGuid():N}";
     private readonly nint instance = GetModuleHandle(0);
     private readonly nint previousDpiContext;
     private readonly nint window;
+    private uint color = 0xffffff;
 
     internal DesktopSwatch()
     {
+        procedure = WindowProc;
         previousDpiContext = SetThreadDpiAwarenessContext(-4);
         if (previousDpiContext == 0)
             throw new InvalidOperationException("The white patch could not enter per-monitor DPI awareness.");
@@ -35,6 +37,26 @@ internal sealed class DesktopSwatch : IDisposable
             throw new InvalidOperationException("The white patch could not be shown.");
         }
         UpdateWindow(window);
+    }
+
+    internal void SetColor(uint colorRef)
+    {
+        color = colorRef;
+        InvalidateRect(window, 0, true);
+        UpdateWindow(window);
+    }
+
+    private nint WindowProc(nint handle, uint message, nuint wParam, nint lParam)
+    {
+        if (message == WmEraseBackground)
+        {
+            nint dc = (nint)wParam;
+            var bounds = new Rect(0, 0, Size, Size);
+            SetDCBrushColor(dc, color);
+            FillRect(dc, in bounds, GetStockObject(18));
+            return 1;
+        }
+        return DefWindowProc(handle, message, wParam, lParam);
     }
 
     internal uint WaitFor(Func<uint, bool> expected)

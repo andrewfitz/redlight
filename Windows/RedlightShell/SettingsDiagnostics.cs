@@ -83,18 +83,42 @@ internal sealed partial class SettingsPage
 
     private void AddOutputPreferences()
     {
-        if (Field(status, "outputPreferences").ValueKind != JsonValueKind.Object)
+        var preferences = Field(status, "outputPreferences");
+        if (preferences.ValueKind != JsonValueKind.Object)
             return;
 
         var advanced = Card("Advanced display output");
+        var hasCompositorSetting = Field(preferences, "useMonitorCompositor").ValueKind is JsonValueKind.True or JsonValueKind.False;
+        var compositorEnabled = Truth(preferences, "useMonitorCompositor");
+        var gammaEnabled = Truth(preferences, "preferSdrGamma");
+        var desktopTransformEnabled = Truth(preferences, "allowDesktopColorTransform");
+        if (hasCompositorSetting)
+        {
+            advanced.Children.Add(Body("The experimental compositor enables per-display saturation and inversion on supported SDR displays. It can use more CPU, and screen captures may differ."));
+            advanced.Children.Add(Switch("Per-display color compositor", "UseMonitorCompositor",
+                compositorEnabled,
+                on => new { command = "outputPreferences", useMonitorCompositor = on }));
+            if (compositorEnabled &&
+                Field(preferences, "excludeCompositorFromCapture").ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                advanced.Children.Add(Switch("Hide compositor filter from supported captures", "ExcludeCompositorFromCapture",
+                    Truth(preferences, "excludeCompositorFromCapture"),
+                    on => new { command = "outputPreferences", excludeCompositorFromCapture = on }));
+                advanced.Children.Add(Body("Capture behavior depends on the Windows capture path and graphics driver."));
+            }
+        }
         advanced.Children.Add(Body("SDR hardware gamma applies color through a compatible display driver. Redlight uses its standard overlay if hardware gamma is unavailable."));
-        var preferences = Field(status, "outputPreferences");
         advanced.Children.Add(Switch("Prefer SDR hardware gamma", "PreferSdrGamma",
-            Truth(preferences, "preferSdrGamma"), on => new { command = "outputPreferences", preferSdrGamma = on }));
+            gammaEnabled, on => new { command = "outputPreferences", preferSdrGamma = on }));
         advanced.Children.Add(Body("Desktop-wide color applies inversion and saturation to the entire Windows desktop. Those effects cannot differ by display with this backend."));
         advanced.Children.Add(Switch("Allow desktop-wide color transforms", "AllowDesktopColorTransform",
-            Truth(preferences, "allowDesktopColorTransform"),
+            desktopTransformEnabled,
             on => new { command = "outputPreferences", allowDesktopColorTransform = on }));
+        if (compositorEnabled || gammaEnabled || desktopTransformEnabled)
+            advanced.Children.Add(CommandButton("Use layered tint only", "UseLayeredTintOnly",
+                () => hasCompositorSetting
+                    ? (object)new { command = "outputPreferences", useMonitorCompositor = false, preferSdrGamma = false, allowDesktopColorTransform = false }
+                    : new { command = "outputPreferences", preferSdrGamma = false, allowDesktopColorTransform = false }));
     }
 
     private void AddDesktopEffects()

@@ -18,15 +18,18 @@ public sealed class MonitorColorOutput : IDisposable
     private const uint ExcludeFromCapture = 0x11;
     private const uint AlphaBlend = 2;
     private const uint ReceivesInput = 6;
+    private const uint WmTimer = 0x0113;
+    private const uint RefreshIntervalMs = 16;
+    private const nuint RefreshTimer = 1;
     private const string ActiveDetail = "Per-display compositor. Whitepoint uses a linear channel gain.";
     private readonly int thread = Environment.CurrentManagedThreadId;
     private readonly Dictionary<string, Surface> surfaces = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<nint, string> surfaceSources = new();
     private readonly string hostClass = $"Redlight.MonitorEffects.{Guid.NewGuid():N}";
-    private readonly WindowProcedure procedure = WindowProc;
-    private readonly bool excludeFromCapture;
+    private readonly WindowProcedure procedure;
     private readonly nint instance = GetModuleHandle(0);
     private Mutex? mutex;
-    private bool ownsMutex, registered, initialized, disposed;
+    private bool ownsMutex, registered, initialized, disposed, excludeFromCapture;
     private string? permanentFailure;
 
     private sealed record Surface(nint Host, nint Control, Rect Bounds)
@@ -34,7 +37,22 @@ public sealed class MonitorColorOutput : IDisposable
         internal DisplayEffect? Effect { get; set; }
     }
 
-    public MonitorColorOutput(bool excludeFromCapture = false) => this.excludeFromCapture = excludeFromCapture;
+    public MonitorColorOutput(bool excludeFromCapture = false)
+    {
+        this.excludeFromCapture = excludeFromCapture;
+        procedure = WindowProc;
+    }
+
+    public event Action? RefreshFailed;
+
+    public void ConfigureCaptureExclusion(bool exclude)
+    {
+        VerifyOwner();
+        if (excludeFromCapture == exclude)
+            return;
+        CloseAll();
+        excludeFromCapture = exclude;
+    }
 
     public bool Available => AvailabilityDetail is null;
 
@@ -107,10 +125,14 @@ public sealed class MonitorColorOutput : IDisposable
             {
                 SetEffect(surface, effect);
                 if (surface.Effect is null)
+                {
+                    surfaceSources.Add(surface.Host, source);
+                    Require(SetTimer(surface.Host, RefreshTimer, RefreshIntervalMs, 0) != 0, "Start compositor refresh");
                     Require(SetWindowPos(surface.Host, -1, x, y, width, height, ShowWithoutActivating), "Show compositor");
+                }
                 surface.Effect = effect;
             }
-            detail = ActiveDetail;
+            detail = excludeFromCapture ? ActiveDetail + " Windows capture exclusion requested." : ActiveDetail;
             return true;
         }
         catch (Exception error) when (error is Win32Exception or EntryPointNotFoundException or DllNotFoundException
@@ -129,7 +151,7 @@ public sealed class MonitorColorOutput : IDisposable
         VerifyOwner();
         if (surfaces.Remove(source, out var surface))
         {
-            DestroyWindow(surface.Host);
+            DestroySurface(surface);
             // Never retain handles of closed transparent hosts in any filter list.
             try { RefreshExclusions(); }
             catch (Win32Exception error)
@@ -137,6 +159,11 @@ public sealed class MonitorColorOutput : IDisposable
                 Trace.TraceWarning(error.Message);
             }
         }
+        ReleaseIfIdle();
+    }
+
+    private void ReleaseIfIdle()
+    {
         if (surfaces.Count == 0 && ownsMutex)
         {
             mutex!.ReleaseMutex();
@@ -149,11 +176,7 @@ public sealed class MonitorColorOutput : IDisposable
         if (disposed)
             return;
         VerifyOwner();
-        foreach (var surface in surfaces.Values)
-            DestroyWindow(surface.Host);
-        surfaces.Clear();
-        if (ownsMutex)
-            mutex!.ReleaseMutex();
+        CloseAll();
         mutex?.Dispose();
         if (registered)
             UnregisterClass(hostClass, instance);
@@ -236,12 +259,45 @@ public sealed class MonitorColorOutput : IDisposable
             Require(MagSetColorEffect(surface.Control, values), "Set compositor color effect");
     }
 
-    private static nint WindowProc(nint window, uint message, nuint wParam, nint lParam) => message switch
+    private void DestroySurface(Surface surface)
     {
+        surfaceSources.Remove(surface.Host);
+        KillTimer(surface.Host, RefreshTimer);
+        DestroyWindow(surface.Host);
+    }
+
+    private void CloseAll()
+    {
+        foreach (var surface in surfaces.Values)
+            DestroySurface(surface);
+        surfaces.Clear();
+        ReleaseIfIdle();
+    }
+
+    private nint WindowProc(nint window, uint message, nuint wParam, nint lParam) => message switch
+    {
+        WmTimer when wParam == RefreshTimer => RefreshSource(window),
         0x0084 => -1, // WM_NCHITTEST, HTTRANSPARENT
         0x0021 => 3, // WM_MOUSEACTIVATE, MA_NOACTIVATE
         _ => DefWindowProc(window, message, wParam, lParam)
     };
+
+    private nint RefreshSource(nint host)
+    {
+        if (!surfaceSources.TryGetValue(host, out string? source))
+            return 0;
+        var surface = surfaces[source];
+        // Re-submit the same physical rectangle and redraw the control. A fixed source can
+        // accumulate stale content until explicitly refreshed, especially in virtual desktops.
+        if (MagSetWindowSource(surface.Control, surface.Bounds) && InvalidateRect(surface.Control, 0, true))
+            return 0;
+
+        permanentFailure = "Windows stopped refreshing the per-display compositor.";
+        CloseAll();
+        try { RefreshFailed?.Invoke(); }
+        catch (Exception error) { Trace.TraceError(error.ToString()); }
+        return 0;
+    }
 
     private static void Require(bool result, string operation)
     {

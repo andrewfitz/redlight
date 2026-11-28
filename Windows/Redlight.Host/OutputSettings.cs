@@ -25,7 +25,8 @@ internal sealed class OutputSettings(string directory)
             else
             {
                 Current = new(Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_SDR_GAMMA") == "1",
-                    Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_DESKTOP_TRANSFORM") == "1");
+                    Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_DESKTOP_TRANSFORM") == "1",
+                    Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_MONITOR_COMPOSITOR") == "1");
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
@@ -47,14 +48,16 @@ internal sealed class OutputSettings(string directory)
         // or replacing the file fails.
         try
         {
-            output.Configure(next.PreferSdrGamma, next.AllowDesktopColorTransform);
+            output.Configure(next.PreferSdrGamma, next.AllowDesktopColorTransform, next.UseMonitorCompositor,
+                next.ExcludeCompositorFromCapture);
             File.Move(temporary, target, overwrite: true);
             Current = next;
             Error = null;
         }
         catch
         {
-            output.Configure(Current.PreferSdrGamma, Current.AllowDesktopColorTransform);
+            output.Configure(Current.PreferSdrGamma, Current.AllowDesktopColorTransform, Current.UseMonitorCompositor,
+                Current.ExcludeCompositorFromCapture);
             throw;
         }
     }

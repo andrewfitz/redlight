@@ -19,6 +19,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private const string MatrixBackend = "Windows desktop-wide color transform";
     private const string CompositorBackend = "Windows per-display compositor";
     private const string MatrixOptIn = "REDLIGHT_WINDOWS_DESKTOP_TRANSFORM";
+    private const string CompositorOptIn = "REDLIGHT_WINDOWS_MONITOR_COMPOSITOR";
     private const string ForceLayeredOverlay = "REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY";
     private readonly object submission = new();
     private readonly Queue<OutputRequest> requests = new();
@@ -38,6 +39,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private WindowsDesktopColorTransform? matrixNative;
     private MonitorColorOutput? compositor;
     private bool preferSdrGamma, allowDesktopColorTransform, compositorAvailable, compositorAccessibilityInactive, matrixAvailable;
+    private bool useMonitorCompositor, excludeCompositorFromCapture;
     private DisplayEffect[] desired = [];
     private DisplayEffect[]? applied;
     private Screen[] screens = [];
@@ -58,10 +60,14 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         internal Rect Bounds { get; set; }
     }
 
-    public WindowsDisplayOutput(bool? preferSdrGamma = null, bool? allowDesktopColorTransform = null)
+    public WindowsDisplayOutput(bool? preferSdrGamma = null, bool? allowDesktopColorTransform = null,
+        bool? useMonitorCompositor = null, bool excludeCompositorFromCapture = false)
     {
         this.preferSdrGamma = preferSdrGamma ?? (Environment.GetEnvironmentVariable(NativeGammaOutput.OptInVariable) == "1");
         this.allowDesktopColorTransform = allowDesktopColorTransform ?? (Environment.GetEnvironmentVariable(MatrixOptIn) == "1");
+        this.useMonitorCompositor = !forceOverlay &&
+            (useMonitorCompositor ?? (Environment.GetEnvironmentVariable(CompositorOptIn) == "1"));
+        this.excludeCompositorFromCapture = excludeCompositorFromCapture;
         procedure = WindowProc;
         thread = new Thread(Run) { IsBackground = true, Name = "Redlight display output" };
         thread.Start();
@@ -88,16 +94,41 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
 
     public void Apply(IReadOnlyList<DisplayEffect> effects) => Invoke(effects: effects);
 
-    public void Configure(bool preferSdrGamma, bool allowDesktopColorTransform) => Invoke(() =>
+    public void Configure(bool preferSdrGamma, bool allowDesktopColorTransform, bool useMonitorCompositor = false,
+        bool excludeCompositorFromCapture = false) => Invoke(() =>
     {
-        if (this.preferSdrGamma == preferSdrGamma && this.allowDesktopColorTransform == allowDesktopColorTransform)
+        bool enableCompositor = useMonitorCompositor && !forceOverlay;
+        if (this.preferSdrGamma == preferSdrGamma && this.allowDesktopColorTransform == allowDesktopColorTransform &&
+            this.useMonitorCompositor == enableCompositor && this.excludeCompositorFromCapture == excludeCompositorFromCapture)
             return;
         this.preferSdrGamma = preferSdrGamma;
         Volatile.Write(ref this.allowDesktopColorTransform, allowDesktopColorTransform);
+        this.excludeCompositorFromCapture = excludeCompositorFromCapture;
+        SetCompositorEnabled(enableCompositor);
         if (inventoryError is not null)
             throw inventoryError;
         Reconcile(throwOnError: true);
     });
+
+    private void SetCompositorEnabled(bool enabled)
+    {
+        useMonitorCompositor = enabled;
+        compositorAccessibilityInactive = enabled && matrixNative?.WindowedAccessibilityInactive() == true;
+        if (enabled && compositor is null)
+        {
+            compositor = new MonitorColorOutput(excludeCompositorFromCapture);
+            compositor.RefreshFailed += ScheduleRefresh;
+        }
+        else if (enabled)
+        {
+            compositor!.ConfigureCaptureExclusion(excludeCompositorFromCapture);
+        }
+        else if (!enabled)
+        {
+            foreach (string source in compositors.Keys.ToArray())
+                CloseCompositor(source);
+        }
+    }
 
     public void SetDesktopAvailable(bool available) => Invoke(() =>
     {
@@ -195,8 +226,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             gammaSources.UnionWith(gamma.Recover());
             matrixNative = new WindowsDesktopColorTransform();
             matrix = new DesktopColorTransform(matrixNative, DesktopMatrixRecovery.ForCurrentSession());
-            if (!forceOverlay)
-                compositor = new MonitorColorOutput();
+            SetCompositorEnabled(useMonitorCompositor);
             using var profileWatcher = profiles.WatchChanges(() => PostMessage(watcher, ProfilesChanged));
             Refresh();
             ready.SetResult();
@@ -392,7 +422,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
 
         bool inventoryChanged = !discovered.SequenceEqual(screens);
         Volatile.Write(ref matrixAvailable, matrix?.Available == true);
-        compositorAccessibilityInactive = compositor is not null && matrixNative?.WindowedAccessibilityInactive() == true;
+        compositorAccessibilityInactive = useMonitorCompositor && matrixNative?.WindowedAccessibilityInactive() == true;
         if (inventoryChanged)
         {
             foreach (string key in overlays.Keys.ToArray())
@@ -536,11 +566,11 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             : matrixUniform && gammaRestoreErrors.Count != 0
                 ? "The previous SDR gamma ramp could not be restored."
                 : matrix.Error;
-        string? compositorUnavailable = compositor is null
+        string? compositorUnavailable = !useMonitorCompositor || compositor is null
             ? null
             : compositor.AvailabilityDetail ??
                 (compositorAccessibilityInactive ? null : "The per-display compositor requires an active local desktop without Windows accessibility transforms.");
-        bool compositorReady = compositor is not null && compositorUnavailable is null;
+        bool compositorReady = useMonitorCompositor && compositor is not null && compositorUnavailable is null;
         Volatile.Write(ref compositorAvailable, compositorReady && screens.Any(screen => !screen.Shared && screen.Sdr));
 
         foreach (var screen in screens)
@@ -578,7 +608,8 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                 continue;
             }
 
-            string? compositorDetail = effect is not null && MonitorColorMatrix.IsNeeded(effect) && compositor is not null
+            string? compositorDetail = useMonitorCompositor && effect is not null && MonitorColorMatrix.IsNeeded(effect) &&
+                compositor is not null
                 ? !screen.Sdr ? "Windows did not confirm an SDR target." : compositorUnavailable
                 : null;
             if (canComposite && effect is not null && MonitorColorMatrix.IsNeeded(effect))

@@ -1,16 +1,18 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using Redlight.Engine;
+using Redlight.MonitorEffects;
 using Redlight.Output;
 
 [SupportedOSPlatform("windows10.0.15063")]
 internal static class LiveOutputChecks
 {
-    internal static void Run()
+    internal static void Run(bool useCompositor)
     {
         using var swatch = new DesktopSwatch();
         Require(swatch.WaitFor(pixel => pixel == 0xffffff) == 0xffffff, "The baseline white patch was obscured.");
-        using var output = new WindowsDisplayOutput(preferSdrGamma: false, allowDesktopColorTransform: false);
+        using var output = new WindowsDisplayOutput(preferSdrGamma: false, allowDesktopColorTransform: false,
+            useMonitorCompositor: useCompositor);
         var screen = output.GetDisplays().FirstOrDefault(screen => screen.Primary) ??
             throw new InvalidOperationException("A primary display is required.");
         DisplayEffect[] active = [new(screen.Key, true, 70, 85, 100, false)];
@@ -20,12 +22,27 @@ internal static class LiveOutputChecks
         var activeReports = output.GetReports();
         var report = activeReports.Single(entry => entry.Key == screen.Key);
         Require(report.State == "active", report.Detail);
+        string expectedBackend = useCompositor ? "Windows per-display compositor" : "Win32 layered overlay";
+        Require(report.Backend == expectedBackend, $"Expected {expectedBackend}. Actual backend: {report.Backend}. {report.Detail}");
         uint treatment = swatch.WaitFor(pixel =>
         {
             uint red = pixel & 255, green = pixel >> 8 & 255, blue = pixel >> 16 & 255;
             return red is > 200 and < 245 && green + 25 < red && blue + 25 < green;
         });
-        Console.WriteLine($"Digital white patch changed from RGB(255,255,255) to RGB({treatment & 255},{treatment >> 8 & 255},{treatment >> 16 & 255}).");
+        Console.WriteLine($"Digital white patch changed from RGB(255,255,255) to {Rgb(treatment)}.");
+        const uint bluePatch = 0x00dca050;
+        var tint = OverlayTint.For(active[0]);
+        var matrix = new float[MonitorColorMatrix.CoefficientCount];
+        MonitorColorMatrix.Write(active[0], matrix);
+        bool Matches(uint actual, uint source) => useCompositor
+            ? MatchesMatrix(actual, source, matrix) : MatchesBlend(actual, source, tint);
+        swatch.SetColor(bluePatch);
+        uint changed = swatch.WaitFor(pixel => Matches(pixel, bluePatch));
+        swatch.SetColor(0);
+        uint black = swatch.WaitFor(pixel => Matches(pixel, 0));
+        swatch.SetColor(0xffffff);
+        swatch.WaitFor(pixel => Matches(pixel, 0xffffff));
+        Console.WriteLine($"The active output followed live source changes to {Rgb(changed)}, {Rgb(black)} and back.");
 
         var clock = Stopwatch.StartNew();
         for (int iteration = 0; iteration < 25_000; iteration++)
@@ -76,5 +93,33 @@ internal static class LiveOutputChecks
     {
         if (!result)
             throw new InvalidOperationException(message);
+    }
+
+    private static string Rgb(uint pixel) => $"RGB({pixel & 255},{pixel >> 8 & 255},{pixel >> 16 & 255})";
+
+    private static bool MatchesBlend(uint actual, uint input, OverlayTint tint)
+    {
+        for (int shift = 0; shift < 24; shift += 8)
+        {
+            int sourceChannel = (int)(input >> shift & 255);
+            int tintChannel = (int)(tint.ColorRef >> shift & 255);
+            int expected = ((255 - tint.Alpha) * sourceChannel + tint.Alpha * tintChannel + 127) / 255;
+            if (Math.Abs((int)(actual >> shift & 255) - expected) > 4)
+                return false;
+        }
+        return true;
+    }
+
+    private static bool MatchesMatrix(uint actual, uint input, float[] matrix)
+    {
+        for (int output = 0; output < 3; output++)
+        {
+            float expected = matrix[20 + output] * 255;
+            for (int channel = 0; channel < 3; channel++)
+                expected += (input >> (channel * 8) & 255) * matrix[channel * 5 + output];
+            if (Math.Abs((actual >> (output * 8) & 255) - Math.Clamp(expected, 0, 255)) > 4)
+                return false;
+        }
+        return true;
     }
 }

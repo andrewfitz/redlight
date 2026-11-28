@@ -69,6 +69,15 @@ internal static class NativeMethods
     internal static extern bool DestroyWindow(nint window);
 
     [DllImport("user32.dll", SetLastError = true)]
+    internal static extern nuint SetTimer(nint window, nuint id, uint interval, nint callback);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern bool KillTimer(nint window, nuint id);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern bool InvalidateRect(nint window, nint update, bool erase);
+
+    [DllImport("user32.dll", SetLastError = true)]
     internal static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
 
     [DllImport("user32.dll", SetLastError = true)]

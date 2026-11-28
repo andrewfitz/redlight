@@ -147,15 +147,9 @@ function Set-Text($Window, [string]$Id, [string]$Value) {
     $pattern.SetValue($Value)
 }
 
-function Read-Swatch($Form) {
+function Read-Swatch($Form, [int]$X = 48) {
     [Windows.Forms.Application]::DoEvents()
-    $center = $Form.PointToScreen([Drawing.Point]::new(48, 48))
-    return ,([RedlightAcceptance.Native]::ScreenPixel($center.X, $center.Y))
-}
-
-function Read-ColoredSwatch($Form) {
-    [Windows.Forms.Application]::DoEvents()
-    $center = $Form.PointToScreen([Drawing.Point]::new(84, 48))
+    $center = $Form.PointToScreen([Drawing.Point]::new($X, 48))
     return ,([RedlightAcceptance.Native]::ScreenPixel($center.X, $center.Y))
 }
 
@@ -284,6 +278,10 @@ try {
     $colored.BackColor = [Drawing.Color]::FromArgb(224, 48, 96)
     $colored.Bounds = [Drawing.Rectangle]::new(70, 0, 26, 96)
     $swatch.Controls.Add($colored)
+    $black = [Windows.Forms.Panel]::new()
+    $black.BackColor = [Drawing.Color]::Black
+    $black.Bounds = [Drawing.Rectangle]::new(0, 0, 26, 96)
+    $swatch.Controls.Add($black)
     $swatch.Show()
     $swatch.Activate()
     [Windows.Forms.Application]::DoEvents()
@@ -300,6 +298,9 @@ try {
     $results.capture = [ordered]@{}
     $results.capture.baseline = Wait-For 'Untinted white CAPTUREBLT pixel' { Read-Swatch $swatch } {
         param($pixel) $pixel[0] -ge 248 -and $pixel[1] -ge 248 -and $pixel[2] -ge 248
+    }
+    $results.capture.colorPatch = Wait-For 'Untinted colored CAPTUREBLT pixel' { Read-Swatch $swatch 84 } {
+        param($pixel) $pixel[0] -gt 175 -and $pixel[1] -lt 75 -and $pixel[2] -gt 75
     }
     $gammaBaseline = [RedlightAcceptance.Native]::PrimaryGamma()
 
@@ -323,6 +324,21 @@ try {
         }
     } else {
         $results.capture.active = Read-Swatch $swatch
+    }
+    if ($env:REDLIGHT_WINDOWS_MONITOR_COMPOSITOR -eq '1') {
+        Assert-Equal $primaryOutput.backend 'Windows per-display compositor' 'Requested compositor backend'
+        $results.capture.blackWhileActive = Wait-For 'Compositor preserves the black swatch' { Read-Swatch $swatch 12 } {
+            param($pixel) $pixel[0] -le 8 -and $pixel[1] -le 8 -and $pixel[2] -le 8
+        }
+        $coloredBefore = Read-Swatch $swatch 84
+        $originalColor = $colored.BackColor
+        $colored.BackColor = [Drawing.Color]::FromArgb(72, 224, 200)
+        $results.capture.repaintWhileActive = Wait-For 'Compositor follows a swatch repaint without a new Redlight command' {
+            Read-Swatch $swatch 84
+        } {
+            param($pixel) $pixel[0] -lt ($coloredBefore[0] - 70) -and $pixel[1] -gt ($coloredBefore[1] + 40)
+        }
+        $colored.BackColor = $originalColor
     }
     Assert-Equal ([RedlightAcceptance.Native]::GetForegroundWindow()) $swatch.Handle 'Tint preserved foreground'
     $clicks = [int]$swatch.Tag
@@ -419,19 +435,16 @@ try {
     if ($initial.capabilities.saturation -and $primaryOutput.supportsSaturation) {
         $null = Invoke-Redlight @('color', '100')
         $null = Invoke-Redlight @('whitepoint', '100')
-        $results.capture.colorPatch = Wait-For 'Colored CAPTUREBLT pixel' { Read-ColoredSwatch $swatch } {
-            param($pixel) $pixel[0] -gt 175 -and $pixel[1] -lt 75 -and $pixel[2] -gt 75
-        }
         $null = Invoke-Redlight @('saturation', '0')
         $null = Invoke-Redlight @('saturation', 'on')
         $null = Invoke-Redlight @('on')
-        $results.capture.desaturated = Wait-For 'Saturation 0 produces a gray pixel' { Read-ColoredSwatch $swatch } {
+        $results.capture.desaturated = Wait-For 'Saturation 0 produces a gray pixel' { Read-Swatch $swatch 84 } {
             param($pixel) [Math]::Abs($pixel[0] - $pixel[1]) -le 6 -and
                 [Math]::Abs($pixel[1] - $pixel[2]) -le 6 -and $pixel[0] -gt 25 -and $pixel[0] -lt 230
         }
         $null = Invoke-Redlight @('saturation', 'off')
         $null = Invoke-Redlight @('off')
-        $null = Wait-For 'Disabling saturation restores the colored patch' { Read-ColoredSwatch $swatch } {
+        $null = Wait-For 'Disabling saturation restores the colored patch' { Read-Swatch $swatch 84 } {
             param($pixel) ($pixel -join ',') -eq ($results.capture.colorPatch -join ',')
         }
     }
@@ -442,7 +455,12 @@ try {
     Assert-True (!$invalid.ok -and $invalid.error.code) 'CLI should return a structured error.'
     $results.ui = [ordered]@{}
     $state = Invoke-Redlight @('status')
-    Invoke-Control (Wait-Control $window 'Master')
+    $power = Wait-Control $window 'Master'
+    $powerToggle = $power.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
+    $null = Wait-For 'Window power reflects CLI state' {
+        $powerToggle.Current.ToggleState -eq [Windows.Automation.ToggleState]::On
+    } { param($isChecked) $isChecked -eq $state.enabled }
+    Invoke-Control $power
     $results.ui.power = Wait-For 'Window Power changes the host state' { Invoke-Redlight @('status') } {
         param($s) $s.enabled -ne $state.enabled
     }
@@ -583,6 +601,41 @@ try {
         $null = Wait-For 'Tinted swatch before Quit' { Read-Swatch $swatch } {
             param($pixel) $pixel[0] -gt ($pixel[1] + 40) -and $pixel[1] -gt ($pixel[2] + 40)
         }
+    }
+    if ($env:REDLIGHT_WINDOWS_MONITOR_COMPOSITOR -eq '1') {
+        Invoke-Control (Wait-Control $window 'OpenSettings')
+        Invoke-Control (Wait-Control $window 'Settings-diagnostics')
+        $null = Wait-Control $window 'UseMonitorCompositor'
+        Invoke-Control (Wait-Control $window 'ExcludeCompositorFromCapture')
+        $excluded = Wait-For 'Capture exclusion applies with the compositor active' {
+            Invoke-Redlight @('status')
+        } {
+            param($s) $s.outputPreferences.excludeCompositorFromCapture -and $s.on -and
+                @($s.outputReports | Where-Object {
+                    $_.key -eq $display.key -and $_.backend -eq 'Windows per-display compositor' -and $_.state -eq 'active'
+                }).Count -eq 1
+        }
+        $results.capture.excludedOutput = $excluded.outputReports
+        $results.capture.excludedWhite = Wait-For 'Capture exclusion leaves white unchanged in GDI' { Read-Swatch $swatch } {
+            param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
+        }
+        $results.capture.excludedColor = Wait-For 'Capture exclusion leaves color unchanged in GDI' { Read-Swatch $swatch 84 } {
+            param($pixel) ($pixel -join ',') -eq ($results.capture.colorPatch -join ',')
+        }
+        $results.capture.excludedAtUtc = [DateTimeOffset]::UtcNow.ToString('O')
+        $hold = [Diagnostics.Stopwatch]::StartNew()
+        while ($hold.Elapsed.TotalSeconds -lt 2) {
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 25
+        }
+        Invoke-Control (Wait-Control $window 'ExcludeCompositorFromCapture')
+        $null = Wait-For 'Capture exclusion turns off' { Invoke-Redlight @('status') } {
+            param($s) !$s.outputPreferences.excludeCompositorFromCapture
+        }
+        $null = Wait-For 'Capture includes the tint again' { Read-Swatch $swatch } {
+            param($pixel) $pixel[0] -gt ($pixel[1] + 40) -and $pixel[1] -gt ($pixel[2] + 40)
+        }
+        $results.capture.includedAgainAtUtc = [DateTimeOffset]::UtcNow.ToString('O')
     }
     $null = Invoke-Redlight @('quit')
     Assert-True ($shell.WaitForExit(1000 * $TimeoutSeconds)) 'The shell stayed running after Quit with a live tint.'

@@ -41,7 +41,8 @@ internal sealed partial class DesktopHost : IDisposable
         automation = new();
         try
         {
-            output = new(outputSettings.Current.PreferSdrGamma, outputSettings.Current.AllowDesktopColorTransform);
+            output = new(outputSettings.Current.PreferSdrGamma, outputSettings.Current.AllowDesktopColorTransform,
+                outputSettings.Current.UseMonitorCompositor, outputSettings.Current.ExcludeCompositorFromCapture);
             try
             {
                 var version = typeof(DesktopHost).Assembly.GetName().Version?.ToString(3) ?? "development";
@@ -342,7 +343,9 @@ internal sealed partial class DesktopHost : IDisposable
         var current = outputSettings.Current;
         var next = new OutputPreferences(
             ReadBool(command, "preferSdrGamma", current.PreferSdrGamma),
-            ReadBool(command, "allowDesktopColorTransform", current.AllowDesktopColorTransform));
+            ReadBool(command, "allowDesktopColorTransform", current.AllowDesktopColorTransform),
+            ReadBool(command, "useMonitorCompositor", current.UseMonitorCompositor),
+            ReadBool(command, "excludeCompositorFromCapture", current.ExcludeCompositorFromCapture));
         outputSettings.Save(next, output);
         if (next != current)
             engine.ReapplyOutput();

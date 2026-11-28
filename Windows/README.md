@@ -42,11 +42,13 @@ The command works with Redlight closed. If the engine is running, it shuts down 
 | Feature | Windows implementation and limits |
 | --- | --- |
 | Per-display controls | The host enumerates active displays and reports which Windows backend it can use for each one. A mirrored output may share a single source with another display. |
-| Color and white point | Windows can composite the effect per display. An optional SDR gamma-ramp path uses the Mac tone curve and checks ownership before restoring calibration. Drivers can reject ramp updates. The layered-window fallback approximates warmth and dimming. |
+| Color and white point | The default per-display layered window approximates warmth and dimming. An optional SDR gamma-ramp path uses the Mac tone curve and checks ownership before restoring calibration. Drivers can reject ramp updates. |
 | Saturation and invert | Available on eligible native color-transform paths. Settings reports the active output path and its capabilities. The optional desktop-wide transform requires all active displays to use the same settings. |
 | Kelvin | Uses a supported Windows color profile or usable SDR display chromaticities. Generic virtual displays can lack enough information for a Kelvin reading. Percent controls remain available. |
 | HDR and capture | An SDR VM can test digital output and restoration. HDR tone mapping, exclusive fullscreen, protected content, physical panel appearance, and which capture apps include the tint depend on the active graphics path. The Mac guarantee for screenshots and recordings is specific to macOS. |
 | Platform integration | Windows provides its own notification icon, Windows global hotkeys, executable-based foreground app rules, per-user startup, CLI, and update checks. Sidecar, Siri, Apple Shortcuts, Control Center and Sparkle belong to the Mac build. |
+
+The experimental per-display compositor supports saturation and inversion on eligible native SDR displays. Enable it in **Settings → Advanced display output → Per-display color compositor**. Turn it off to return to the layered tint. The optional capture exclusion applies to supported Windows capture methods while the compositor is active. A previous compositor implementation froze live desktop content in the Windows on Arm VM, so the compositor remains an explicit choice.
 
 ## Build and verify
 

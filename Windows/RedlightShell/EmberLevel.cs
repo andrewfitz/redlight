@@ -62,8 +62,8 @@ internal sealed class EmberLevel : StackPanel
         if (channel == "saturation")
         {
             Toggle = new EmberToggle(palette, "SaturationEnabled", "Saturation filter");
-            Toggle.MinHeight = 20;
-            Toggle.Padding = new Thickness(1, 1, 1, 1);
+            Toggle.Input.MinHeight = 20;
+            Toggle.Input.MinWidth = 33;
             EmberControls.Column(header, Toggle, 1);
         }
         else
