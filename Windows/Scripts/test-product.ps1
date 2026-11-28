@@ -186,21 +186,22 @@ function Test-TrayGeometry($Window, $Anchor) {
     $handle = [IntPtr]::new($Window.Current.NativeWindowHandle)
     $style = [RedlightAcceptance.Native]::WindowStyle($handle, -16)
     $extendedStyle = [RedlightAcceptance.Native]::WindowStyle($handle, -20)
-    Assert-True (($style -band 0x00C00000) -eq 0) 'The tray popup has a native caption or frame.'
-    Assert-True (($extendedStyle -band 0x00040080) -eq 0x80) 'The tray popup must be a tool window without a taskbar button.'
     $bounds = $Window.Current.BoundingRectangle
+    $nativeDetails = 'Popup {0}, style 0x{1:X8}, extended style 0x{2:X8}.' -f $bounds, $style, $extendedStyle
+    Assert-True (($style -band 0x00C00000) -eq 0) "The tray popup has a native caption or frame. $nativeDetails"
+    Assert-True (($extendedStyle -band 0x00040080) -eq 0x80) "The tray popup must be a tool window without a taskbar button. $nativeDetails"
     $center = [Drawing.Point]::new([int]($Anchor.Left + $Anchor.Width / 2), [int]($Anchor.Top + $Anchor.Height / 2))
     $work = [Windows.Forms.Screen]::FromPoint($center).WorkingArea
     $scale = [RedlightAcceptance.Native]::GetDpiForWindow($handle) / 96.0
     $gapX = [Math]::Max(0, [Math]::Max($Anchor.Left - $bounds.Right, $bounds.Left - $Anchor.Right))
     $gapY = [Math]::Max(0, [Math]::Max($Anchor.Top - $bounds.Bottom, $bounds.Top - $Anchor.Bottom))
     Assert-True ($bounds.Left -ge $work.Left -and $bounds.Top -ge $work.Top -and
-        $bounds.Right -le $work.Right -and $bounds.Bottom -le $work.Bottom) "Popup is outside the icon's monitor work area. Popup $bounds, work area $work."
-    Assert-True ($gapX -le 32 * $scale -and $gapY -le 32 * $scale) "Popup is too far from the clicked icon. Icon $Anchor, popup $bounds."
-    Assert-True ($bounds.Width / $scale -ge 280 -and $bounds.Width / $scale -le 330) "Unexpected tray popup width $($bounds.Width) at scale $scale."
+        $bounds.Right -le $work.Right -and $bounds.Bottom -le $work.Bottom) "Popup is outside the icon's monitor work area $work. $nativeDetails"
+    Assert-True ($gapX -le 32 * $scale -and $gapY -le 32 * $scale) "Popup is too far from the clicked icon $Anchor. $nativeDetails"
+    Assert-True ($bounds.Width / $scale -ge 280 -and $bounds.Width / $scale -le 330) "Unexpected tray popup width $($bounds.Width) at scale $scale. $nativeDetails"
     $settings = Wait-Control $Window 'OpenSettings'
     $settingsBounds = $settings.Current.BoundingRectangle
-    Assert-True (!$settings.Current.IsOffscreen -and $bounds.Contains($settingsBounds)) 'The tray popup clips the Settings control.'
+    Assert-True (!$settings.Current.IsOffscreen -and $bounds.Contains($settingsBounds)) "The tray popup clips the Settings control at $settingsBounds. $nativeDetails"
     return [ordered]@{
         icon = "$Anchor"
         popup = "$bounds"
@@ -664,6 +665,12 @@ try {
     $null = Invoke-Redlight @('peek', 'off')
     $null = Wait-For 'Releasing Peek restores output' { Invoke-Redlight @('status') } { param($s) !$s.peeking -and $s.on }
 
+    $swatch.Activate()
+    Assert-True ([RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)) 'The foreground app fixture is not exposed for input after Peek.'
+    $null = Wait-For 'The swatch regains foreground before applying per-app rules' {
+        [Windows.Forms.Application]::DoEvents()
+        [RedlightAcceptance.Native]::GetForegroundWindow().ToInt64()
+    } { param($foreground) $foreground -eq $swatch.Handle.ToInt64() }
     $runnerPath = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
     $null = Wait-For 'Host recognizes the foreground swatch process' { Invoke-Redlight @('status') } {
         param($s) $s.currentApp.bundleID -eq $runnerPath
