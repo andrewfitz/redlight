@@ -11,11 +11,47 @@ param(
     [Parameter(Mandatory)]
     [string]$SwiftRuntimeDirectory,
     [string]$Dotnet = 'dotnet',
-    [string]$NuGetSource
+    [string]$NuGetSource,
+    [switch]$SignRelease,
+    [ValidatePattern('\A[0-9A-Fa-f]{40}\z')]
+    [string]$SigningCertificateThumbprint,
+    [ValidateSet('CurrentUser', 'LocalMachine')]
+    [string]$SigningCertificateStoreLocation = 'CurrentUser',
+    [uri]$TimestampServer,
+    [string]$SignTool = 'signtool.exe'
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if ($SignRelease) {
+    if (!$SigningCertificateThumbprint -or !$TimestampServer -or !$TimestampServer.IsAbsoluteUri -or
+        $TimestampServer.Scheme -notin @('http', 'https') -or !$TimestampServer.Host -or
+        $TimestampServer.UserInfo -or $TimestampServer.Fragment) {
+        throw 'Release signing requires -SigningCertificateThumbprint and an absolute HTTP(S) RFC 3161 -TimestampServer URL without credentials or fragments.'
+    }
+    if (!$IsWindows) { throw 'Release signing requires Windows and Windows SDK SignTool.' }
+    if ([IO.Path]::GetFileName($SignTool) -ne 'signtool.exe') { throw 'Pass Windows SDK signtool.exe to -SignTool.' }
+    $signToolPath = if ($SignTool -eq 'signtool.exe') {
+        (Get-Command -Name 'signtool.exe' -CommandType Application | Select-Object -First 1).Source
+    } else {
+        (Get-Item -LiteralPath $SignTool).FullName
+    }
+    $storePath = "Cert:\$SigningCertificateStoreLocation\My\$SigningCertificateThumbprint"
+    $certificate = Get-Item -LiteralPath $storePath -ErrorAction SilentlyContinue
+    if (!$certificate -or !$certificate.HasPrivateKey) {
+        throw "The signing certificate and its private key must be available in $storePath."
+    }
+    $now = Get-Date
+    if ($now -lt $certificate.NotBefore -or $now -gt $certificate.NotAfter) {
+        throw "The signing certificate is outside its validity period: $storePath"
+    }
+} else {
+    foreach ($option in @('SigningCertificateThumbprint', 'SigningCertificateStoreLocation', 'TimestampServer', 'SignTool')) {
+        if ($PSBoundParameters.ContainsKey($option)) { throw "-$option requires -SignRelease." }
+    }
+}
+
 $source = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $version = (Get-Content -LiteralPath (Join-Path $source 'VERSION') -Raw).Trim()
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid product version: $version" }
@@ -34,6 +70,7 @@ $work = Join-Path $output ('.build-' + [Guid]::NewGuid().ToString('N'))
 $stage = Join-Path $work 'stage'
 [void][IO.Directory]::CreateDirectory($stage)
 $stagedPaths = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+$productBinaries = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
 function Assert-PeMachine([string]$Path) {
     $file = [IO.File]::OpenRead($Path)
@@ -70,6 +107,28 @@ function Get-RelativeFiles([string]$Root) {
     })
     [Array]::Sort($files, [StringComparer]::Ordinal)
     $files
+}
+
+function Add-ReleaseSignatures {
+    $signingOptions = @('sign', '/s', 'My', '/sha1', $SigningCertificateThumbprint,
+        '/fd', 'SHA256', '/tr', $TimestampServer.AbsoluteUri, '/td', 'SHA256')
+    if ($SigningCertificateStoreLocation -eq 'LocalMachine') { $signingOptions += '/sm' }
+
+    $productFiles = @(Get-RelativeFiles $stage | Where-Object { $productBinaries.Contains($_) })
+    $productFiles += 'Install-Redlight.ps1'
+    foreach ($file in $productFiles) {
+        $path = Join-Path $stage $file
+        & $signToolPath @signingOptions $path
+        if ($LASTEXITCODE -ne 0) { throw "Signing or timestamping failed for $file (exit $LASTEXITCODE)." }
+        & $signToolPath verify /pa /all /tw $path
+        if ($LASTEXITCODE -ne 0) { throw "Signature or timestamp verification failed for $file (exit $LASTEXITCODE)." }
+        $signature = Get-AuthenticodeSignature -LiteralPath $path
+        if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+            !$signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $SigningCertificateThumbprint -or
+            !$signature.TimeStamperCertificate) {
+            throw "Expected a trusted embedded signature from $SigningCertificateThumbprint and a trusted timestamp on $file."
+        }
+    }
 }
 
 function Add-PackageNotices([string]$PackageRoot, [string]$PackagePath) {
@@ -122,12 +181,15 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Publish failed for $project (exit $LASTEXITCODE)." }
         foreach ($file in (Get-RelativeFiles $projectOutput)) {
             Add-PayloadFile (Join-Path $projectOutput $file) $file
+            # Product assemblies and app hosts use Redlight names. Runtime and NuGet files retain vendor signatures.
+            if ($file -match '(?:^|/)redlight[^/]*\.(exe|dll)$') { [void]$productBinaries.Add($file) }
         }
         Add-RuntimeNotices (Join-Path $artifacts "obj/$project/project.assets.json") $rid
     }
 
     Assert-PeMachine $automation.FullName
     Add-PayloadFile $automation.FullName 'RedlightAutomation.dll'
+    [void]$productBinaries.Add('RedlightAutomation.dll')
     Assert-PeMachine (Join-Path $swiftRuntime 'swiftCore.dll')
     foreach ($file in (Get-RelativeFiles $swiftRuntime)) {
         if ([IO.Path]::GetExtension($file) -notin @('.exe', '.pdb', '.lib', '.exp', '.obj')) {
@@ -145,6 +207,8 @@ try {
     }
     Add-PayloadFile (Join-Path $source 'VERSION') 'VERSION'
     [IO.File]::WriteAllText((Join-Path $stage 'ARCHITECTURE'), "$Architecture`n")
+
+    if ($SignRelease) { Add-ReleaseSignatures }
 
     $inventory = foreach ($file in (Get-RelativeFiles $stage)) {
         $hash = (Get-FileHash -LiteralPath (Join-Path $stage $file)).Hash.ToLowerInvariant()
@@ -175,7 +239,8 @@ try {
     [IO.Directory]::Move($stage, $rootPath)
     [IO.File]::Move($tempZip, $zipPath)
     [IO.File]::Move((Join-Path $work 'archive.sha256'), "$zipPath.sha256")
-    Write-Host "Published $zipPath"
+    $buildType = if ($SignRelease) { 'signed release' } else { 'unsigned development' }
+    Write-Host "Packaged $buildType build at $zipPath"
 }
 finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
