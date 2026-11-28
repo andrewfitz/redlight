@@ -19,13 +19,23 @@ internal sealed partial class SettingsPage
         var saved = Value(status, command);
         var fieldId = $"{command}-time";
         var remembered = ShellPreferences.ScheduleDraft(command);
-        var field = Input($"{title} (24-hour time)", fieldId, saved ?? remembered ?? suggested, "HH:mm");
+        var culture = CultureInfo.CurrentCulture;
+        string DisplayTime(string value) => TimeOnly.ParseExact(value, "HH:mm", CultureInfo.InvariantCulture)
+            .ToString("t", culture);
+        string? NormalizedTime(string value)
+        {
+            if (TimeOnly.TryParseExact(value.Trim(), "t", culture, DateTimeStyles.AllowWhiteSpaces, out var time) ||
+                TimeOnly.TryParseExact(value.Trim(), ["H:mm", "HH:mm"], CultureInfo.InvariantCulture, DateTimeStyles.None, out time))
+                return time.ToString("HH:mm", CultureInfo.InvariantCulture);
+            return null;
+        }
+
+        var field = Input(title, fieldId, DisplayTime(saved ?? remembered ?? suggested), DisplayTime(suggested));
         void RememberTime()
         {
-            if (!TimeOnly.TryParseExact(field.Text.Trim(), ["H:mm", "HH:mm"], CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out var time))
+            var normalized = NormalizedTime(field.Text);
+            if (normalized is null)
                 return;
-            var normalized = time.ToString("HH:mm", CultureInfo.InvariantCulture);
             if (remembered == normalized)
                 return;
             try
@@ -39,7 +49,7 @@ internal sealed partial class SettingsPage
             }
         }
         field.Header = null;
-        field.Width = 66;
+        field.Width = 80;
         field.MinWidth = 0;
         field.MinHeight = 22;
         field.Padding = new Thickness(6, 1, 6, 1);
@@ -50,11 +60,10 @@ internal sealed partial class SettingsPage
         field.VerticalAlignment = VerticalAlignment.Center;
         object? SetTime()
         {
-            if (TimeOnly.TryParseExact(field.Text.Trim(), ["H:mm", "HH:mm"], CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out var time))
-                return new { command, value = time.ToString("HH:mm", CultureInfo.InvariantCulture) };
+            if (NormalizedTime(field.Text) is { } normalized)
+                return new { command, value = normalized };
 
-            Report("Enter a time such as 07:00 or 22:30.");
+            Report($"Enter a time such as {DisplayTime(suggested)}.");
             field.Focus(FocusState.Programmatic);
             return null;
         }
@@ -62,7 +71,7 @@ internal sealed partial class SettingsPage
         var options = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         var set = CommandButton("Set", $"{command}-set", SetTime, $"Set {title.ToLowerInvariant()}", fieldId);
         MakeChip(set, prominent: true);
-        void UpdateSet() => set.Visibility = saved is not null && field.Text != saved
+        void UpdateSet() => set.Visibility = saved is not null && NormalizedTime(field.Text) != saved
             ? Visibility.Visible : Visibility.Collapsed;
         UpdateSet();
         field.TextChanged += (_, _) =>
@@ -76,7 +85,7 @@ internal sealed partial class SettingsPage
                 return SetTime();
 
             RememberTime();
-            SaveDraft(DraftKey(fieldId), field.Text, remembered ?? suggested);
+            SaveDraft(DraftKey(fieldId), field.Text, DisplayTime(remembered ?? suggested));
             return new { command, value = "off" };
         }, fieldId);
         options.Children.Add(field);
