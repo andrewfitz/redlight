@@ -29,7 +29,7 @@ Get-CimInstance Win32_VideoController |
 .\redlight-display-lab.exe list --json | Tee-Object evidence\display-list.json
 ```
 
-Record connections and monitor settings, including dock or indirect display adapters, resolution, refresh rate, SDR/HDR, Auto Color Management, ICC profile, Night light, panel mode and brightness. Start in SDR with other gamma clients and Night light off. Record any departures. Establish which desktop source is the target and which is the control using both inventories. If two targets share a source, use Extend mode for the isolation run.
+Record connections and monitor settings, including dock or indirect display adapters, resolution, refresh rate, SDR/HDR, Auto Color Management, ICC profile, Night light, panel mode and brightness. DisplayLab records the ICC association status and basic profile and DXGI color metadata where available. Start in SDR with other gamma clients and Night light off. Record any departures. Establish which desktop source is the target and which is the control using both inventories. If two targets share a source, use Extend mode for the isolation run.
 
 ## Paired swatches
 
@@ -90,6 +90,10 @@ run,host_arch,os_build,gpu,driver,source,monitor,condition,backend,target,ramp,a
 
 Record black lift above baseline, separation among Gray 4/8/16/32, green and blue leakage on white and primaries, and any effect on the control display. Keep screenshots for capture tests and optical readings for panel behavior. A completed paired swatch run is one part of Stage 0A. Track broader scope such as contention, clone and multi-adapter behavior, Kelvin calibration and desktop-wide transforms separately in the feasibility report.
 
+## Separate desktop-wide matrix trial
+
+The optional MatrixLab diagnostic comes in its own `redlight-stage0a-matrix-x64.zip` or `redlight-stage0a-matrix-arm64.zip`. Extract the matching add-on in a separate folder and follow its `MATRIX.md`. Start with the read-only `.\redlight-matrix-lab.exe status`. A matrix probe can change every display, including the control display. Schedule it separately from the paired swatches and record its physical results separately.
+
 ## Build the two kits
 
 Use the same source snapshot and build configuration for both architectures. Pass the root containing the two native probe builds per architecture. The packager checks each PE machine and the fixture manifest and writes both ZIPs to the external artifacts directory.
@@ -99,3 +103,5 @@ python3 Windows/Scripts/package-display-lab.py \
   --build-root ../native-cross-verification \
   --output ../artifacts
 ```
+
+To build the separate MatrixLab archives, pass `--matrix` and the build root containing the MatrixLab `aarch64` and `x86_64` directories.

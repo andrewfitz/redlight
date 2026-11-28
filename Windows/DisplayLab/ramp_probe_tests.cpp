@@ -1,7 +1,10 @@
 #include "ramp_probe.h"
+#include "calibration_metadata.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <sstream>
 
 using namespace display_lab;
@@ -13,6 +16,42 @@ void check(bool condition, const char* message) {
         std::cerr << message << '\n';
         std::exit(1);
     }
+}
+
+void check_calibration_metadata() {
+    check(validated_xy(0.3127f, 0.329f).has_value(), "Accept a nominal D65 white point");
+    check(validated_xy(0.708f, 0.292f).has_value(), "Accept a spectral-edge primary");
+    check(!validated_xy(0, 0) && !validated_xy(0.5f, 0) &&
+        !validated_xy(-0.2f, 0.3f) && !validated_xy(0.8f, 0.5f),
+        "Reject missing and out-of-range chromaticities");
+    check(!validated_xy(std::numeric_limits<float>::quiet_NaN(), 0.3f) &&
+        !validated_xy(0.3f, std::numeric_limits<float>::infinity()),
+        "Reject nonfinite chromaticities");
+
+    std::array<std::uint8_t, 128> header{};
+    check(!parse_icc_header(header, 132), "Zeroed ICC header must not imply an association");
+    header[3] = 132;
+    header[8] = 4;
+    header[9] = 0x32;
+    std::copy_n("mntrRGB XYZ ", 12, header.begin() + 12);
+    std::copy_n("acsp", 4, header.begin() + 36);
+    const auto profile = parse_icc_header(header, 132);
+    check(profile && profile->version_major == 4 && profile->version_minor == 3 &&
+        profile->version_bugfix == 2 && profile->device_class == "mntr" &&
+        profile->data_color_space == "RGB " && profile->connection_space == "XYZ " &&
+        !profile->profile_id, "Read ICC header while treating a zero profile ID as unset");
+    header[84] = 0xab;
+    header[99] = 0x09;
+    const auto identified = parse_icc_header(header, 132);
+    check(identified && identified->profile_id == "ab000000000000000000000000000009",
+        "Encode the v4 profile ID");
+    header[8] = 2;
+    const auto v2 = parse_icc_header(header, 132);
+    check(v2 && !v2->profile_id, "Ignore the v2 reserved bytes");
+    check(!parse_icc_header(header, 131) && !parse_icc_header(header, 133) &&
+        !parse_icc_header(std::span{header}.first(127), 132), "Reject short or inconsistent ICC headers");
+    header[12] = 0;
+    check(!parse_icc_header(header, 132), "Reject invalid ICC class signatures");
 }
 
 Ramp filled(std::uint16_t value) {
@@ -79,6 +118,7 @@ struct FakeEndpoint final : RampEndpoint {
 }
 
 int main() {
+    check_calibration_metadata();
     std::string bytes(1536, '\0');
     bytes[0] = 0x34;
     bytes[1] = 0x12;

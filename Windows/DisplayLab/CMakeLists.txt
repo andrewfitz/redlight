@@ -4,7 +4,7 @@ project(RedlightDisplayLab LANGUAGES CXX)
 set(CMAKE_CXX_EXTENSIONS OFF)
 include(CTest)
 
-add_library(display_lab_probe STATIC ramp_probe.cpp)
+add_library(display_lab_probe STATIC ramp_probe.cpp calibration_metadata.cpp)
 target_compile_features(display_lab_probe PUBLIC cxx_std_20)
 
 if(WIN32)

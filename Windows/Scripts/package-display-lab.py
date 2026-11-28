@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build both offline Stage 0A ZIPs from one native build root."""
+"""Build the architecture-specific offline Stage 0A display kits or matrix add-ons."""
 
 import argparse
 import hashlib
@@ -105,16 +105,25 @@ def write_kit(path, files):
             archive.writestr(entry, data)
 
 
-def package(build_root, output, windows=WINDOWS):
-    common = read_fixtures(windows / "Fixtures" / "generated")
-    common["HARDWARE.md"] = (windows / "HARDWARE.md").read_bytes()
+def package(build_root, output, windows=WINDOWS, *, matrix=False):
+    if matrix:
+        common = {"MATRIX.md": (windows / "MatrixLab" / "README.md").read_bytes()}
+        projects = {"MatrixLab": "redlight-matrix-lab.exe"}
+        prefix = "redlight-stage0a-matrix"
+    else:
+        common = read_fixtures(windows / "Fixtures" / "generated")
+        common["HARDWARE.md"] = (windows / "HARDWARE.md").read_bytes()
+        projects = PROBES
+        prefix = "redlight-stage0a"
+
     kits = {}
     for arch, (build_suffix, machine) in ARCHITECTURES.items():
         files = dict(common)
         files["architecture.txt"] = f"{arch}\n".encode("ascii")
-        for project, executable in PROBES.items():
-            files[executable] = read_pe(build_root / f"{project}-{build_suffix}" / executable, machine)
-        kits[f"redlight-stage0a-{arch}.zip"] = files
+        for project, executable in projects.items():
+            directory = build_suffix if matrix else f"{project}-{build_suffix}"
+            files[executable] = read_pe(build_root / directory / executable, machine)
+        kits[f"{prefix}-{arch}.zip"] = files
 
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as temporary:
@@ -129,11 +138,13 @@ def package(build_root, output, windows=WINDOWS):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-root", required=True, type=Path,
-                        help="Parent of DisplayLab-{aarch64,x86_64} and OverlayLab-{aarch64,x86_64}")
+                        help="Parent of the project build directories, or of aarch64 and x86_64 with --matrix")
     parser.add_argument("--output", required=True, type=Path, help="Directory for both ZIPs")
+    parser.add_argument("--matrix", action="store_true",
+                        help="Build the separate MatrixLab add-ons")
     args = parser.parse_args()
     try:
-        for path in package(args.build_root, args.output):
+        for path in package(args.build_root, args.output, matrix=args.matrix):
             print(path.resolve())
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         parser.exit(1, f"Packaging failed: {error}\n")

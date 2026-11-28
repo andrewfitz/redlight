@@ -25,6 +25,30 @@ void nullable_string(std::ostream& out, const auto& value) {
     out << (value.empty() ? "null" : json_string(value));
 }
 
+void optional_xy(std::ostream& out, const std::optional<Chromaticity>& value) {
+    if (value) out << "{\"x\":" << value->x << ",\"y\":" << value->y << '}';
+    else out << "null";
+}
+
+void profile_json(std::ostream& out, const ProfileAssociation& profile) {
+    out << "{\"scope\":\"gdiSource\",\"status\":\"" << profile.status << "\",\"win32Status\":";
+    optional_number(out, profile.windows_status);
+    out << ",\"fileBytes\":";
+    optional_number(out, profile.file_size);
+    out << ",\"iccHeader\":";
+    if (const auto& header = profile.icc_header) {
+        out << "{\"version\":\"" << header->version_major << '.' << header->version_minor << '.'
+            << header->version_bugfix << "\",\"deviceClass\":" << json_string(header->device_class)
+            << ",\"dataColorSpace\":" << json_string(header->data_color_space)
+            << ",\"connectionSpace\":" << json_string(header->connection_space)
+            << ",\"profileId\":" << (header->profile_id ? json_string(*header->profile_id) : "null")
+            << '}';
+    } else {
+        out << "null";
+    }
+    out << '}';
+}
+
 const char* color_mode(const Display& display) {
     if (!display.active_color_mode) return "unknown";
     switch (*display.active_color_mode) {
@@ -118,7 +142,15 @@ void dxgi_json(std::ostream& out, const Display& display) {
     optional_float(out, display.max_luminance);
     out << ",\"maxFullFrameLuminanceNits\":";
     optional_float(out, display.full_frame_luminance);
-    out << '}';
+    out << ",\"chromaticity\":{\"red\":";
+    optional_xy(out, display.red_primary);
+    out << ",\"green\":";
+    optional_xy(out, display.green_primary);
+    out << ",\"blue\":";
+    optional_xy(out, display.blue_primary);
+    out << ",\"whitePoint\":";
+    optional_xy(out, display.white_point);
+    out << "}}";
 }
 
 void display_json(std::ostream& out, const Display& display, bool remote_session) {
@@ -184,6 +216,8 @@ void display_json(std::ostream& out, const Display& display, bool remote_session
         << ",\"advancedColor2\":" << display.advanced_color_status
         << "},\"dxgi\":";
     dxgi_json(out, display);
+    out << ",\"profileAssociation\":";
+    profile_json(out, display.profile);
     out << '}';
 }
 

@@ -71,3 +71,23 @@ class PackageDisplayLabTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"identity\.ramp: RGB patch black"):
             PACKAGER.package(self.root, self.output, windows)
         self.assertFalse(self.output.exists())
+
+    def test_matrix_mode_packages_only_the_matrix_probe_and_runbook(self):
+        windows = self.root / "source"
+        source = windows / "MatrixLab"
+        source.mkdir(parents=True)
+        (source / "README.md").write_bytes(b"# Desktop-wide MatrixLab\n")
+        executable = "redlight-matrix-lab.exe"
+        for suffix, machine in PACKAGER.ARCHITECTURES.values():
+            build = self.root / suffix
+            build.mkdir()
+            (build / executable).write_bytes(pe(machine))
+
+        paths = PACKAGER.package(self.root, self.output, windows, matrix=True)
+        for path, (arch, (_, machine)) in zip(paths, PACKAGER.ARCHITECTURES.items()):
+            self.assertEqual(path.name, f"redlight-stage0a-matrix-{arch}.zip")
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(set(archive.namelist()),
+                                 {"architecture.txt", "MATRIX.md", "SHA256SUMS.txt", executable})
+                self.assertEqual(archive.read(executable), pe(machine))
+                self.assertEqual(archive.read("MATRIX.md"), b"# Desktop-wide MatrixLab\n")

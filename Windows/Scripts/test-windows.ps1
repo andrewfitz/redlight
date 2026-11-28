@@ -86,6 +86,38 @@ function Test-NativeLab {
     }
 }
 
+function Test-DisplayInventoryArchitecture {
+    $displayLab = Join-Path $buildRoot 'DisplayLab/Release/redlight-display-lab.exe'
+    $json = & $displayLab list --json
+    $status = $LASTEXITCODE
+    $inventory = $json | ConvertFrom-Json -AsHashtable
+
+    # Display configuration queries require a session with access to a WDDM desktop.
+    # A successful inventory can have zero outputs and still contain architecture data.
+    if ($status -eq 3 -and $inventory['systemCode'] -in @(5, 50) -and
+        $inventory['error'] -match '^(GetDisplayConfigBufferSizes|QueryDisplayConfig):') {
+        $message = 'Display inventory architecture check skipped because the desktop query is unavailable.'
+        Write-Host "$message $($inventory['error'])"
+        if ($env:GITHUB_STEP_SUMMARY) {
+            Add-Content $env:GITHUB_STEP_SUMMARY '| Display inventory architecture | skipped (desktop unavailable) | — |'
+        }
+        return
+    }
+    if ($status -ne 0 -or $inventory['schemaVersion'] -ne 1 -or $inventory['command'] -ne 'list') {
+        throw "Display inventory failed with status $status. $json"
+    }
+
+    $system = $inventory['system']
+    if (-not $system -or $system['processArchitecture'] -ne $Architecture -or
+        $system['nativeArchitecture'] -ne $Architecture) {
+        throw "Display inventory should report $Architecture for both the process and the host. $json"
+    }
+    Write-Host "Display inventory reported native $Architecture for the process and the host."
+    if ($env:GITHUB_STEP_SUMMARY) {
+        Add-Content $env:GITHUB_STEP_SUMMARY '| Display inventory architecture | passed | — |'
+    }
+}
+
 if (-not $IsWindows) { throw 'Run this script on Windows.' }
 if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $Architecture -or
     [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -ne $Architecture) {
@@ -182,7 +214,9 @@ try {
     }
 
     Test-NativeLab 'DisplayLab' @('redlight-display-lab', 'display_lab_probe_tests') '^display_lab_probe_tests$'
+    Test-DisplayInventoryArchitecture
     Test-NativeLab 'OverlayLab' @('redlight-overlay-lab', 'overlay-math-tests') '^overlay-(math|prediction)$'
+    Test-NativeLab 'MatrixLab' @('redlight-matrix-lab', 'matrix-policy-tests') '^matrix-policy$'
 
     Invoke-Timed 'WinUI shell publish' {
         $shellBuild = Join-Path $buildRoot 'RedlightShell'

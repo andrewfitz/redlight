@@ -95,8 +95,12 @@ void enrich_dxgi(Inventory& inventory) {
             }
             ComHandle<IDXGIOutput6> output6;
             DXGI_OUTPUT_DESC1 desc{};
-            const bool has_desc1 = SUCCEEDED(output->QueryInterface(IID_PPV_ARGS(&output6.ptr))) &&
-                SUCCEEDED(output6->GetDesc1(&desc));
+            const auto output6_status = output->QueryInterface(IID_PPV_ARGS(&output6.ptr));
+            const auto desc1_status = SUCCEEDED(output6_status) ? output6->GetDesc1(&desc) : output6_status;
+            if (FAILED(desc1_status)) {
+                errors.emplace_back(SUCCEEDED(output6_status) ? "IDXGIOutput6::GetDesc1" :
+                    "IDXGIOutput::QueryInterface(IDXGIOutput6)", desc1_status);
+            }
             for (auto& display : displays) {
                 // A DXGI output is keyed by its desktop source. With clones these
                 // values cannot be attributed to an individual physical target.
@@ -107,12 +111,16 @@ void enrich_dxgi(Inventory& inventory) {
                 display.dxgi_attached = output_desc.AttachedToDesktop != FALSE;
                 display.dxgi_rotation = output_desc.Rotation;
                 display.dxgi_bounds = output_desc.DesktopCoordinates;
-                if (has_desc1) {
+                if (SUCCEEDED(desc1_status)) {
                     display.color_space = desc.ColorSpace;
                     display.dxgi_bits_per_color = desc.BitsPerColor;
                     display.min_luminance = desc.MinLuminance;
                     display.max_luminance = desc.MaxLuminance;
                     display.full_frame_luminance = desc.MaxFullFrameLuminance;
+                    display.red_primary = validated_xy(desc.RedPrimary[0], desc.RedPrimary[1]);
+                    display.green_primary = validated_xy(desc.GreenPrimary[0], desc.GreenPrimary[1]);
+                    display.blue_primary = validated_xy(desc.BluePrimary[0], desc.BluePrimary[1]);
+                    display.white_point = validated_xy(desc.WhitePoint[0], desc.WhitePoint[1]);
                 }
             }
         }
@@ -278,25 +286,31 @@ struct Profile {
     bool operator==(const Profile&) const = default;
 };
 
-Profile current_profile(HDC dc) {
-    Profile profile;
+std::wstring profile_path(HDC dc) {
+    std::wstring path;
     DWORD size = MAX_PATH;
-    profile.path.resize(size);
-    if (!GetICMProfileW(dc, &size, profile.path.data())) {
+    path.resize(size);
+    if (!GetICMProfileW(dc, &size, path.data())) {
         const auto first_error = GetLastError();
-        if (first_error != ERROR_INSUFFICIENT_BUFFER || size <= profile.path.size()) {
+        if (first_error != ERROR_INSUFFICIENT_BUFFER || size <= path.size()) {
             throw win32_error(first_error, "GetICMProfileW");
         }
-        profile.path.resize(size);
-        if (!GetICMProfileW(dc, &size, profile.path.data())) {
+        path.resize(size);
+        if (!GetICMProfileW(dc, &size, path.data())) {
             throw win32_error(GetLastError(), "GetICMProfileW");
         }
     }
-    const auto terminator = profile.path.find(L'\0');
+    const auto terminator = path.find(L'\0');
     if (terminator == 0 || terminator == std::wstring::npos) {
         throw win32_error(ERROR_INVALID_DATA, "GetICMProfileW (invalid path)");
     }
-    profile.path.resize(terminator);
+    path.resize(terminator);
+    return path;
+}
+
+Profile current_profile(HDC dc) {
+    Profile profile;
+    profile.path = profile_path(dc);
     WIN32_FILE_ATTRIBUTE_DATA attributes{};
     if (!GetFileAttributesExW(profile.path.c_str(), GetFileExInfoStandard, &attributes)) {
         throw win32_error(GetLastError(), "GetFileAttributesExW (ICC profile)");
@@ -306,6 +320,46 @@ Profile current_profile(HDC dc) {
     profile.size_low = attributes.nFileSizeLow;
     profile.size_high = attributes.nFileSizeHigh;
     return profile;
+}
+
+ProfileAssociation describe_profile(const std::wstring& source) {
+    ProfileAssociation result;
+    if (source.empty()) return result;
+    std::wstring path;
+    try {
+        const auto dc = source_dc(source);
+        path = profile_path(dc.get());
+    } catch (const std::system_error& error) {
+        result.status = "associationUnavailable";
+        result.windows_status = static_cast<DWORD>(error.code().value());
+        return result;
+    }
+
+    const auto raw = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE |
+        FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (raw == INVALID_HANDLE_VALUE) {
+        result.status = "fileUnavailable";
+        result.windows_status = GetLastError();
+        return result;
+    }
+    const std::unique_ptr<std::remove_pointer_t<HANDLE>, decltype(&CloseHandle)> file{raw, CloseHandle};
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file.get(), &size)) {
+        result.status = "fileSizeUnavailable";
+        result.windows_status = GetLastError();
+        return result;
+    }
+    result.file_size = static_cast<std::uint64_t>(size.QuadPart);
+    std::array<std::uint8_t, 128> bytes{};
+    DWORD read = 0;
+    if (!ReadFile(file.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &read, nullptr)) {
+        result.status = "headerReadFailed";
+        result.windows_status = GetLastError();
+        return result;
+    }
+    result.icc_header = parse_icc_header(std::span{bytes}.first(read), *result.file_size);
+    result.status = result.icc_header ? "iccHeaderAvailable" : "unrecognizedHeader";
+    return result;
 }
 
 std::atomic<bool> cancelled = false;
@@ -461,7 +515,12 @@ Inventory enumerate_displays(bool with_dxgi) {
             display.clone_count = std::count_if(inventory.displays.begin(), inventory.displays.end(),
                 [&display](const auto& other) { return same_source(display, other); });
         }
-        if (with_dxgi) enrich_dxgi(inventory);
+        if (with_dxgi) {
+            enrich_dxgi(inventory);
+            for (auto& display : inventory.displays) {
+                display.profile = describe_profile(display.source_name);
+            }
+        }
         return inventory;
     }
     throw win32_error(ERROR_RETRY, "Display topology kept changing during QueryDisplayConfig");

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "calibration_metadata.h"
 #include "ramp_probe.h"
 
 #include <windows.h>
@@ -9,6 +10,13 @@
 #include <vector>
 
 namespace display_lab {
+
+struct ProfileAssociation {
+    const char* status = "gdiSourceUnavailable";
+    std::optional<DWORD> windows_status;
+    std::optional<std::uint64_t> file_size;
+    std::optional<IccHeader> icc_header;
+};
 
 struct Display {
     LUID source_adapter{};
@@ -30,6 +38,11 @@ struct Display {
     std::optional<float> min_luminance;
     std::optional<float> max_luminance;
     std::optional<float> full_frame_luminance;
+    std::optional<Chromaticity> red_primary;
+    std::optional<Chromaticity> green_primary;
+    std::optional<Chromaticity> blue_primary;
+    std::optional<Chromaticity> white_point;
+    ProfileAssociation profile;
     std::optional<DISPLAYCONFIG_SOURCE_MODE> source_mode;
     std::optional<DISPLAYCONFIG_TARGET_MODE> target_mode;
     DISPLAYCONFIG_RATIONAL refresh_rate{};
