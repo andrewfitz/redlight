@@ -1057,7 +1057,18 @@ try {
     } { param($form) (Test-LocalClock $form.Wake $localWake) -and $form.Bedtime -eq $editedBedtime -and $form.Focused }
     Set-Text $window 'wake-time' '06:46'
     Invoke-Control (Wait-Control $window 'bedtime-set')
-    Invoke-Control (Wait-Control $window 'SettingsBack')
+    $null = Wait-For 'Settings Back remains operable during a save-driven layout refresh' {
+        try {
+            $back = Wait-Control $window 'SettingsBack'
+            if ($back.Current.IsOffscreen) { return $false }
+            Invoke-Control $back
+            return $true
+        } catch {
+            if ($_.Exception -isnot [Windows.Automation.ElementNotAvailableException] -and
+                $_.Exception.InnerException -isnot [Windows.Automation.ElementNotAvailableException]) { throw }
+            return $false
+        }
+    } { param($navigated) $navigated }
     $null = Wait-For 'Settings save the preserved draft' { Invoke-Redlight @('status') } { param($s) $s.bedtime -eq '22:47' }
     Invoke-Control (Wait-Control $window 'OpenSettings')
     $null = Wait-For 'Successful save and navigation preserve the unrelated wake draft' {
