@@ -7,7 +7,8 @@ using Redlight.Services;
 
 namespace Redlight.Host;
 
-internal sealed record OutputPreferences(bool PreferSdrGamma = false, bool AllowDesktopColorTransform = false);
+internal sealed record OutputPreferences(bool PreferSdrGamma = false, bool AllowDesktopColorTransform = false,
+    bool UseMonitorCompositor = false, bool ExcludeCompositorFromCapture = false);
 
 internal static class DesktopStatusResponse
 {
