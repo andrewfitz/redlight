@@ -1,4 +1,5 @@
 import Foundation
+import RedlightPortable
 
 /// Maps sun elevation to the adaptive filter target, normalized into the user's intensity and
 /// white-point bands (Day → max, deepest night → min). Shared by the live filter

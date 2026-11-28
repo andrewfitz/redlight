@@ -2,6 +2,7 @@ import AppKit
 import ColorSync
 import Observation
 import os
+import RedlightPortable
 
 enum PeekSource: Hashable, Sendable {
     case shortcut

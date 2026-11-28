@@ -1,6 +1,6 @@
 import Testing
 import Foundation
-@testable import Redlight
+import RedlightPortable
 
 @Suite struct SolarCalculatorTests {
     func date(_ iso: String) -> Date {

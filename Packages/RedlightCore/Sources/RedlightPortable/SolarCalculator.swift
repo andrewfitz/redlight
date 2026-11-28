@@ -1,18 +1,18 @@
 import Foundation
 
 /// Pure NOAA solar-position math. No system/location dependencies.
-enum SolarCalculator {
-    struct PositionAndBounds {
-        let elevation: Double
-        let rising: Bool
-        let minElevation: Double
-        let maxElevation: Double
+public enum SolarCalculator {
+    public struct PositionAndBounds {
+        public let elevation: Double
+        public let rising: Bool
+        public let minElevation: Double
+        public let maxElevation: Double
     }
 
     /// Computes the live position and the two culmination bounds while sharing the
     /// declination calculation. These values are consumed together by Auto's five-second
     /// tick and by learning-day sampling.
-    static func positionAndBounds(at date: Date, latitude: Double, longitude: Double)
+    public static func positionAndBounds(at date: Date, latitude: Double, longitude: Double)
         -> PositionAndBounds
     {
         let t = julianCentury(date)
@@ -29,12 +29,12 @@ enum SolarCalculator {
     }
 
     /// Sun elevation in degrees above the horizon at `date` for the location.
-    static func elevation(at date: Date, latitude: Double, longitude: Double) -> Double {
+    public static func elevation(at date: Date, latitude: Double, longitude: Double) -> Double {
         position(at: date, latitude: latitude, longitude: longitude).elevation
     }
 
     /// The elevation and whether the sun is before solar noon in its daily cycle.
-    static func position(at date: Date, latitude: Double, longitude: Double)
+    public static func position(at date: Date, latitude: Double, longitude: Double)
         -> (elevation: Double, rising: Bool)
     {
         let result = positionAndBounds(at: date, latitude: latitude, longitude: longitude)
@@ -42,12 +42,12 @@ enum SolarCalculator {
     }
 
     /// Whether the sun is on the rising half of its cycle (solar midnight → solar noon).
-    static func isRising(at date: Date, longitude: Double) -> Bool {
+    public static func isRising(at date: Date, longitude: Double) -> Bool {
         hourAngle(at: date, t: julianCentury(date), longitude: longitude) < 0
     }
 
     /// The next solar midnight (lower culmination) at or after `date`.
-    static func nextSolarMidnight(after date: Date, longitude: Double) -> Date {
+    public static func nextSolarMidnight(after date: Date, longitude: Double) -> Date {
         // Start each solve at local mean midnight so every caller gets the same instant.
         let longitudeOffset = longitude * 240
         let localDay = ((date.timeIntervalSince1970 + longitudeOffset) / 86400).rounded()
@@ -74,14 +74,14 @@ enum SolarCalculator {
 
     /// Sun elevation in degrees at the night's lowest point (lower culmination):
     /// closed form `|latitude + declination| − 90` (independent of longitude).
-    static func elevationAtSolarMidnight(at date: Date, latitude: Double, longitude: Double) -> Double {
+    public static func elevationAtSolarMidnight(at date: Date, latitude: Double, longitude: Double) -> Double {
         let decl = solarDeclination(julianCentury(date))
         return abs(latitude + decl) - 90
     }
 
     /// Sun elevation in degrees at the day's highest point (upper culmination):
     /// closed form `90 − |latitude − declination|` (independent of longitude).
-    static func elevationAtSolarNoon(at date: Date, latitude: Double, longitude: Double) -> Double {
+    public static func elevationAtSolarNoon(at date: Date, latitude: Double, longitude: Double) -> Double {
         let decl = solarDeclination(julianCentury(date))
         return 90 - abs(latitude - decl)
     }

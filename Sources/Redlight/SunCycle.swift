@@ -1,4 +1,5 @@
 import Foundation
+import RedlightPortable
 
 /// A snapshot of the sun's daily cycle at a location: the elevation curve across the local
 /// calendar day, where "now" sits on it, and the time to the next twilight transition.

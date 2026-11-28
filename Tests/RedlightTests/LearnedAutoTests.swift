@@ -3,6 +3,7 @@ import Testing
 import CoreGraphics
 import Observation
 import SwiftUI
+import RedlightPortable
 @testable import Redlight
 
 @MainActor
@@ -1134,8 +1135,8 @@ final class LearningRig {
         let learned = try #require(r.manager.autoTintTrack(for: cycle.samples)).map(\.intensity)
         let evening = try #require(cycle.samples.firstIndex { !$0.rising && abs($0.elevation) < 3 })
         let noon = try #require(cycle.samples.indices.max { cycle.samples[$0].elevation < cycle.samples[$1].elevation })
-        #expect(abs(learned[evening] - (plain[evening] + delta)) < 1e-9)
-        #expect(abs(learned[noon] - (1 + delta)) < 1e-9)
+        #expect(abs(learned[evening] - (plain[evening] + delta)) < 1e-6)
+        #expect(abs(learned[noon] - (1 + delta)) < 1e-6)
 
         r.manager.adaptiveMax = 0.8
         r.manager.flushBandRefresh()

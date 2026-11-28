@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
+import RedlightPortable
 @testable import Redlight
 
 /// Placement of the sun arc's clock times.
@@ -314,7 +315,7 @@ import Testing
 
     @Test func lateCurveSqueezesTheBrightHalfIntoASliver() {
         #expect(EmberContrast.lateOutput(0) == 0)
-        #expect(abs(EmberContrast.lateOutput(1) - 0.3) < 1e-12)
+        #expect(abs(EmberContrast.lateOutput(1) - EmberContrast.lateWhitepoint) < 1e-12)
         // More than half of the output range is used up by the darkest quarter of the input.
         #expect(EmberContrast.lateOutput(0.25) > 0.15)
         var previous = -1.0
@@ -324,7 +325,7 @@ import Testing
             previous = output
         }
         #expect(EmberContrast.lateOutput(-1) == 0)
-        #expect(abs(EmberContrast.lateOutput(2) - 0.3) < 1e-12)
+        #expect(abs(EmberContrast.lateOutput(2) - EmberContrast.lateWhitepoint) < 1e-12)
     }
 
     @Test func ordinaryContrastIsTheWCAGRatio() {
