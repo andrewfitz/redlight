@@ -404,6 +404,105 @@ function Wait-PrimaryOnly {
     }
 }
 
+function Test-TrayFilteredPixels($Form, $Report) {
+    # Compare the same input color on either side of the popup. This works for
+    # both renderer transfer functions and both Ember themes without a golden PNG.
+    function Read-Pair($Popup) {
+        $bounds = $Popup.Current.BoundingRectangle
+        $header = (Wait-Control $Popup 'Master').Current.BoundingRectangle
+        $x = [int]($bounds.Left + $bounds.Width / 2)
+        $y = [int]($header.Top + $header.Height / 2)
+        [ordered]@{
+            menu = [RedlightAcceptance.Native]::ScreenPixel($x,$y)
+            adjacent = Read-Swatch $Form
+            menuPoint = @($x,$y)
+        }
+    }
+
+    function Difference($First,$Second) {
+        [Math]::Max([Math]::Abs($First[0]-$Second[0]),
+            [Math]::Max([Math]::Abs($First[1]-$Second[1]),[Math]::Abs($First[2]-$Second[2])))
+    }
+
+    function Wait-Matched($Popup,[bool]$Filtered) {
+        Wait-For "Popup and adjacent fixture both show the expected filter state ($Filtered)" {
+            Read-Pair $Popup
+        } {
+            param($pair)
+            $change = Difference $pair.adjacent $baseline
+            (Difference $pair.menu $pair.adjacent) -le 4 -and
+                (($Filtered -and $change -ge 8) -or (!$Filtered -and $change -le 2))
+        }
+    }
+
+    function Click-Outside {
+        $prior = [int]$Form.Tag
+        $outside = $Form.PointToScreen([Drawing.Point]::new(48,48))
+        Assert-True ([RedlightAcceptance.Native]::ClickSwatch($Form.Handle,$outside.X,$outside.Y)) 'The adjacent swatch must receive the physical click.'
+        Wait-TrayHidden 'Outside click dismisses the filtered popup'
+        $null = Wait-For 'Adjacent swatch received the click and owns foreground' {
+            [Windows.Forms.Application]::DoEvents()
+            [int]$Form.Tag -gt $prior -and [RedlightAcceptance.Native]::GetForegroundWindow() -eq $Form.Handle
+        } { param($received) $received }
+    }
+
+    $state = Invoke-Redlight @('off')
+    Assert-True (!$state.outputPreferences.excludeCompositorFromCapture) 'Filtered pixel measurement requires capture inclusion.'
+    $oldBounds = $Form.Bounds
+    $oldColor = $Form.BackColor
+    try {
+        $null = Wait-For 'Tint settles off for the popup baseline' { Invoke-Redlight @('status') } { param($s) !$s.on -and !$s.fading }
+        $popup = Open-FromTray
+        $bounds = $popup.Current.BoundingRectangle
+        $screen = [Windows.Forms.Screen]::FromHandle([IntPtr]::new($popup.Current.NativeWindowHandle))
+        $area = $screen.WorkingArea
+        $x = [Math]::Max($area.Left,[Math]::Min([int]$bounds.Left,$area.Right-$Form.Width))
+        $y = [Math]::Max($area.Top,[Math]::Min([int]$bounds.Top,$area.Bottom-$Form.Height))
+        $candidates = @(
+            [Drawing.Point]::new([int]$bounds.Left-$Form.Width-12,$y)
+            [Drawing.Point]::new([int]$bounds.Right+12,$y)
+            [Drawing.Point]::new($x,[int]$bounds.Top-$Form.Height-12)
+            [Drawing.Point]::new($x,[int]$bounds.Bottom+12)
+        )
+        $location = $candidates | Where-Object { $area.Contains([Drawing.Rectangle]::new($_,$Form.Size)) } | Select-Object -First 1
+        Assert-True ($null -ne $location) 'Adjacent sample must fit on the display that owns the popup.'
+        $Form.Location = $location
+        $Report.display = $screen.DeviceName
+        $baseline = (Read-Pair $popup).menu
+        $Form.BackColor = [Drawing.Color]::FromArgb($baseline[0],$baseline[1],$baseline[2])
+        $Form.Refresh()
+        $Report.baseline = Wait-Matched $popup $false
+        Press-TrayEscape $popup
+        $null = Invoke-Redlight @('on')
+        $null = Wait-For 'Adjacent fixture shows the active tint before opening the tray' { Read-Swatch $Form } {
+            param($rgb) (Difference $rgb $baseline) -ge 8
+        }
+        foreach ($opening in 'firstOpen','reopened') {
+            $popup = Open-FromTray
+            $Report[$opening] = Wait-Matched $popup $true
+            Start-Sleep -Milliseconds 450
+            $settled = Read-Pair $popup
+            $Report[$opening + 'Settled'] = $settled
+            Assert-True ((Difference $settled.menu $settled.adjacent) -le 4 -and
+                (Difference $settled.adjacent $baseline) -ge 8) 'The filter must remain above the activated popup.'
+            Assert-Equal ([RedlightAcceptance.Native]::GetForegroundWindow()).ToInt64() ([long]$popup.Current.NativeWindowHandle) 'Filtered popup foreground'
+            if ($opening -eq 'firstOpen') { Click-Outside }
+        }
+        $master = (Wait-Control $popup 'Master').Current.BoundingRectangle
+        Assert-True ([RedlightAcceptance.Native]::ClickProcess($popup.Current.ProcessId,
+            [int]($master.Left+$master.Width/2),[int]($master.Top+$master.Height/2))) 'Filtered master switch must receive a physical click.'
+        $null = Wait-For 'Physical master click switches off output' { Invoke-Redlight @('status') } { param($s) !$s.enabled -and !$s.fading }
+        $Report.afterOff = Wait-Matched $popup $false
+        Click-Outside
+        $Report.passed = $true
+    } finally {
+        $Form.BackColor = $oldColor
+        $Form.Bounds = $oldBounds
+        $Form.Refresh()
+        $null = Invoke-Redlight @('on')
+    }
+}
+
 function Measure-Idle($HostProcess, $ShellProcess) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $before = @($HostProcess, $ShellProcess) | ForEach-Object {
@@ -718,6 +817,10 @@ try {
         [int]$swatch.Tag
     } { param($count) $count -gt $clicks }
     $results.capture.clickThrough = $true
+    if (!$results.capture.gammaChanged) {
+        $results.capture.trayFilter = [ordered]@{ backend=$primaryOutput.backend; capture='GDI CAPTUREBLT with inclusion enabled' }
+        Test-TrayFilteredPixels $swatch $results.capture.trayFilter
+    }
     $results.activeIdle = Measure-Idle $runtime $shell
 
     $paused = Invoke-Redlight @('pause', '1')
