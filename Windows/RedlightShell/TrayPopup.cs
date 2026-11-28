@@ -42,9 +42,7 @@ internal sealed class TrayPopup : IDisposable
         presenter.IsAlwaysOnTop = true;
         panel.AppWindow.SetPresenter(presenter);
         panel.AppWindow.IsShownInSwitchers = false;
-        // A tool presenter also keeps the native HWND out of the taskbar and Alt+Tab.
-        var style = GetWindowLongPtr(hwnd, -20).ToInt64();
-        SetWindowLongPtr(hwnd, -20, (nint)((style & ~0x40000L) | 0x80L));
+        ApplyNativeChrome();
 
         windowProcedure = HandleWindowMessage;
         mouseProcedure = HandleMouseMessage;
@@ -78,11 +76,35 @@ internal sealed class TrayPopup : IDisposable
             panel.Activate();
             activated = true;
         }
+        // WinUI can restore non-client style bits during its initial activation.
+        ApplyNativeChrome();
         SetForegroundWindow(hwnd);
 
         if (opening && root.IsLoaded)
             FocusPanel();
         QueueLayout();
+    }
+
+    private void ApplyNativeChrome()
+    {
+        const int WindowStyle = -16;
+        const int ExtendedStyle = -20;
+        const uint Popup = 0x80000000;
+        const uint CaptionSystemMenuAndResize = 0x00cf0000;
+        const uint ToolWindow = 0x80;
+        const uint AppWindowAndFrameEdges = 0x00060301;
+
+        var style = (uint)GetWindowLongPtr(hwnd, WindowStyle);
+        var extended = (uint)GetWindowLongPtr(hwnd, ExtendedStyle);
+        var popup = (style & ~CaptionSystemMenuAndResize) | Popup;
+        var tool = (extended & ~AppWindowAndFrameEdges) | ToolWindow;
+        if (popup == style && tool == extended)
+            return;
+
+        SetWindowLongPtr(hwnd, WindowStyle, (nint)popup);
+        SetWindowLongPtr(hwnd, ExtendedStyle, (nint)tool);
+        SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+            PositionWithoutActivation | 0x0027); // SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE
     }
 
     public void Hide()
