@@ -1,6 +1,8 @@
 # Redlight physical AMD64 product check
 
-On a physical AMD or Intel PC with Windows 11 24H2 or newer, extract the qualification ZIP to a local folder. Keep the bundled Redlight product ZIP and its SHA256 sidecar next to the scripts. One monitor is sufficient. Start on the local, unlocked SDR desktop with Night light and other screen filters off. Note the monitor model, connection, HDR and Night light settings before testing. Quit any running Redlight from its tray menu, then open a standard-user PowerShell window in the extracted folder.
+On a physical AMD or Intel PC with Windows 11 24H2 or newer, extract the qualification ZIP to a local folder. Keep the bundled Redlight product ZIP and its SHA256 sidecar next to the scripts. One monitor is sufficient. Start on the local, unlocked SDR desktop with Night light and other screen filters off. Note the monitor model, connection, HDR and Night light settings before testing. Quit any running Redlight from its tray menu, then double-click `Run-Redlight-Physical-Check.cmd` in the extracted folder. The window stays open to show the result.
+
+To run from a standard-user PowerShell window instead, open it in the extracted folder.
 
 ```powershell
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1

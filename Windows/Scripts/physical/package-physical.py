@@ -8,6 +8,11 @@ import tempfile
 import zipfile
 
 
+def sha256(path):
+    with path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--product-zip", type=Path, required=True)
@@ -18,9 +23,7 @@ def main():
         parser.error("--product-zip must name a published Redlight x64 product ZIP")
 
     sidecar = product.with_name(f"{product.name}.sha256")
-    with product.open("rb") as source:
-        actual = hashlib.file_digest(source, "sha256").hexdigest()
-    if sidecar.read_text(encoding="utf-8-sig").strip().split(maxsplit=1) != [actual, product.name]:
+    if sidecar.read_text(encoding="utf-8-sig").strip().split(maxsplit=1) != [sha256(product), product.name]:
         parser.error(f"SHA256 verification failed for {product}")
     with zipfile.ZipFile(product) as archive:
         members = set(archive.namelist())
@@ -31,6 +34,7 @@ def main():
     physical = Path(__file__).resolve().parent
     scripts = physical.parent
     files = (
+        (physical / "Run-Redlight-Physical-Check.cmd", "Run-Redlight-Physical-Check.cmd"),
         (physical / "Test-RedlightPhysical.ps1", "Test-RedlightPhysical.ps1"),
         (scripts / "test-product.ps1", "test-product.ps1"),
         (scripts / "ProductSwatch.cs", "ProductSwatch.cs"),
@@ -43,11 +47,14 @@ def main():
     kit = output / f"{product.stem}-physical-check.zip"
     with tempfile.TemporaryDirectory(dir=output) as staging:
         pending = Path(staging) / kit.name
+        pending_checksum = pending.with_name(f"{kit.name}.sha256")
         with zipfile.ZipFile(pending, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for path, name in files:
                 compression = zipfile.ZIP_STORED if path == product else zipfile.ZIP_DEFLATED
                 archive.write(path, name, compress_type=compression)
+        pending_checksum.write_text(f"{sha256(pending)}  {kit.name}\n", encoding="ascii")
         pending.replace(kit)
+        pending_checksum.replace(output / pending_checksum.name)
     print(kit.resolve())
 
 
