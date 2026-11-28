@@ -27,6 +27,8 @@ internal sealed partial class DesktopHost : IDisposable
     private readonly OutputSettings outputSettings;
 
     private ForegroundApp? foreground;
+    private nint lastForegroundWindow;
+    private long foregroundRetryAfter;
     private bool quitting;
     private bool locked, disconnected, suspended, displaySleeping;
     private bool outputDesktopAvailable = true;
@@ -172,8 +174,7 @@ internal sealed partial class DesktopHost : IDisposable
         if (Interlocked.Exchange(ref displayChanged, 0) != 0)
             engine.SetDisplays(output.GetDisplays());
 
-        if (Interlocked.Exchange(ref foregroundChanged, 0) != 0)
-            RefreshForeground(away);
+        RefreshForeground(away, Interlocked.Exchange(ref foregroundChanged, 0) != 0);
 
         bool presenceAway = away || displaySleeping;
         var presence = DesktopPresence.Sample(presenceAway);
@@ -240,23 +241,48 @@ internal sealed partial class DesktopHost : IDisposable
         RequestRefresh();
     }
 
-    private void RefreshForeground(bool away)
+    private void RefreshForeground(bool away, bool changed)
     {
         if (away)
         {
-            foreground = null;
-            engine.SetForegroundApp(null);
+            lastForegroundWindow = 0;
+            foregroundRetryAfter = 0;
+            if (foreground is not null)
+            {
+                foreground = null;
+                engine.SetForegroundApp(null);
+            }
             return;
         }
 
-        var application = DesktopPresence.ForegroundApplication();
-        if (application is null || application.IsDesktopSurface)
+        // A hook callback can run before GetForegroundWindow reflects the activation.
+        // Reconcile the HWND on normal ticks and only resolve an executable when needed.
+        nint window = DesktopPresence.ForegroundWindow();
+        if (window == 0)
+        {
+            lastForegroundWindow = 0;
+            return;
+        }
+        long now = Environment.TickCount64;
+        if (!changed && window == lastForegroundWindow &&
+            (foregroundRetryAfter == 0 || foregroundRetryAfter > now))
             return;
 
-        if (IsRedlightApplication(application))
+        lastForegroundWindow = window;
+        foregroundRetryAfter = 0;
+        var application = DesktopPresence.ApplicationForWindow(window);
+        if (application is null)
+        {
+            foregroundRetryAfter = now + 1000;
+            return;
+        }
+
+        if (application.IsDesktopSurface || IsRedlightApplication(application))
             return;
 
         var next = RuleApplication(application);
+        if (next is null)
+            foregroundRetryAfter = now + 1000;
         if (foreground != next)
         {
             foreground = next;

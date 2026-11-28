@@ -58,11 +58,9 @@ public static class DesktopPresence
 
     public static string? ForegroundExecutable() => ForegroundApplication()?.ExecutablePath;
 
-    public static ForegroundApplicationInfo? ForegroundApplication()
-    {
-        var handle = Native.GetForegroundWindow();
-        return WindowApplication(handle);
-    }
+    public static nint ForegroundWindow() => Native.GetForegroundWindow();
+
+    public static ForegroundApplicationInfo? ForegroundApplication() => ApplicationForWindow(ForegroundWindow());
 
     public static IReadOnlyList<ForegroundApplicationInfo> RunningApplications()
     {
@@ -77,7 +75,7 @@ public static class DesktopPresence
                 (Native.DwmGetWindowAttribute(window, cloakedAttribute, out var cloaked, sizeof(int)) == 0 && cloaked != 0))
                 return true;
 
-            var app = WindowApplication(window);
+            var app = ApplicationForWindow(window);
             var identity = app?.PackageFamilyName ?? app?.ExecutablePath;
             if (app is { IsDesktopSurface: false } && identity is not null && seen.Add(identity))
                 apps.Add(app);
@@ -86,7 +84,7 @@ public static class DesktopPresence
         return apps;
     }
 
-    private static ForegroundApplicationInfo? WindowApplication(nint handle)
+    public static ForegroundApplicationInfo? ApplicationForWindow(nint handle)
     {
         if (handle == 0)
             return null;
