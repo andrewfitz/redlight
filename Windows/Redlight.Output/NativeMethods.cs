@@ -108,9 +108,6 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     internal static extern nint GetDesktopWindow();
 
-    [DllImport("user32.dll")]
-    internal static extern bool GetWindowRect(nint window, out Rect bounds);
-
     [DllImport("kernel32.dll", EntryPoint = "GetModuleHandleW")]
     internal static extern nint GetModuleHandle(nint name);
 

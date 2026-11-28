@@ -29,7 +29,10 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private readonly WindowProcedure procedure;
     private readonly WinEventProcedure orderProcedure;
     private nint foregroundOrderHook, objectOrderHook;
-    private bool checkOrderPending;
+    private bool checkOrderPending, orderRetryTimer;
+    private const nuint OrderRetryTimerId = 2;
+    private readonly HashSet<nint> filterHandles = new();
+    private readonly HashSet<nint> inspectedWindows = new();
     private readonly Dictionary<string, Overlay> overlays = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<nint, Overlay> surfaces = new();
     private readonly HashSet<string> gammaSources = new(StringComparer.OrdinalIgnoreCase);
@@ -229,11 +232,6 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             if (watcher == 0)
                 throw NativeError("CreateWindowEx");
 
-            // Out-of-context events arrive on this thread. Skip only our rendering thread so
-            // the HUD on the services thread and windows in the shell process still trigger checks.
-            const uint skipOwnThread = 1;
-            foregroundOrderHook = SetWinEventHook(3, 3, 0, orderProcedure, 0, 0, skipOwnThread);
-            objectOrderHook = SetWinEventHook(0x8002, 0x8004, 0, orderProcedure, 0, 0, skipOwnThread);
             gamma = new NativeGammaOutput();
             gammaSources.UnionWith(gamma.Recover());
             matrixNative = new WindowsDesktopColorTransform();
@@ -259,10 +257,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         }
         finally
         {
-            if (foregroundOrderHook != 0)
-                UnhookWinEvent(foregroundOrderHook);
-            if (objectOrderHook != 0)
-                UnhookWinEvent(objectOrderHook);
+            StopWindowOrderWatch();
             foreach (string key in overlays.Keys.ToArray())
                 Close(key);
             ShutdownNativeBackends();
@@ -350,6 +345,10 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                         Volatile.Write(ref applied, null);
                     }
                     return 0;
+                case WmTimer when wParam == OrderRetryTimerId:
+                    if (orderRetryTimer)
+                        UpdateWindowOrderWatch();
+                    return 0;
                 case WmTimer when wParam == 1:
                     if (nativeWatch)
                         ScheduleRefresh();
@@ -396,6 +395,50 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         return DefWindowProc(window, message, wParam, lParam);
     }
 
+    private void UpdateWindowOrderWatch()
+    {
+        if (overlays.Count == 0 && compositors.Count == 0)
+        {
+            StopWindowOrderWatch();
+            return;
+        }
+        if (foregroundOrderHook != 0 && objectOrderHook != 0)
+            return;
+
+        // Skip only our rendering thread. The HUD runs on the services thread.
+        const uint skipOwnThread = 1;
+        if (foregroundOrderHook == 0)
+            foregroundOrderHook = SetWinEventHook(3, 3, 0, orderProcedure, 0, 0, skipOwnThread);
+        if (objectOrderHook == 0)
+            objectOrderHook = SetWinEventHook(0x8002, 0x8004, 0, orderProcedure, 0, 0, skipOwnThread);
+        if (foregroundOrderHook == 0 || objectOrderHook == 0)
+        {
+            if (!orderRetryTimer)
+                orderRetryTimer = SetTimer(watcher, OrderRetryTimerId, 2000, 0) != 0;
+        }
+        else if (orderRetryTimer)
+        {
+            KillTimer(watcher, OrderRetryTimerId);
+            orderRetryTimer = false;
+        }
+        if (!checkOrderPending)
+            checkOrderPending = PostMessage(watcher, CheckWindowOrder);
+    }
+
+    private void StopWindowOrderWatch()
+    {
+        if (foregroundOrderHook != 0)
+            UnhookWinEvent(foregroundOrderHook);
+        if (objectOrderHook != 0)
+            UnhookWinEvent(objectOrderHook);
+        foregroundOrderHook = objectOrderHook = 0;
+        if (orderRetryTimer)
+        {
+            KillTimer(watcher, OrderRetryTimerId);
+            orderRetryTimer = false;
+        }
+    }
+
     private void OnWindowOrderChanged(nint hook, uint eventId, nint window, int objectId,
         int childId, uint threadId, uint time)
     {
@@ -410,23 +453,21 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
 
     private void RestoreWindowOrder()
     {
-        var filters = new Dictionary<nint, Rect>();
+        filterHandles.Clear();
         foreach (var overlay in overlays.Values)
-            filters.Add(overlay.Handle, overlay.Bounds);
-        foreach (var (source, bounds) in compositors)
+            filterHandles.Add(overlay.Handle);
+        foreach (string source in compositors.Keys)
         {
             if (compositor?.GetSurfaceWindow(source) is { } handle && handle != 0)
-                filters.Add(handle, bounds);
+                filterHandles.Add(handle);
         }
-        foreach (var (filter, bounds) in filters)
+        foreach (nint filter in filterHandles)
         {
-            // Inspect only windows above this filter. Other displays' filters share the same band.
-            var visited = new HashSet<nint>();
-            for (nint above = GetWindow(filter, 3); above != 0 && visited.Add(above); above = GetWindow(above, 3))
+            // A topmost window on another monitor can move here without changing its Z-order.
+            inspectedWindows.Clear();
+            for (nint above = GetWindow(filter, 3); above != 0 && inspectedWindows.Add(above); above = GetWindow(above, 3))
             {
-                if (filters.ContainsKey(above) || !IsWindowVisible(above) || !GetWindowRect(above, out var other) ||
-                    other.Left >= bounds.Right || other.Right <= bounds.Left ||
-                    other.Top >= bounds.Bottom || other.Bottom <= bounds.Top)
+                if (filterHandles.Contains(above) || !IsWindowVisible(above))
                     continue;
                 const uint noSizeMoveActivateOwner = 0x0213;
                 SetWindowPos(filter, Topmost, 0, 0, 0, 0, noSizeMoveActivateOwner);
@@ -470,6 +511,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                 Close(key);
             foreach (string source in compositors.Keys.ToArray())
                 CloseCompositor(source);
+            StopWindowOrderWatch();
             Volatile.Write(ref compositorAvailable, false);
             matrix?.Apply([], []);
             foreach (string source in gammaSources)
@@ -764,6 +806,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             if (!keptCompositors.Contains(source))
                 CloseCompositor(source);
         }
+        UpdateWindowOrderWatch();
         Volatile.Write(ref compositorAvailable, updated.Any(report => report.SupportsSaturation));
         Volatile.Write(ref reports, Array.AsReadOnly(updated.ToArray()));
         bool watch = !suspended && desktopAvailable &&

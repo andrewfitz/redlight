@@ -45,9 +45,10 @@ internal static class LiveOutputChecks
         Console.WriteLine($"The active output followed live source changes to {Rgb(changed)}, {Rgb(black)} and back.");
 
         nint foreground = DesktopSwatch.GetForegroundWindow();
-        using (var laterTopmost = new DesktopSwatch())
+        using (var laterTopmost = new DesktopSwatch(startOffscreen: true))
         {
             laterTopmost.SetColor(bluePatch);
+            laterTopmost.MoveBelowFilterToSamplePoint(useCompositor ? "Redlight color effect" : "Redlight display tint");
             laterTopmost.WaitFor(pixel => Matches(pixel, bluePatch));
             Require(DesktopSwatch.GetForegroundWindow() == foreground,
                 "Restoring the filter above a new topmost window changed the foreground window.");

@@ -16,7 +16,7 @@ internal sealed class DesktopSwatch : IDisposable
     private readonly nint window;
     private uint color = 0xffffff;
 
-    internal DesktopSwatch()
+    internal DesktopSwatch(bool startOffscreen = false)
     {
         procedure = WindowProc;
         previousDpiContext = SetThreadDpiAwarenessContext(-4);
@@ -29,14 +29,38 @@ internal sealed class DesktopSwatch : IDisposable
         if (RegisterClass(in registration) == 0)
             throw new InvalidOperationException("The white patch could not register a window.");
         const uint showWithoutFocus = 0x08000080;
+        int x = startOffscreen ? -30000 : Origin;
         window = CreateWindowEx(showWithoutFocus, name, "Redlight output white patch", Popup,
-            Origin, Origin, Size, Size, 0, 0, instance, 0);
-        if (window == 0 || !SetWindowPos(window, Topmost, Origin, Origin, Size, Size, ShowWithoutActivating))
+            x, Origin, Size, Size, 0, 0, instance, 0);
+        if (window == 0 || !SetWindowPos(window, Topmost, x, Origin, Size, Size, ShowWithoutActivating))
         {
             Dispose();
             throw new InvalidOperationException("The white patch could not be shown.");
         }
         UpdateWindow(window);
+    }
+
+    internal void MoveBelowFilterToSamplePoint(string filterTitle)
+    {
+        var timer = Stopwatch.StartNew();
+        var title = new System.Text.StringBuilder(64);
+        do
+        {
+            var visited = new HashSet<nint>();
+            for (nint above = GetWindow(window, 3); above != 0 && visited.Add(above); above = GetWindow(above, 3))
+            {
+                GetWindowThreadProcessId(above, out uint process);
+                if (process != Environment.ProcessId || GetWindowText(above, title, title.Capacity) == 0 ||
+                    title.ToString() != filterTitle)
+                    continue;
+                const uint noActivateOrReorder = 0x0014;
+                if (!SetWindowPos(window, 0, Origin, Origin, Size, Size, noActivateOrReorder))
+                    throw new InvalidOperationException("The offscreen swatch could not move into the sample.");
+                return;
+            }
+            Thread.Sleep(25);
+        } while (timer.Elapsed < TimeSpan.FromSeconds(4));
+        throw new InvalidOperationException("The filter did not regain its position above an offscreen topmost swatch.");
     }
 
     internal void SetColor(uint colorRef)
@@ -108,6 +132,11 @@ internal sealed class DesktopSwatch : IDisposable
 
     [DllImport("user32.dll")]
     internal static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(nint window, System.Text.StringBuilder title, int count);
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint process);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmFlush();
