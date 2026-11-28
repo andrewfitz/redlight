@@ -9,6 +9,7 @@ public sealed partial class ProductEngine
     private bool away;
     private LearningStatus? learningStatus;
     private TimelinePoint[] solarTimeline = [];
+    private SolarTimelinePrediction? predictedTimeline;
     private DateTimeOffset? sunset;
     private DateTimeOffset nextTimelineRefresh;
     private DateTimeOffset timelineDay;
@@ -99,9 +100,12 @@ public sealed partial class ProductEngine
             }
             if (settings.Adaptive && (now >= nextTimelineRefresh || now < nextTimelineRefresh.AddMinutes(-10)))
             {
+                // The live evaluation can rebase the bands and model before the chart is predicted.
+                input = AutoInputs(settings, now);
                 RefreshTimeline(input);
                 var midnight = LocalMidnight(input.Now.Date.AddDays(1));
-                nextTimelineRefresh = midnight < now.AddMinutes(10) ? midnight : now.AddMinutes(10);
+                var interval = predictedTimeline is null ? TimeSpan.FromMinutes(10) : TimeSpan.FromSeconds(30);
+                nextTimelineRefresh = midnight < now + interval ? midnight : now + interval;
             }
         }
         catch (Exception error) when (error is not OutOfMemoryException)
@@ -163,10 +167,12 @@ public sealed partial class ProductEngine
         return new(midnight, offset);
     }
 
-    private SolarSampleStatus[] SolarTimelineStatus()
+    private IReadOnlyList<SolarSampleStatus> SolarTimelineStatus()
     {
         if (!settings.Adaptive || LocalMidnight(Now.ToLocalTime().Date) != timelineDay)
             return [];
+        if (predictedTimeline is { } prediction)
+            return prediction.Points.ToArray();
         return solarTimeline.Select(point => new SolarSampleStatus(point.At, point.Elevation,
             ApplyAuto(point.Color, settings.ColorOffset, settings.Limits.Color))
         {
@@ -183,6 +189,14 @@ public sealed partial class ProductEngine
         var localZone = TimeZoneInfo.Local;
         var midnight = LocalMidnight(now.Date);
         var tomorrow = LocalMidnight(now.Date.AddDays(1));
+        predictedTimeline = (auto as ISolarTimelinePredictor)?.PredictTimeline(input, settings.LearnedState,
+            LearningContext(settings, LearningActionKind.Sample));
+        if (predictedTimeline is { } prediction)
+        {
+            sunset = prediction.NextSunset;
+            timelineDay = midnight;
+            return;
+        }
         var plotMinutes = (tomorrow - midnight).TotalMinutes;
         var samples = new List<TimelinePoint>();
         const double horizon = -.833;

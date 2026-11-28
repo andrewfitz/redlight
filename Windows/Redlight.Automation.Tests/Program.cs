@@ -41,6 +41,16 @@ Check(wake.Color == 100 && wake.StatusLine.Contains("wake time", StringCompariso
 var learned = calculator.EvaluateLearning(input, null, new(LearningActionKind.Nudge, LearningChannel.Color, 35));
 Check(Math.Abs(learned.Sample.Color - 35) < 1e-8 && learned.Learning.ColorAnchors > 0,
     "The Swift bridge did not retain a learned nudge.");
+var chartInput = input with { Now = new(2025, 6, 21, 17, 0, 0, TimeSpan.Zero), Bedtime = "22:15" };
+var chart = calculator.PredictTimeline(chartInput, learned.State, new());
+Check(chart?.Points.Count == 73 && chart.Points[36].At == chartInput.Now && chart.NextSunset > chartInput.Now,
+    "The Swift bridge did not return the local day's chart samples or upcoming sunset.");
+var live = calculator.EvaluateLearning(chartInput, learned.State, new()).Sample;
+Check(chart!.Points[36].Color == (int)Math.Round(live.Color, MidpointRounding.AwayFromZero)
+    && chart.Points[36].Whitepoint == (int)Math.Round(live.Whitepoint, MidpointRounding.AwayFromZero),
+    "The chart did not predict the same learned Auto channels as the live sample.");
+Check(live.EffectiveBedtime == true && calculator.Calculate(chartInput with { Bedtime = "12:00" }).EffectiveBedtime == false,
+    "The Swift bridge did not distinguish valid and rejected bedtime schedules.");
 using var restarted = new SwiftAutoCalculator(() => TimeZoneInfo.FindSystemTimeZoneById("Central Standard Time"));
 var recalled = restarted.EvaluateLearning(input, learned.State, new());
 Check(recalled.State == learned.State && Math.Abs(recalled.Sample.Color - learned.Sample.Color) < 1e-8,

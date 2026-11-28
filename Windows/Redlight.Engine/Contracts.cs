@@ -78,6 +78,7 @@ public sealed record ProductStatus
     public double? Latitude { get; init; }
     public double? Longitude { get; init; }
     public string? Bedtime { get; init; }
+    public bool? EffectiveBedtime { get; init; }
     public string? Wake { get; init; }
     public LearningStatus? Learning { get; init; }
     public AppStatus? ActiveApp { get; init; }
@@ -113,6 +114,14 @@ public sealed record AutoSample(double Color, double Whitepoint, double? Elevati
 {
     public double? BandedColor { get; init; }
     public double? BandedWhitepoint { get; init; }
+    public bool? EffectiveBedtime { get; init; }
+}
+
+public sealed record SolarTimelinePrediction(IReadOnlyList<SolarSampleStatus> Points, DateTimeOffset? NextSunset);
+
+public interface ISolarTimelinePredictor
+{
+    SolarTimelinePrediction? PredictTimeline(AutoInput input, string? state, LearningAction context);
 }
 
 public interface IAutoCalculator

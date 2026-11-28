@@ -1,6 +1,6 @@
 import Foundation
 
-private struct Coordinate {
+private struct Coordinate: Equatable {
     let latitude: Double
     let longitude: Double
 }
@@ -52,6 +52,7 @@ private struct AutomationRequest: Decodable {
     let input: Input
     let state: String?
     let action: Action?
+    let timeline: Bool?
 }
 
 private enum AutomationChannel: String, CaseIterable {
@@ -103,6 +104,19 @@ private struct AutomationSample: Encodable {
     let fraction: Double
     let bandedColor: Double?
     let bandedWhitepoint: Double?
+    let effectiveBedtime: Bool?
+}
+
+private struct TimelinePrediction: Encodable {
+    struct Point: Encodable {
+        let epochSeconds: Double
+        let elevation: Double
+        let color: Double
+        let whitepoint: Double
+    }
+
+    let points: [Point]
+    let nextSunset: Double?
 }
 
 private struct LearningStatus: Encodable {
@@ -127,6 +141,7 @@ private struct AutomationResponse: Encodable {
     var sample: AutomationSample?
     var sunrise: Double?
     var learned: LearnedResponse?
+    var timeline: TimelinePrediction?
     var error: String?
 }
 
@@ -156,15 +171,20 @@ private struct SolarMoment {
     let phase: SolarCurve.Phase
     let solar: SolarCalculator.PositionAndBounds
     let weights: BedtimeRamp.Weights
+    let bedtime: Bedtime?
+    let wake: Bedtime?
 
-    init(_ input: AutomationRequest.Input) {
-        let date = Date(timeIntervalSince1970: input.epochSeconds)
+    init(_ input: AutomationRequest.Input, at overrideDate: Date? = nil, coordinate fixed: Coordinate? = nil) {
+        let date = overrideDate ?? Date(timeIntervalSince1970: input.epochSeconds)
         let timeZone = input.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
 
         let coordinate: Coordinate
-        if let latitude = input.latitude, let longitude = input.longitude,
+        if let fixed {
+            coordinate = fixed
+            source = "manual"
+        } else if let latitude = input.latitude, let longitude = input.longitude,
            (-90...90).contains(latitude), (-180...180).contains(longitude) {
             coordinate = Coordinate(latitude: latitude, longitude: longitude)
             source = "manual"
@@ -182,10 +202,17 @@ private struct SolarMoment {
             at: date, latitude: coordinate.latitude, longitude: coordinate.longitude)
         phase = SolarCurve.phase(elevation: solar.elevation, minElevation: solar.minElevation,
                                  maxElevation: solar.maxElevation, rising: solar.rising)
-        weights = BedtimeRamp.weights(
-            at: date, bedtime: input.bedtime.flatMap { try? Bedtime.parse($0) },
-            wake: input.wake.flatMap { try? Bedtime.parse($0) }, longitude: coordinate.longitude,
-            calendar: calendar)
+        bedtime = input.bedtime.flatMap { try? Bedtime.parse($0) }
+        wake = input.wake.flatMap { try? Bedtime.parse($0) }
+        weights = BedtimeRamp.weights(at: date, bedtime: bedtime, wake: wake, longitude: coordinate.longitude, calendar: calendar)
+    }
+
+    // Same night selection and admission rules as DisplayManager.effectiveBedtime.
+    var effectiveBedtime: Bool {
+        guard let bedtime else { return false }
+        return BedtimeRamp.schedule(bedtime: bedtime, wake: wake,
+            solarMidnight: SolarCalculator.nextSolarMidnight(after: date, longitude: coordinate.longitude),
+            calendar: calendar).bedtime != nil
     }
 
     func target(color: ClosedRange<Double>, whitepoint: ClosedRange<Double>) -> AdaptiveMapping.Target {
@@ -224,7 +251,8 @@ private struct SolarMoment {
                                 fromAnchor: phase.from.rawValue, toAnchor: phase.to.rawValue,
                                 fraction: phase.fraction,
                                 bandedColor: includeBanded ? target.intensity * 100 : nil,
-                                bandedWhitepoint: includeBanded ? WhitepointScale.shown(target.whitepoint) * 100 : nil)
+                                bandedWhitepoint: includeBanded ? WhitepointScale.shown(target.whitepoint) * 100 : nil,
+                                effectiveBedtime: bedtime == nil ? nil : effectiveBedtime)
     }
 
     var sunrise: Double? {
@@ -243,15 +271,29 @@ extension HabitModel {
 }
 
 private final class AutomationSession {
+    private struct TimelineKey: Equatable {
+        let day: DateInterval
+        let zone: TimeZone
+        let coordinate: Coordinate
+        let presets: [Preset]
+        let bedtime: Bedtime?
+        let wake: Bedtime?
+    }
+
     private var lastTick: Date?
     private var lastNudgeWasSlider: [AutomationChannel: Bool] = [:]
     private var cachedState: String?
     private var cachedModel: HabitModel?
+    private var timelineFrame: (key: TimelineKey, moments: [SolarMoment])?
 
     func respond(_ request: AutomationRequest) throws -> AutomationResponse {
         let moment = SolarMoment(request.input)
         switch request.operation {
         case .calculate:
+            if request.timeline == true {
+                guard let action = request.action else { return AutomationResponse(error: "Missing timeline settings.") }
+                return AutomationResponse(timeline: timeline(request, at: moment, action: action))
+            }
             let target = moment.target(color: 0...1, whitepoint: 0...1)
             let banded = moment.target(color: request.input.limits[.color], whitepoint: request.input.limits[.whitepoint])
             return AutomationResponse(sample: moment.sample(
@@ -264,6 +306,45 @@ private final class AutomationSession {
             return AutomationResponse(learned: try learn(
                 moment: moment, limits: request.input.limits, state: request.state, action: action))
         }
+    }
+
+    private func timeline(_ request: AutomationRequest, at moment: SolarMoment, action: Action) -> TimelinePrediction {
+        let day = moment.calendar.dateInterval(of: .day, for: moment.date)
+            ?? DateInterval(start: moment.calendar.startOfDay(for: moment.date), duration: 86_400)
+        let key = TimelineKey(day: day, zone: moment.calendar.timeZone, coordinate: moment.coordinate,
+                              presets: moment.presets, bedtime: moment.bedtime, wake: moment.wake)
+        let moments: [SolarMoment]
+        if let timelineFrame, timelineFrame.key == key {
+            moments = timelineFrame.moments
+        } else {
+            // Match SunCycle's uniform sampling of the real 23-, 24- or 25-hour local day.
+            moments = (0...72).map { index in
+                let date = day.start.addingTimeInterval(day.duration * Double(index) / 72)
+                return SolarMoment(request.input, at: date, coordinate: moment.coordinate)
+            }
+            timelineFrame = (key, moments)
+        }
+        // This is a read of the stored model. It must not advance a learning day,
+        // close the current gesture, or overwrite the session's live timing.
+        let stored = action.active ? LearningState.decode(request.state) : nil
+        let model = stored?.enabled == true
+            ? (request.state == cachedState ? cachedModel : stored.flatMap { HabitModel.decode($0.model) }) : nil
+        let colorBand = model?.color.handBand ?? request.input.limits[.color]
+        let whitepointBand = model?.whitepoint.handBand ?? request.input.limits[.whitepoint]
+        let points = moments.map { sample in
+            let target = sample.target(color: colorBand, whitepoint: whitepointBand)
+            let shown = WhitepointScale.shown(target.whitepoint)
+            let color = model?.color.output(curve: target.intensity, phase: sample.phase)
+                ?? clamp(target.intensity + action.offset(for: .color), to: colorBand)
+            let whitepoint = model?.whitepoint.output(curve: shown, phase: sample.phase)
+                ?? clamp(shown + action.offset(for: .whitepoint), to: whitepointBand)
+            return TimelinePrediction.Point(epochSeconds: sample.date.timeIntervalSince1970,
+                                            elevation: sample.solar.elevation, color: color * 100, whitepoint: whitepoint * 100)
+        }
+        let sunset = SunCycle.findNextEvent(now: moment.date, latitude: moment.coordinate.latitude,
+                                           longitude: moment.coordinate.longitude,
+                                           thresholds: [SolarCurve.apparentHorizonElevation], rising: false, horizon: 90_000)
+        return TimelinePrediction(points: points, nextSunset: sunset.map { moment.date.addingTimeInterval($0.seconds).timeIntervalSince1970 })
     }
 
     private func learn(moment: SolarMoment, limits: Limits, state: String?, action: Action) throws -> LearnedResponse {

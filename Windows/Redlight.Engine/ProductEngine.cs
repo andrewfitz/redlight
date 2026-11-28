@@ -371,6 +371,7 @@ public sealed partial class ProductEngine : IDisposable
             Latitude = settings.Latitude,
             Longitude = settings.Longitude,
             Bedtime = settings.Bedtime,
+            EffectiveBedtime = settings.Adaptive ? sample?.EffectiveBedtime : null,
             Wake = settings.Wake,
             Learning = LearningStatus(),
             ActiveApp = activeApp,

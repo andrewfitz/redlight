@@ -14,7 +14,7 @@ private final class Session {
               state: String? = nil, kind: String = "sample", channel: String = "both",
               value: Double? = nil, otherValue: Double? = nil, slider: Bool = false,
               attended: Bool = false, away: Bool = false, colorOffset: Double = 0,
-              whitepointOffset: Double = 0) throws -> [String: Any] {
+              whitepointOffset: Double = 0, timeline: Bool? = nil, active: Bool = true) throws -> [String: Any] {
         let date = try #require(ISO8601DateFormatter().date(from: time))
         var input: [String: Any] = [
             "epochSeconds": date.timeIntervalSince1970, "timeZone": zone, "presets": [], "limits": limits,
@@ -25,12 +25,13 @@ private final class Session {
         input["wake"] = wake
         var action: [String: Any] = [
             "kind": kind, "channel": channel, "slider": slider, "attended": attended, "away": away,
-            "active": true, "colorOffset": colorOffset, "whitepointOffset": whitepointOffset,
+            "active": active, "colorOffset": colorOffset, "whitepointOffset": whitepointOffset,
         ]
         action["value"] = value
         action["otherValue"] = otherValue
         var request: [String: Any] = ["operation": operation, "input": input, "action": action]
         request["state"] = state
+        request["timeline"] = timeline
         let payload = try JSONSerialization.data(withJSONObject: request)
         var size: Int32 = 0
         let raw = try #require(payload.withUnsafeBytes { bytes in
@@ -41,6 +42,67 @@ private final class Session {
         #expect(response["error"] == nil)
         return response
     }
+}
+
+@Test func chartPredictsLearnedPhasesWithoutChangingSessionTiming() throws {
+    let session = Session()
+    let noon = "2025-06-21T17:00:00Z"
+    let dusk = "2025-06-22T01:00:00Z"
+    let initial = try object(session.call("learn", time: noon, kind: "preset", channel: "both",
+                                         value: 70, otherValue: 63), "learned")
+    let state = try #require(initial["state"] as? String)
+    let tweaked = try object(session.call("learn", time: dusk, state: state, kind: "nudge",
+                                         channel: "color", value: 25), "learned")
+    let learnedState = try #require(tweaked["state"] as? String)
+
+    let timeline = try object(session.call("calculate", time: noon, state: learnedState, timeline: true), "timeline")
+    let points = try #require(timeline["points"] as? [[String: Double]])
+    #expect(points.count == 73)
+    let disabled = try object(session.call("calculate", time: noon, state: learnedState,
+                                           colorOffset: -5, timeline: true, active: false), "timeline")
+    let plain = try #require(disabled["points"] as? [[String: Double]])
+    #expect(plain[36]["color"] == 95)
+    for time in [noon, dusk] {
+        let date = try #require(ISO8601DateFormatter().date(from: time))
+        let point = try #require(points.first { $0["epochSeconds"] == date.timeIntervalSince1970 })
+        let live = try object(object(Session().call("learn", time: time, state: learnedState), "learned"), "sample")
+        #expect(point["color"] == live["color"] as? Double)
+        #expect(point["whitepoint"] == live["whitepoint"] as? Double)
+    }
+    #expect(points[36]["color"] != points[60]["color"])
+
+    // A chart read for another date and older model must preserve the live gesture.
+    let control = Session()
+    let observed = Session()
+    func nudge(_ target: Session, time: String, state: String?, value: Double) throws -> [String: Any] {
+        try object(target.call("learn", time: time, state: state, kind: "nudge", channel: "color",
+                               value: value, slider: true), "learned")
+    }
+    let baseline = try #require(nudge(control, time: noon, state: nil, value: 70)["state"] as? String)
+    let interposed = try #require(nudge(observed, time: noon, state: nil, value: 70)["state"] as? String)
+    _ = try observed.call("calculate", time: dusk, state: learnedState, timeline: true)
+    let next = "2025-06-21T17:00:01Z"
+    #expect(try nudge(control, time: next, state: baseline, value: 80)["state"] as? String
+        == nudge(observed, time: next, state: interposed, value: 80)["state"] as? String)
+}
+
+@Test func chartUsesRealLocalDayLengthAndSharedBedtimeAdmission() throws {
+    let session = Session()
+    for (time, hours) in [("2025-03-09T17:00:00Z", 23), ("2025-11-02T18:00:00Z", 25)] {
+        let timeline = try object(session.call("calculate", time: time, timeline: true), "timeline")
+        let points = try #require(timeline["points"] as? [[String: Double]])
+        let first = try #require(points.first?["epochSeconds"])
+        let last = try #require(points.last?["epochSeconds"])
+        #expect(last - first == Double(hours * 3600))
+    }
+    let evening = "2025-06-21T22:00:00Z"
+    let accepted = try object(session.call("calculate", time: evening, bedtime: "22:15"), "sample")
+    let rejected = try object(session.call("calculate", time: evening, bedtime: "12:00"), "sample")
+    #expect(accepted["effectiveBedtime"] as? Bool == true)
+    #expect(rejected["effectiveBedtime"] as? Bool == false)
+    let late = try object(object(session.call("learn", time: evening, bedtime: "02:00", wake: "06:00"),
+                                 "learned"), "sample")
+    #expect(late["effectiveBedtime"] as? Bool == true)
 }
 
 private func object(_ response: [String: Any], _ name: String) throws -> [String: Any] {

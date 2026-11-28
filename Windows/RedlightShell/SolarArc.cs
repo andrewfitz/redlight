@@ -91,7 +91,8 @@ internal sealed class SolarArc : StackPanel
         var available = samples.Length >= 2 && connected;
         times.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         plot.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
-        var nextBedtime = available ? BedtimeOnChart(RedlightWindow.Text(status, "bedtime")) : null;
+        var nextBedtime = available && RedlightWindow.Get(status, "effectiveBedtime").ValueKind != JsonValueKind.False
+            ? BedtimeOnChart(RedlightWindow.Text(status, "bedtime")) : null;
         changed |= nextBedtime != bedtime;
         bedtime = nextBedtime;
         currentElevation = RedlightWindow.Number(status, "elevation");

@@ -6,7 +6,7 @@ using Redlight.Engine;
 
 namespace Redlight.Automation;
 
-public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, IDisposable
+public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimelinePredictor, IDisposable
 {
     private readonly AutomationHandle context;
     private readonly object gate = new();
@@ -42,14 +42,29 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, IDisposable
     public LearnedAutoResult EvaluateLearning(AutoInput input, string? state, LearningAction action) =>
         Call("learn", input, state, action).Learned ?? throw new InvalidOperationException("Missing learning result.");
 
-    private WireReply Call(string operation, AutoInput input, string? state = null, LearningAction? action = null)
+    public SolarTimelinePrediction? PredictTimeline(AutoInput input, string? state, LearningAction context)
+    {
+        // Old ABI v1 libraries ignore the optional flag and return a plain calculate sample.
+        var timeline = Call("calculate", input, state, context, timeline: true).Timeline;
+        return timeline is null ? null : new SolarTimelinePrediction(timeline.Points.Select(point =>
+            new SolarSampleStatus(DateTimeOffset.UnixEpoch.AddSeconds(point.EpochSeconds), point.Elevation, Whole(point.Color))
+            {
+                Whitepoint = Whole(point.Whitepoint),
+            }).ToArray(), timeline.NextSunset is double time ? DateTimeOffset.UnixEpoch.AddSeconds(time) : null);
+    }
+
+    private static int Whole(double percent) => (int)Math.Round(percent, MidpointRounding.AwayFromZero);
+
+    private WireReply Call(string operation, AutoInput input, string? state = null, LearningAction? action = null,
+        bool? timeline = null)
     {
         string local = timeZone?.Invoke().Id ?? CurrentTimeZoneId();
         string zone = TimeZoneInfo.TryConvertWindowsIdToIanaId(local, out var iana) ? iana : local;
         var request = new WireRequest(operation, new WireInput(
             (input.Now - DateTimeOffset.UnixEpoch).TotalSeconds, zone, input.Latitude, input.Longitude,
             input.Bedtime, input.Wake, input.Presets.Select(item =>
-                new WirePreset(item.Name, item.Color, item.Whitepoint)).ToArray(), input.Limits), state, action);
+                new WirePreset(item.Name, item.Color, item.Whitepoint)).ToArray(), input.Limits),
+            state, action, timeline);
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(request, WireOptions);
         lock (gate)
         {
@@ -97,11 +112,14 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, IDisposable
             context.Dispose();
     }
 
-    private sealed record WireRequest(string Operation, WireInput Input, string? State, LearningAction? Action);
+    private sealed record WireRequest(string Operation, WireInput Input, string? State, LearningAction? Action, bool? Timeline);
     private sealed record WireInput(double EpochSeconds, string TimeZone, double? Latitude, double? Longitude,
         string? Bedtime, string? Wake, IReadOnlyList<WirePreset> Presets, LimitStatus Limits);
     private sealed record WirePreset(string Name, int ColorPercent, int WhitepointPercent);
-    private sealed record WireReply(AutoSample? Sample, double? Sunrise, LearnedAutoResult? Learned, string? Error);
+    private sealed record WireReply(AutoSample? Sample, double? Sunrise, LearnedAutoResult? Learned, string? Error,
+        WireTimeline? Timeline);
+    private sealed record WireTimeline(IReadOnlyList<WirePoint> Points, double? NextSunset);
+    private sealed record WirePoint(double EpochSeconds, double Elevation, double Color, double Whitepoint);
 
     private sealed class AutomationHandle() : SafeHandleZeroOrMinusOneIsInvalid(true)
     {

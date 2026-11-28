@@ -42,6 +42,10 @@ public sealed partial class ProductEngine
                     InvalidateAuto();
                 if (settingsChanged && command is "bedtime" or "wake" or "savePreset" or "limits" or "limitsKelvin")
                     nextTimelineRefresh = default;
+                else if (predictedTimeline != null && (candidate.LearnedState != formerSettings.LearnedState
+                    || candidate.LearningEnabled != formerSettings.LearningEnabled || candidate.ColorOffset != formerSettings.ColorOffset
+                    || candidate.WhitepointOffset != formerSettings.WhitepointOffset))
+                    nextTimelineRefresh = default;
                 if (transition == 0 && command is "color" or "colorKelvin" or "whitepoint" or "step"
                     or "saturation" or "saturationStep" or "displayOverride" or "shortcutStep")
                     fade = null;
