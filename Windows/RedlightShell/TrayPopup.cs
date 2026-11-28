@@ -18,6 +18,7 @@ internal sealed class TrayPopup : IDisposable
     private const int CornerRadius = 12;
     private const int WorkAreaInset = 5;
     private const uint PositionWithoutActivation = 0x0010;
+    private const uint PreserveZOrder = 0x0004;
     private const int WindowStyle = -16;
     private const int ExtendedStyle = -20;
     private const uint Popup = 0x80000000;
@@ -51,7 +52,9 @@ internal sealed class TrayPopup : IDisposable
         presenter.IsMinimizable = false;
         presenter.IsMaximizable = false;
         presenter.IsResizable = false;
-        presenter.IsAlwaysOnTop = true;
+        // Activation raises the panel within the normal window band. The actual
+        // display filter stays above it, including when a page resizes the panel.
+        presenter.IsAlwaysOnTop = false;
         panel.AppWindow.SetPresenter(presenter);
         panel.AppWindow.IsShownInSwitchers = false;
         windowProcedure = HandleWindowMessage;
@@ -275,7 +278,8 @@ internal sealed class TrayPopup : IDisposable
         if (GetWindowRect(hwnd, out var current) &&
             (current.Left != bounds.Left || current.Top != bounds.Top ||
              current.Right != bounds.Right || current.Bottom != bounds.Bottom))
-            SetWindowPos(hwnd, -1, bounds.Left, bounds.Top, bounds.Width, bounds.Height, PositionWithoutActivation);
+            SetWindowPos(hwnd, 0, bounds.Left, bounds.Top, bounds.Width, bounds.Height,
+                PositionWithoutActivation | PreserveZOrder);
 
         var shape = (placement.Edge, bounds.Width, bounds.Height, arrow == 0 ? -1 : placement.ArrowCenter, dpi);
         if (outline != shape && UpdateRegion(placement, arrow, radius, halfArrow))
