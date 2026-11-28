@@ -48,14 +48,6 @@ internal sealed partial class SettingsPage : StackPanel
         this.displayKey = displayKey;
         this.owner = owner;
         Spacing = 12;
-        KeyDown += (_, args) =>
-        {
-            if (args.Key == Windows.System.VirtualKey.Escape)
-            {
-                args.Handled = true;
-                NavigateBack();
-            }
-        };
         Render();
     }
 
