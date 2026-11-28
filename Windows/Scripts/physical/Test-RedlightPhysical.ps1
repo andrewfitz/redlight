@@ -1,0 +1,92 @@
+# Run in an unlocked local Windows PowerShell 5.1 desktop on physical AMD64 hardware.
+[CmdletBinding()]
+param(
+    [string]$ProductZip,
+
+    [ValidateSet('Default', 'MonitorCompositor')]
+    [string]$Backend = 'Default',
+
+    [string]$EvidenceRoot = (Join-Path $env:LOCALAPPDATA 'Redlight-Physical-Evidence')
+)
+
+$ErrorActionPreference = 'Stop'
+$harness = Join-Path $PSScriptRoot 'test-product.ps1'
+if (!(Test-Path -LiteralPath $harness -PathType Leaf)) {
+    $harness = Join-Path (Split-Path $PSScriptRoot) 'test-product.ps1'
+}
+
+if (!$ProductZip) {
+    $bundles = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter 'Redlight-*-win-x64.zip')
+    if ($bundles.Count -ne 1) { throw 'Supply -ProductZip with the path to the published x64 product ZIP.' }
+    $ProductZip = $bundles[0].FullName
+}
+$archive = Get-Item -LiteralPath $ProductZip
+if ($archive.PSIsContainer -or $archive.Name -cnotmatch '^Redlight-[a-zA-Z0-9.+-]+-win-x64\.zip$') {
+    throw 'Supply a published Redlight x64 product ZIP.'
+}
+$checksum = (Get-Content -LiteralPath "$($archive.FullName).sha256" -Raw).Trim()
+if ($checksum -notmatch '^([0-9A-Fa-f]{64})\s+(.+)$' -or $Matches[2] -cne $archive.Name) {
+    throw 'The published SHA256 sidecar must name the product ZIP exactly.'
+}
+$expectedHash = $Matches[1]
+$actualHash = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
+if ($actualHash -ne $expectedHash) { throw 'Product ZIP SHA256 verification failed.' }
+
+$sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
+if (!$sessionId -or ![Environment]::UserInteractive -or $env:SESSIONNAME -like 'RDP-*') {
+    throw 'Run from an unlocked local desktop session on the physical PC.'
+}
+$processors = @(Get-CimInstance Win32_Processor | Select-Object Name, Architecture)
+if (!$processors.Count -or @($processors | Where-Object Architecture -ne 9).Count) {
+    throw 'This kit requires a native AMD64 Windows PC.'
+}
+$os = Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber, ProductType
+if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 26100) {
+    throw 'Windows 11 24H2 or newer is required.'
+}
+$running = @(Get-Process -Name Redlight.Host, RedlightShell -ErrorAction SilentlyContinue |
+    Where-Object SessionId -eq $sessionId)
+if ($running.Count) { throw 'Quit Redlight from the tray before running the test. The test will leave your running copy alone.' }
+
+$runName = '{0}-{1}-{2}' -f [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'), $Backend, ([guid]::NewGuid().ToString('N').Substring(0, 8))
+$run = New-Item -ItemType Directory -Path (Join-Path $EvidenceRoot $runName) -Force
+$stage = Join-Path $run.FullName 'package'
+$result = Join-Path $run.FullName 'product.json'
+$inventory = [ordered]@{
+    startedAtUtc = [DateTime]::UtcNow.ToString('o')
+    package = $archive.Name
+    sha256 = $actualHash
+    requestedBackend = $Backend
+    os = $os
+    processors = $processors
+    computer = Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer, Model
+    videoControllers = @(Get-CimInstance Win32_VideoController |
+        Select-Object Name, DriverVersion, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate)
+}
+$inventory | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $run.FullName 'inventory.json') -Encoding UTF8
+Write-Host "Evidence directory $($run.FullName)"
+
+$backendVariables = @('REDLIGHT_WINDOWS_SDR_GAMMA', 'REDLIGHT_WINDOWS_DESKTOP_TRANSFORM',
+    'REDLIGHT_WINDOWS_MONITOR_COMPOSITOR', 'REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY')
+$previousEnvironment = @{}
+foreach ($name in $backendVariables) {
+    $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
+try {
+    foreach ($name in $backendVariables) {
+        [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+    }
+    if ($Backend -eq 'MonitorCompositor') { $env:REDLIGHT_WINDOWS_MONITOR_COMPOSITOR = '1' }
+    Expand-Archive -LiteralPath $archive.FullName -DestinationPath $stage
+    $shell = Join-Path (Join-Path $stage $archive.BaseName) 'RedlightShell.exe'
+    & $harness -Executable $shell -Architecture x64 -HostArchitecture x64 -EvidencePath $result -CollectDiagnostics | Out-Null
+    Write-Host "Product checks passed. See $result."
+} catch {
+    ($_ | Format-List * -Force | Out-String) |
+        Set-Content -LiteralPath (Join-Path $run.FullName 'failure.txt') -Encoding UTF8
+    throw
+} finally {
+    foreach ($name in $backendVariables) {
+        [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], 'Process')
+    }
+}
