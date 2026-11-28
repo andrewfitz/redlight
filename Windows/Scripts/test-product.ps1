@@ -20,6 +20,8 @@ param(
 
     [switch]$RequireTrayToggle,
 
+    [switch]$TrayFilterOnly,
+
     [switch]$RequireAutomaticCompositor,
 
     [switch]$ExerciseSystemAppearance,
@@ -821,6 +823,14 @@ try {
         $results.capture.trayFilter = [ordered]@{ backend=$primaryOutput.backend; capture='GDI CAPTUREBLT with inclusion enabled' }
         Test-TrayFilteredPixels $swatch $results.capture.trayFilter
     }
+    if ($TrayFilterOnly) {
+        Assert-True $results.capture.trayFilter.passed 'Expected a composited output path visible to CAPTUREBLT.'
+        $null = Invoke-Redlight @('quit')
+        Assert-True ($runtime.WaitForExit(1000 * $TimeoutSeconds)) 'Focused tray test host did not exit.'
+        Assert-True ($shell.WaitForExit(1000 * $TimeoutSeconds)) 'Focused tray test shell did not exit.'
+        $results.passed = $true
+        return
+    }
     $results.activeIdle = Measure-Idle $runtime $shell
 
     $paused = Invoke-Redlight @('pause', '1')
@@ -1546,6 +1556,7 @@ try {
     if ($EvidencePath) {
         $results | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $EvidencePath -Encoding UTF8
     }
+    if ($TrayFilterOnly -and $results.cleanupFailure) { throw $results.cleanupFailure }
 }
 Assert-True $results.passed "Product verification failed. Cleanup: $($results.cleanupFailure)"
 [pscustomobject]$results
