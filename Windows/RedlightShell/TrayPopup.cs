@@ -1,0 +1,350 @@
+using System.Runtime.InteropServices;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Redlight.Client;
+using VirtualKey = global::Windows.System.VirtualKey;
+
+namespace RedlightShell;
+
+internal sealed class TrayPopup : IDisposable
+{
+    private const int PanelWidth = 300;
+    private const int ArrowDepth = 8;
+    private const int ArrowHalfWidth = 9;
+    private const int CornerRadius = 12;
+    private const int WorkAreaInset = 5;
+    private const uint PositionWithoutActivation = 0x0010;
+    private readonly RedlightWindow panel;
+    private readonly FrameworkElement root;
+    private readonly nint hwnd;
+    private readonly WindowProcedure windowProcedure;
+    private readonly MouseProcedure mouseProcedure;
+    private nint mouseHook;
+    private ScreenBounds? anchor;
+    private (TrayEdge Edge, int Width, int Height, int Center, uint Dpi)? outline;
+    private bool activated;
+    private bool layoutQueued;
+    private bool trayPress;
+
+    public TrayPopup(RedlightWindow panel)
+    {
+        this.panel = panel;
+        hwnd = WinRT.Interop.WindowNative.GetWindowHandle(panel);
+        root = (FrameworkElement)panel.Content;
+        var presenter = OverlappedPresenter.CreateForToolWindow();
+        presenter.SetBorderAndTitleBar(false, false);
+        presenter.IsMinimizable = false;
+        presenter.IsMaximizable = false;
+        presenter.IsResizable = false;
+        presenter.IsAlwaysOnTop = true;
+        panel.AppWindow.SetPresenter(presenter);
+        panel.AppWindow.IsShownInSwitchers = false;
+        // A tool presenter also keeps the native HWND out of the taskbar and Alt+Tab.
+        var style = GetWindowLongPtr(hwnd, -20).ToInt64();
+        SetWindowLongPtr(hwnd, -20, (nint)((style & ~0x40000L) | 0x80L));
+
+        windowProcedure = HandleWindowMessage;
+        mouseProcedure = HandleMouseMessage;
+        SetWindowSubclass(hwnd, windowProcedure, 1, 0);
+        root.KeyDown += OnKeyDown;
+        root.Loaded += OnLoaded;
+        panel.PopupContent.SizeChanged += OnContentSizeChanged;
+    }
+
+    public bool IsOpen { get; private set; }
+
+    public void Show()
+    {
+        bool opening = !IsOpen;
+        trayPress = false;
+        if (opening)
+        {
+            IsOpen = true;
+            anchor = TrayBounds();
+            panel.SetPopupVisible(true);
+            UpdateLayout();
+            // The hook sees button presses that don't change the foreground window.
+            // It only observes mouse buttons while the panel is visible.
+            mouseHook = SetWindowsHookEx(14, mouseProcedure, GetModuleHandle(null), 0);
+        }
+
+        if (activated)
+            panel.AppWindow.Show(activateWindow: true);
+        else
+        {
+            panel.Activate();
+            activated = true;
+        }
+        SetForegroundWindow(hwnd);
+
+        if (opening && root.IsLoaded)
+            FocusPanel();
+        QueueLayout();
+    }
+
+    public void Hide()
+    {
+        if (!IsOpen)
+            return;
+
+        IsOpen = false;
+        trayPress = false;
+        StopMouseHook();
+        panel.SetPopupVisible(false);
+        panel.AppWindow.Hide();
+    }
+
+    public void Dispose()
+    {
+        IsOpen = false;
+        StopMouseHook();
+        RemoveWindowSubclass(hwnd, windowProcedure, 1);
+        root.KeyDown -= OnKeyDown;
+        root.Loaded -= OnLoaded;
+        panel.PopupContent.SizeChanged -= OnContentSizeChanged;
+    }
+
+    private void StopMouseHook()
+    {
+        if (mouseHook == 0)
+            return;
+        UnhookWindowsHookEx(mouseHook);
+        mouseHook = 0;
+    }
+
+    private void OnKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key != VirtualKey.Escape || args.Handled)
+            return;
+        args.Handled = true;
+        Hide();
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs args)
+    {
+        FocusPanel();
+        QueueLayout();
+    }
+
+    private void FocusPanel()
+    {
+        if (root.XamlRoot is not null && FocusManager.GetFocusedElement(root.XamlRoot) is null &&
+            FocusManager.FindFirstFocusableElement(root) is Control first)
+            first.Focus(FocusState.Programmatic);
+    }
+
+    private void OnContentSizeChanged(object sender, SizeChangedEventArgs args) => QueueLayout();
+
+    private void QueueLayout()
+    {
+        if (!IsOpen || layoutQueued)
+            return;
+
+        layoutQueued = panel.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            layoutQueued = false;
+            if (IsOpen)
+                UpdateLayout();
+        });
+    }
+
+    private static ScreenBounds? TrayBounds() => ShellActivation.GetTrayIconBounds() is { } icon
+        ? new(icon.Left, icon.Top, icon.Right, icon.Bottom) : null;
+
+    private void UpdateLayout()
+    {
+        // Explorer can close the overflow panel as the popup takes focus. Keep the
+        // opening rectangle so the popup doesn't jump to the overflow chevron.
+        anchor ??= TrayBounds();
+        GetCursorPos(out var cursor);
+        var point = anchor is { } icon ? new Point(icon.CenterX, icon.CenterY) : cursor;
+        var monitor = MonitorFromPoint(point, 2); // MONITOR_DEFAULTTONEAREST
+        var info = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(monitor, ref info))
+            return;
+
+        // Move the hidden HWND to the icon's monitor first so WinUI receives the
+        // appropriate per-monitor DPI before we measure the viewport.
+        if (MonitorFromWindow(hwnd, 2) != monitor)
+            SetWindowPos(hwnd, 0, info.Work.Left, info.Work.Top, 0, 0,
+                PositionWithoutActivation | 0x0005); // SWP_NOSIZE | SWP_NOZORDER
+        var dpi = Math.Max(96u, GetDpiForWindow(hwnd));
+        double scale = dpi / 96.0;
+        int Pixels(double dips) => (int)Math.Ceiling(dips * scale);
+
+        var work = new ScreenBounds(info.Work.Left, info.Work.Top, info.Work.Right, info.Work.Bottom);
+        if (work.Width < 1 || work.Height < 1)
+            return;
+
+        var screen = new ScreenBounds(info.Monitor.Left, info.Monitor.Top, info.Monitor.Right, info.Monitor.Bottom);
+        int arrow = anchor is null ? 0 : Pixels(ArrowDepth);
+        int halfArrow = Pixels(ArrowHalfWidth);
+        int radius = Pixels(CornerRadius);
+        int inset = Pixels(WorkAreaInset);
+        int available = Math.Max(1, work.Width - 2 * inset);
+        int width = Math.Min(Pixels(PanelWidth), available);
+        // A vertical taskbar consumes horizontal space for the arrow. Measure the
+        // actual content width even on an unusually narrow display or viewport.
+        var placement = TrayPopupPlacement.Fit(screen, work, anchor, width, work.Height,
+            arrow, radius, halfArrow, inset);
+        bool horizontal = placement.Edge is TrayEdge.Top or TrayEdge.Bottom;
+        var measureWidth = Math.Max(1, placement.Bounds.Width - (horizontal ? 0 : arrow)) / scale;
+        int height = Pixels(Math.Max(1, panel.MeasurePopupContent(measureWidth)));
+        placement = TrayPopupPlacement.Fit(screen, work, anchor, width, height,
+            arrow, radius, halfArrow, inset);
+
+        double margin = arrow / scale;
+        panel.SetPopupChrome(placement.Edge switch
+        {
+            TrayEdge.Top => new Thickness(0, margin, 0, 0),
+            TrayEdge.Bottom => new Thickness(0, 0, 0, margin),
+            TrayEdge.Left => new Thickness(margin, 0, 0, 0),
+            _ => new Thickness(0, 0, margin, 0),
+        });
+        var bounds = placement.Bounds;
+        if (GetWindowRect(hwnd, out var current) &&
+            (current.Left != bounds.Left || current.Top != bounds.Top ||
+             current.Right != bounds.Right || current.Bottom != bounds.Bottom))
+            SetWindowPos(hwnd, -1, bounds.Left, bounds.Top, bounds.Width, bounds.Height, PositionWithoutActivation);
+
+        var shape = (placement.Edge, bounds.Width, bounds.Height, arrow == 0 ? -1 : placement.ArrowCenter, dpi);
+        if (outline != shape && UpdateRegion(placement, arrow, radius, halfArrow))
+            outline = shape;
+    }
+
+    private bool UpdateRegion(TrayPopupPlacement placement, int depth, int radius, int halfWidth)
+    {
+        int width = placement.Bounds.Width;
+        int height = placement.Bounds.Height;
+        int center = placement.ArrowCenter;
+        nint body = CreateRoundRectRgn(
+            placement.Edge == TrayEdge.Left ? depth : 0,
+            placement.Edge == TrayEdge.Top ? depth : 0,
+            width - (placement.Edge == TrayEdge.Right ? depth : 0) + 1,
+            height - (placement.Edge == TrayEdge.Bottom ? depth : 0) + 1,
+            radius * 2, radius * 2);
+        if (body == 0)
+            return false;
+
+        if (depth > 0)
+        {
+            Point[] points = placement.Edge switch
+            {
+                TrayEdge.Top => [new(center, 0), new(center - halfWidth, depth + 1), new(center + halfWidth, depth + 1)],
+                TrayEdge.Bottom => [new(center, height), new(center - halfWidth, height - depth - 1), new(center + halfWidth, height - depth - 1)],
+                TrayEdge.Left => [new(0, center), new(depth + 1, center - halfWidth), new(depth + 1, center + halfWidth)],
+                _ => [new(width, center), new(width - depth - 1, center - halfWidth), new(width - depth - 1, center + halfWidth)],
+            };
+            var triangle = CreatePolygonRgn(points, points.Length, 1);
+            if (triangle != 0)
+            {
+                CombineRgn(body, body, triangle, 2); // RGN_OR
+                DeleteObject(triangle);
+            }
+        }
+
+        if (SetWindowRgn(hwnd, body, true) != 0)
+            return true; // The system takes ownership of the region on success.
+        DeleteObject(body);
+        return false;
+    }
+
+    private nint HandleWindowMessage(nint window, uint message, nuint wParam, nint lParam, nuint id, nuint data)
+    {
+        const uint Activate = 0x0006;
+        const uint DisplayChange = 0x007e;
+        const uint SettingChange = 0x001a;
+        const uint DpiChanged = 0x02e0;
+
+        var result = DefSubclassProc(window, message, wParam, lParam);
+        if (!IsOpen)
+            return result;
+
+        if (message is DpiChanged or DisplayChange or SettingChange)
+            QueueLayout();
+        if (message == Activate && (wParam & 0xffff) == 0 && !trayPress)
+            panel.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (IsOpen && !trayPress && !IsPanelWindow(GetForegroundWindow()))
+                    Hide();
+            });
+        return result;
+    }
+
+    private nint HandleMouseMessage(int code, nuint message, nint data)
+    {
+        const nuint LeftDown = 0x0201;
+        const nuint LeftUp = 0x0202;
+        const nuint RightDown = 0x0204;
+        const nuint MiddleDown = 0x0207;
+        const nuint ExtraButtonDown = 0x020b;
+        if (code >= 0 && IsOpen && message is LeftDown or LeftUp or RightDown or MiddleDown or ExtraButtonDown)
+        {
+            // MSLLHOOKSTRUCT starts with the pointer in physical screen coordinates.
+            var point = Marshal.PtrToStructure<Point>(data);
+            bool insideIcon = anchor?.Contains(point.X, point.Y) == true;
+            if (message == LeftDown && insideIcon)
+            {
+                // Explorer may deactivate the panel before sending its tray click.
+                // Keep it visible until the host's toggle request consumes the press.
+                trayPress = true;
+            }
+            else if (message != LeftUp || trayPress && !insideIcon)
+            {
+                trayPress = false;
+                if (!IsPanelWindow(WindowFromPoint(point)))
+                    panel.DispatcherQueue.TryEnqueue(Hide);
+            }
+        }
+        return CallNextHookEx(0, code, message, data);
+    }
+
+    private static bool IsPanelWindow(nint candidate)
+    {
+        if (candidate == 0)
+            return false;
+        GetWindowThreadProcessId(candidate, out var process);
+        // Native WinUI menu and combo-box flyouts can own their own HWNDs.
+        return process == Environment.ProcessId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct Point(int X, int Y);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo { public uint Size; public Rect Monitor, Work; public uint Flags; }
+
+    private delegate nint WindowProcedure(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data);
+    private delegate nint MouseProcedure(int code, nuint message, nint data);
+    [DllImport("comctl32.dll")] private static extern bool SetWindowSubclass(nint hwnd, WindowProcedure callback, nuint id, nuint data);
+    [DllImport("comctl32.dll")] private static extern bool RemoveWindowSubclass(nint hwnd, WindowProcedure callback, nuint id);
+    [DllImport("comctl32.dll")] private static extern nint DefSubclassProc(nint hwnd, uint message, nuint wParam, nint lParam);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern nint GetModuleHandle(string? name);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern nint GetWindowLongPtr(nint hwnd, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtr(nint hwnd, int index, nint value);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd, out uint process);
+    [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
+    [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern nint MonitorFromPoint(Point point, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint SetWindowsHookEx(int id, MouseProcedure callback, nint module, uint thread);
+    [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(nint hook);
+    [DllImport("user32.dll")] private static extern nint CallNextHookEx(nint hook, int code, nuint message, nint data);
+    [DllImport("user32.dll")] private static extern int SetWindowRgn(nint hwnd, nint region, bool redraw);
+    [DllImport("gdi32.dll")] private static extern nint CreateRoundRectRgn(int left, int top, int right, int bottom, int ellipseWidth, int ellipseHeight);
+    [DllImport("gdi32.dll")] private static extern nint CreatePolygonRgn(Point[] points, int count, int fill);
+    [DllImport("gdi32.dll")] private static extern int CombineRgn(nint destination, nint first, nint second, int mode);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint value);
+}

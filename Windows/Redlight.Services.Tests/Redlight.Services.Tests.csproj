@@ -12,5 +12,6 @@
     <Compile Include="../Redlight.Services/TrayGlyph.cs" Link="TrayGlyph.cs" />
     <Compile Include="../Redlight.Services/TrayNotification.cs" Link="TrayNotification.cs" />
     <Compile Include="../Redlight.Services/PresencePolicy.cs" Link="PresencePolicy.cs" />
+    <Compile Include="../RedlightShell/TrayPopupPlacement.cs" Link="TrayPopupPlacement.cs" />
   </ItemGroup>
 </Project>

@@ -1,7 +1,5 @@
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Text.Json;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
@@ -12,7 +10,6 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Redlight.Client;
-using Windows.Graphics;
 
 namespace RedlightShell;
 
@@ -70,7 +67,6 @@ internal sealed class RedlightWindow : Window
     {
         this.client = client;
         Title = "Redlight";
-        ExtendsContentIntoTitleBar = true;
         Activated += (_, args) =>
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated)
@@ -78,15 +74,11 @@ internal sealed class RedlightWindow : Window
         };
 
         var root = new Grid { Background = palette.Background, RequestedTheme = ElementTheme.Dark };
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(30) });
-        root.RowDefinitions.Add(new RowDefinition());
-        var drag = new Border { Background = palette.Background };
-        root.Children.Add(drag);
-
         var page = new StackPanel { Padding = new Thickness(14), Spacing = 7, MaxWidth = 300 };
         scroll = new ScrollViewer
         {
             Content = page,
+            VerticalContentAlignment = VerticalAlignment.Top,
             HorizontalScrollMode = ScrollMode.Disabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -98,11 +90,8 @@ internal sealed class RedlightWindow : Window
         AutomationProperties.SetAutomationId(error, "CommandError");
         AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Polite);
         page.Children.Add(error);
-        Grid.SetRow(scroll, 1);
         root.Children.Add(scroll);
         Content = root;
-        SetTitleBar(drag);
-        ResizeForDisplay();
 
         var title = EmberControls.Label("Redlight", palette.Text, 14, true);
         EmberControls.Heading(title, AutomationHeadingLevel.Level1);
@@ -228,7 +217,7 @@ internal sealed class RedlightWindow : Window
         root.Loaded += async (_, _) =>
         {
             await Refresh(true);
-            if (!lifetime.IsCancellationRequested)
+            if (popupVisible && !lifetime.IsCancellationRequested)
                 poll.Start();
         };
         poll.Tick += async (_, _) => await Refresh();
@@ -244,18 +233,39 @@ internal sealed class RedlightWindow : Window
         ApplyStatus();
     }
 
-    private void ResizeForDisplay()
+    private bool popupVisible;
+
+    internal FrameworkElement PopupContent => (FrameworkElement)scroll.Content;
+
+    internal double MeasurePopupContent(double width)
     {
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        var scale = Math.Max(96, GetDpiForWindow(hwnd)) / 96.0;
-        var workArea = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
-        var width = Math.Min(workArea.Width, (int)Math.Round(338 * scale));
-        var height = Math.Min(workArea.Height, (int)Math.Round(572 * scale));
-        AppWindow.ResizeClient(new SizeInt32(width, height));
+        var page = PopupContent;
+        page.Measure(new global::Windows.Foundation.Size(width, double.PositiveInfinity));
+        return page.DesiredSize.Height;
     }
 
-    [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(nint hwnd);
+    internal void SetPopupChrome(Thickness arrowMargin) => scroll.Margin = arrowMargin;
+
+    internal void SetPopupVisible(bool visible)
+    {
+        popupVisible = visible;
+        if (!visible)
+        {
+            settings?.CancelShortcutRecording();
+            poll.Stop();
+        }
+        else if (PopupContent.IsLoaded)
+        {
+            _ = Refresh(true);
+            poll.Start();
+        }
+    }
+
+    internal void ReturnToControls()
+    {
+        if (settings is not null)
+            CloseSettings();
+    }
 
     private bool Paused => Timestamp(status, "pausedUntil") > DateTimeOffset.Now;
 
@@ -408,7 +418,6 @@ internal sealed class RedlightWindow : Window
         palette.Update(dark, on && !paused && !peeking ? shownColor : 100, highContrast);
         var root = (Grid)Content;
         root.RequestedTheme = highContrast ? ElementTheme.Default : dark ? ElementTheme.Dark : ElementTheme.Light;
-        ApplyTitleBar();
 
         pause.IsEnabled = connected && (on || paused);
         pauseOptions.IsEnabled = connected && on && !paused;
@@ -483,19 +492,6 @@ internal sealed class RedlightWindow : Window
 
         settings?.Update(connected ? status : default);
         updating = false;
-    }
-
-    private void ApplyTitleBar()
-    {
-        var titleBar = AppWindow.TitleBar;
-        titleBar.ButtonBackgroundColor = palette.Background.Color;
-        titleBar.ButtonInactiveBackgroundColor = palette.Background.Color;
-        titleBar.ButtonForegroundColor = palette.Text.Color;
-        titleBar.ButtonInactiveForegroundColor = palette.Muted.Color;
-        titleBar.ButtonHoverBackgroundColor = palette.Raised.Color;
-        titleBar.ButtonHoverForegroundColor = palette.Text.Color;
-        titleBar.ButtonPressedBackgroundColor = palette.Raised.Color;
-        titleBar.ButtonPressedForegroundColor = palette.Text.Color;
     }
 
     private void UpdateLevel(EmberLevel level, string channel, double value, bool enabled, bool vivid,

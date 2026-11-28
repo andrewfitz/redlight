@@ -1,15 +1,13 @@
-using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Redlight.Client;
-using Windows.Graphics;
 
 namespace RedlightShell;
 
 public sealed partial class RedlightApp : Application
 {
     private RedlightWindow? window;
+    private TrayPopup? popup;
     private Mutex? instance;
     private readonly List<EventWaitHandle> signals = [];
     private readonly List<RegisteredWaitHandle> listeners = [];
@@ -48,19 +46,24 @@ public sealed partial class RedlightApp : Application
     private void OpenPanel()
     {
         var arguments = Environment.GetCommandLineArgs().Skip(1).ToArray();
-        var action = arguments.Contains("--settings") ? LaunchAction.Settings :
-            arguments.Contains("--tray") ? LaunchAction.Tray : LaunchAction.Open;
+        var argument = new[] { "--settings", "--tray-toggle", "--tray" }.FirstOrDefault(arguments.Contains);
+        var action = argument switch
+        {
+            "--settings" => LaunchAction.Settings,
+            "--tray" => LaunchAction.Tray,
+            "--tray-toggle" => LaunchAction.TrayToggle,
+            _ => LaunchAction.Open
+        };
         var scope = ShellActivation.Scope;
         // Open the events before electing a primary instance. A request arriving
         // while the first window is still starting is retained by its event.
-        foreach (var name in new[] { scope + ".Open", scope + ".Settings", scope + ".Tray", RedlightClient.ShellExitEventName })
+        foreach (var name in new[] { scope + ".Open", scope + ".Settings", scope + ".Tray", RedlightClient.ShellExitEventName, scope + ".TrayToggle" })
             signals.Add(new EventWaitHandle(false, EventResetMode.AutoReset, name));
 
         instance = new Mutex(false, scope + ".Instance", out var first);
         if (!first)
         {
-            if (!ShellActivation.TryActivate(action == LaunchAction.Tray ? "--tray" :
-                    action == LaunchAction.Settings ? "--settings" : null))
+            if (!ShellActivation.TryActivate(argument))
                 signals[(int)action].Set();
             ReleaseHandles();
             Exit();
@@ -68,26 +71,19 @@ public sealed partial class RedlightApp : Application
         }
 
         window = new RedlightWindow(new RedlightClient());
+        popup = new TrayPopup(window);
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
         ShellActivation.IdentifyWindow(hwnd);
         var icon = Path.Combine(AppContext.BaseDirectory, "Redlight.ico");
         if (File.Exists(icon)) window.AppWindow.SetIcon(icon);
         window.Closed += (_, _) =>
         {
+            popup?.Dispose();
+            popup = null;
             ShellActivation.ForgetWindow(hwnd);
             window = null;
             ReleaseHandles();
         };
-        if (action == LaunchAction.Tray && window.Content is FrameworkElement content)
-        {
-            // The panel selects its DPI-scaled size when its content loads.
-            void AfterSizeKnown(object sender, RoutedEventArgs e)
-            {
-                content.Loaded -= AfterSizeKnown;
-                if (window is not null) PositionAtTray(window);
-            }
-            content.Loaded += AfterSizeKnown;
-        }
         var queue = DispatcherQueue.GetForCurrentThread();
         foreach (var request in Enum.GetValues<LaunchAction>())
         {
@@ -97,33 +93,28 @@ public sealed partial class RedlightApp : Application
         ActivateWindow(action);
     }
 
-    private enum LaunchAction { Open, Settings, Tray, Exit }
+    private enum LaunchAction { Open, Settings, Tray, Exit, TrayToggle }
 
     private void ActivateWindow(LaunchAction action)
     {
-        if (window is null) return;
+        if (window is null || popup is null) return;
         if (action == LaunchAction.Exit)
         {
             window.Close();
             return;
         }
 
-        if (action == LaunchAction.Settings) window.OpenSettings();
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-        if (IsIconic(hwnd)) ShowWindow(hwnd, 9); // SW_RESTORE
-        if (action == LaunchAction.Tray) PositionAtTray(window);
-        window.Activate();
-        SetForegroundWindow(hwnd);
-    }
+        if (action == LaunchAction.TrayToggle && popup.IsOpen)
+        {
+            popup.Hide();
+            return;
+        }
 
-    private static void PositionAtTray(RedlightWindow panel)
-    {
-        if (!GetCursorPos(out var cursor)) return;
-        var work = DisplayArea.GetFromPoint(new PointInt32(cursor.X, cursor.Y), DisplayAreaFallback.Nearest).WorkArea;
-        var size = panel.AppWindow.Size;
-        panel.AppWindow.Move(new PointInt32(
-            Math.Clamp(cursor.X - size.Width / 2, work.X, Math.Max(work.X, work.X + work.Width - size.Width)),
-            Math.Clamp(cursor.Y - size.Height, work.Y, Math.Max(work.Y, work.Y + work.Height - size.Height))));
+        if (action == LaunchAction.Settings)
+            window.OpenSettings();
+        else if (!popup.IsOpen)
+            window.ReturnToControls();
+        popup.Show();
     }
 
     private void ReleaseHandles()
@@ -132,12 +123,4 @@ public sealed partial class RedlightApp : Application
         foreach (var signal in signals) signal.Dispose();
         instance?.Dispose();
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct CursorPoint { public int X, Y; }
-
-    [DllImport("user32.dll")] private static extern bool GetCursorPos(out CursorPoint point);
-    [DllImport("user32.dll")] private static extern bool IsIconic(nint hwnd);
-    [DllImport("user32.dll")] private static extern bool ShowWindow(nint hwnd, int command);
-    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
 }

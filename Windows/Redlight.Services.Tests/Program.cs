@@ -1,6 +1,7 @@
 using Redlight.Services;
 
 TrayTests.Run();
+TrayPopupPlacementTests.Run();
 
 var pause = HotkeyBinding.Suggested.Single(binding => binding.Action == DesktopAction.TogglePause);
 var warmer = HotkeyBinding.Suggested.Single(binding => binding.Action == DesktopAction.Warmer);
