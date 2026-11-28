@@ -153,7 +153,7 @@ struct EmberSliderDrag: Equatable {
 /// the grabber itself, wider, taller and darker. Accessibility: a slider named `label` with
 /// its value in percent, and in Auto "`label` minimum" and "`label` maximum".
 struct EmberSlider: View {
-    let value: Double
+    let percent: Int
     var range: ClosedRange<Double> = 0...1
     /// Auto's allowed range. Nil in Manual.
     var band: ClosedRange<Double>? = nil
@@ -161,7 +161,7 @@ struct EmberSlider: View {
     /// Which Ember fill the slider takes.
     var tone: EmberTone = .accent
     /// Every value the slider sets, by pointer, key or assistive app.
-    let onChange: (Double) -> Void
+    let onChange: (Int) -> Void
     /// Sets one of Auto's limits, from its flag. Nil: no flags.
     var onLimitChange: ((SliderCore.Bound, Double) -> Void)? = nil
     /// While a flag is dragged: its value, to show on the displays.
@@ -200,7 +200,8 @@ struct EmberSlider: View {
     /// The value as drawn: in Auto it never sits outside the band, also while a flag is
     /// dragged across it and Auto has not yet followed.
     private var shown: Double {
-        band.map { SliderCore.clampToBand(value, lower: $0.lowerBound, upper: $0.upperBound) } ?? value
+        let value = range.lowerBound + SliderPercent.unit(percent) * (range.upperBound - range.lowerBound)
+        return band.map { SliderCore.clampToBand(value, lower: $0.lowerBound, upper: $0.upperBound) } ?? value
     }
 
     /// The slider's height: the pill, and in Auto the flag row under it.
@@ -366,7 +367,7 @@ struct EmberSlider: View {
     private func writeValue(_ proposed: Double) {
         let percent = SliderCore.percent(proposed, in: range)
         guard percent != SliderCore.percent(shown, in: range) else { return }
-        onChange(range.lowerBound + SliderPercent.unit(percent) * (range.upperBound - range.lowerBound))
+        onChange(percent)
     }
 
     // MARK: - Pieces

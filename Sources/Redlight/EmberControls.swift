@@ -66,6 +66,102 @@ enum EmberMotion {
         UnitBezier(x1: 0.2, y1: 0.9, x2: 0.25, y2: 1).value(at: min(1, max(0, time)))
     }
     static let modeSwitchDuration: TimeInterval = 0.32
+
+    /// Something unfolding or folding in place: Per-App, the pause lengths, a rule's amounts.
+    /// The mode switch's curve, a little quicker. A curve with an end for the same reason:
+    /// the popover's height follows it frame by frame (`PopoverSlideHost.disclose`).
+    static let disclosure: Animation = .timingCurve(0.2, 0.9, 0.25, 1, duration: disclosureDuration)
+    static let disclosureDuration: TimeInterval = 0.28
+    /// A control or a colour that changes in place, where nothing moves around it.
+    static let quick: Animation = .easeOut(duration: 0.16)
+}
+
+/// Unfolds or folds part of the popover: `disclose { isExpanded.toggle() }`. The change
+/// animates on `EmberMotion.disclosure` and the popover's height follows on the same curve.
+/// With Reduce Motion, or animations off for an offscreen render, the change is made at once.
+struct EmberDisclose {
+    var host: PopoverSlideHost?
+    var animates: Bool
+
+    @MainActor func callAsFunction(_ change: () -> Void) {
+        guard animates else { change(); return }
+        if let host {
+            host.disclose(change)
+        } else {
+            withAnimation(EmberMotion.disclosure) { change() }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    var emberDisclose: EmberDisclose {
+        EmberDisclose(host: popoverSlideHost, animates: emberAnimationsEnabled && !accessibilityReduceMotion)
+    }
+
+    /// Whether this view's changes should move: animations on and Reduce Motion off.
+    var emberMoves: Bool { emberAnimationsEnabled && !accessibilityReduceMotion }
+}
+
+extension AnyTransition {
+    /// What `EmberDisclose` brings in: uncovered from its top down as the space for it opens,
+    /// and covered from the bottom up as it closes, on the disclosure's own curve. What moves
+    /// past it moves by exactly the part shown, so it never draws over a card around it.
+    static var emberReveal: AnyTransition {
+        .modifier(active: EmberRevealMask(shown: 0), identity: EmberRevealMask(shown: 1))
+            .combined(with: .opacity)
+    }
+
+    /// A small control coming and going in place, such as Reset.
+    static var emberPop: AnyTransition { .opacity.combined(with: .scale(scale: 0.6)) }
+}
+
+/// Shows the top `shown` of a view, through `EmberRevealShape`, which animates.
+struct EmberRevealMask: ViewModifier {
+    var shown: Double
+
+    func body(content: Content) -> some View {
+        content.mask { EmberRevealShape(shown: shown) }
+    }
+}
+
+/// The view's rectangle down to `shown` of its height. It reaches past the view's edges by
+/// a focus band's width, so a control's focus band is never cut off at rest.
+struct EmberRevealShape: Shape {
+    var shown: Double
+
+    var animatableData: Double {
+        get { shown }
+        set { shown = newValue }
+    }
+
+    static let margin: CGFloat = 6
+
+    func path(in rect: CGRect) -> Path {
+        let part = min(1, max(0, shown))
+        let m = Self.margin
+        // The bottom margin comes in only at the end, so it never shows a sliver early.
+        let height = rect.height * part + (part >= 1 ? 2 * m : m)
+        return Path(CGRect(x: rect.minX - m, y: rect.minY - m, width: rect.width + 2 * m, height: height))
+    }
+}
+
+extension View {
+    /// The transition for a part that `EmberDisclose` shows and hides. None where nothing
+    /// moves, so an offscreen render never catches it fading.
+    func emberRevealTransition() -> some View { modifier(EmberTransitionModifier(transition: .emberReveal)) }
+
+    /// `AnyTransition.emberPop`, or none where nothing moves.
+    func emberPopTransition() -> some View { modifier(EmberTransitionModifier(transition: .emberPop)) }
+}
+
+private struct EmberTransitionModifier: ViewModifier {
+    let transition: AnyTransition
+    @Environment(\.emberAnimationsEnabled) private var animates
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.transition(animates && !reduceMotion ? transition : .identity)
+    }
 }
 
 extension View {
@@ -551,8 +647,11 @@ struct EmberChevron: View {
     var size: CGFloat = 9
 
     var body: some View {
-        Image(systemName: direction.rawValue)
+        // Up is down turned over, so a disclosure turns the one glyph instead of swapping it.
+        let turned = direction == .up
+        Image(systemName: turned ? Direction.down.rawValue : direction.rawValue)
             .font(.system(size: size, weight: .semibold))
+            .rotationEffect(.degrees(turned ? 180 : 0))
             .accessibilityHidden(true)
     }
 }

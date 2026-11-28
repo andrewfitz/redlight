@@ -131,6 +131,7 @@ struct AppsControl: View {
     @State private var isExpanded: Bool
     @State private var runningApps: [RunningApp] = []
     @Environment(\.emberPalette) private var palette
+    @Environment(\.emberDisclose) private var disclose
 
     init(apps: AppRulesController, manager: DisplayManager, dispatch: PopoverDispatch, divider: Bool,
          startExpanded: Bool) {
@@ -149,17 +150,20 @@ struct AppsControl: View {
             EmberRowButton(action: {
                 // Captured once per unfolding rather than on every redraw.
                 if !isExpanded { runningApps = apps.runningApps() }
-                isExpanded.toggle()
+                disclose { isExpanded.toggle() }
             }) {
                 Text(Self.title).foregroundStyle(palette.text)
                 Spacer(minLength: 8)
                 HStack(spacing: 6) {
                     if !isExpanded {
-                        if chosen.isEmpty {
-                            Text("None")
-                        } else {
-                            AppIconStack(bundleIDs: chosen.map(\.entry.bundleID))
+                        Group {
+                            if chosen.isEmpty {
+                                Text("None")
+                            } else {
+                                AppIconStack(bundleIDs: chosen.map(\.entry.bundleID))
+                            }
                         }
+                        .transition(.opacity)
                     }
                     EmberChevron(direction: isExpanded ? .up : .down)
                 }
@@ -171,14 +175,17 @@ struct AppsControl: View {
                 chosen: chosen.map { (name: $0.name, rule: $0.entry.rule) }, isExpanded: isExpanded))
 
             if isExpanded {
-                ForEach(chosen, id: \.entry.bundleID) { app in
-                    AppRuleEditor(entry: app.entry, name: app.name, manager: manager, dispatch: dispatch)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(chosen, id: \.entry.bundleID) { app in
+                        AppRuleEditor(entry: app.entry, name: app.name, manager: manager, dispatch: dispatch)
+                    }
+                    AppCandidates(chosen: apps.rules.map(\.bundleID), running: runningApps,
+                                  recent: apps.recentBundleID, hasChosen: !chosen.isEmpty) { bundleID in
+                        disclose { _ = dispatch(.apps(.set(bundleID, .pause))) }
+                    }
+                    .padding(.bottom, 4)
                 }
-                AppCandidates(chosen: apps.rules.map(\.bundleID), running: runningApps,
-                              recent: apps.recentBundleID, hasChosen: !chosen.isEmpty) {
-                    dispatch(.apps(.set($0, .pause)))
-                }
-                .padding(.bottom, 4)
+                .emberRevealTransition()
             }
         }
         .accessibilityElement(children: .contain)
@@ -209,6 +216,7 @@ struct AppRuleEditor: View {
     let dispatch: PopoverDispatch
 
     @Environment(\.emberPalette) private var palette
+    @Environment(\.emberDisclose) private var disclose
 
     var body: some View {
         // One card row: the app, its rule and a way to remove it. The bundle ID is the name's
@@ -223,24 +231,28 @@ struct AppRuleEditor: View {
                     .help(entry.bundleID)
                     .accessibilityHidden(true)
                 AppRuleMenu(name: name, selection: entry.rule.kind) { kind in
-                    dispatch(.apps(.set(entry.bundleID, manager.rule(kind, replacing: entry.rule))))
+                    // Hold and Shift unfold their amounts; Pause folds them.
+                    disclose { _ = dispatch(.apps(.set(entry.bundleID, manager.rule(kind, replacing: entry.rule)))) }
                 }
                 EmberIconButton(systemImage: "minus.circle.fill", size: 18, symbolSize: 12, isQuiet: true) {
-                    dispatch(.apps(.remove(entry.bundleID)))
+                    disclose { _ = dispatch(.apps(.remove(entry.bundleID))) }
                 }
                 .help("Remove \(name)")
                 .accessibilityLabel("Remove the rule for \(name)")
             }
             if entry.rule.shapesOutput {
-                ForEach([CommandChannel.color, .whitepoint], id: \.self) { channel in
-                    amountRow(channel.displayName, amount: entry.rule.amount(channel) ?? 0, isShift: entry.rule.kind == .shift) {
-                        entry.rule.with(channel, $0)
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach([CommandChannel.color, .whitepoint], id: \.self) { channel in
+                        amountRow(channel.displayName, amount: entry.rule.amount(channel) ?? 0, isShift: entry.rule.kind == .shift) {
+                            entry.rule.with(channel, $0)
+                        }
+                    }
+                    amountRow("Saturation", amount: manager.appSaturationPercent(entry.rule), isShift: false,
+                              help: "Set below 100% to adjust saturation for this app. At 100%, use global saturation.") {
+                        manager.rule(entry.rule, showingSaturation: SliderPercent.unit($0))
                     }
                 }
-                amountRow("Saturation", amount: SliderPercent.whole(manager.appSaturationSetting(entry.rule) * 100), isShift: false,
-                          help: "Set below 100% to adjust saturation for this app. At 100%, use global saturation.") {
-                    manager.rule(entry.rule, showingSaturation: SliderPercent.unit($0))
-                }
+                .emberRevealTransition()
             }
         }
     }
@@ -506,24 +518,43 @@ struct AppIcon: View {
     }
 }
 
-/// The apps with a rule, as their icons overlapping in a row: what the folded Per-App
-/// Settings row shows in place of a count. The first app is on top. Past `limit`, the rest
-/// are a count. VoiceOver hears the apps from the row's value instead.
+/// The apps with a rule, as their icons in a row: what the folded Per-App row shows in place
+/// of a count. Flat and apart while they fit beside "Per-App"; with more than fit, they slide
+/// under each other, the first on top, and past `limit` the rest are a count. VoiceOver hears
+/// the apps from the row's value instead.
 struct AppIconStack: View {
     let bundleIDs: [String]
 
-    /// The most icons shown: as many as fit beside "Per-App" with room for a count.
+    /// The most icons shown overlapping: as many as fit beside "Per-App" with room for a count.
     static let limit = 12
     static let iconSize: CGFloat = 18
-    /// How far each icon slides under the one before it.
+    /// The gap between icons while they lie apart.
+    static let gap: CGFloat = 4
+    /// How far each icon slides under the one before it, once they overlap.
     static let overlap: CGFloat = 7
 
     @Environment(\.emberPalette) private var palette
 
     var body: some View {
-        // With more than fit, one icon makes way for the count.
+        // The first that fits: every icon apart, else overlapping.
+        ViewThatFits(in: .horizontal) {
+            apart
+            overlapping
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var apart: some View {
+        HStack(spacing: Self.gap) {
+            ForEach(bundleIDs, id: \.self) { AppIcon(bundleID: $0, size: Self.iconSize) }
+        }
+        .fixedSize()
+    }
+
+    private var overlapping: some View {
+        // With more than `limit`, one icon makes way for the count.
         let shown = Array(bundleIDs.prefix(bundleIDs.count > Self.limit ? Self.limit - 1 : Self.limit))
-        HStack(spacing: 4) {
+        return HStack(spacing: 4) {
             HStack(spacing: -Self.overlap) {
                 ForEach(Array(shown.enumerated()), id: \.element) { index, bundleID in
                     AppIcon(bundleID: bundleID, size: Self.iconSize)
@@ -539,6 +570,6 @@ struct AppIconStack: View {
                     .fixedSize()
             }
         }
-        .accessibilityHidden(true)
+        .fixedSize()
     }
 }

@@ -21,6 +21,12 @@ struct Preset: Codable, Equatable {
         whitepointPercent = SliderPercent.whole(WhitepointScale.percent(whitepoint))
     }
 
+    private init(name: String, colorPercent: Int, whitepointPercent: Int) {
+        self.name = name
+        self.colorPercent = colorPercent
+        self.whitepointPercent = whitepointPercent
+    }
+
     private enum LegacyKeys: CodingKey { case intensity, whitepoint }
     private enum CodingKeys: CodingKey { case name, colorPercent, whitepointPercent }
 
@@ -35,11 +41,11 @@ struct Preset: Codable, Equatable {
     }
 
     static let defaults: [Preset] = [
-        Preset(name: "Day", intensity: 1.0, whitepoint: 1.0),
-        Preset(name: "Warm", intensity: 0.7, whitepoint: 0.85),
-        Preset(name: "Sunset", intensity: 0.5, whitepoint: 0.65),
-        Preset(name: "Night", intensity: 0.25, whitepoint: 0.45),
-        Preset(name: "Late", intensity: 0.0, whitepoint: 0.3),
+        Preset(name: "Day", colorPercent: 100, whitepointPercent: 100),
+        Preset(name: "Warm", colorPercent: 70, whitepointPercent: 80),
+        Preset(name: "Sunset", colorPercent: 50, whitepointPercent: 53),
+        Preset(name: "Night", colorPercent: 25, whitepointPercent: 27),
+        Preset(name: "Late", colorPercent: 0, whitepointPercent: 7),
     ]
 
     /// The last slot's name before it became "Late". Presets cannot be renamed in the app,

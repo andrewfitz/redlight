@@ -378,15 +378,15 @@ private func close(_ a: Double, _ b: Double, _ tolerance: Double = 1e-5) -> Bool
         for enabled in [false, true] {
             manager.saturationEnabled = enabled
             for base in [AppRule.hold(color: 35, whitepoint: 65), .shift(color: -5, whitepoint: 5)] {
-                #expect(manager.appSaturationSetting(base) == 1)
+                #expect(manager.appSaturationPercent(base) == 100)
                 for level in [0.0, 0.35, 0.95] {
                     let adjusted = manager.rule(base, showingSaturation: level)
                     #expect(adjusted.saturation != nil)
-                    #expect(close(manager.appSaturationSetting(adjusted), level))
+                    #expect(manager.appSaturationPercent(adjusted) == Int((level * 100).rounded()))
                     #expect(close(manager.shownOutput(editing: adjusted).saturation, level))
                     let inherited = manager.rule(adjusted, showingSaturation: 1)
                     #expect(inherited == base)
-                    #expect(manager.appSaturationSetting(inherited) == 1)
+                    #expect(manager.appSaturationPercent(inherited) == 100)
                     #expect(manager.shownOutput(editing: inherited).saturation == (enabled ? 0.4 : 1))
                 }
             }

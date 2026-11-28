@@ -106,6 +106,7 @@ struct LearningRows: View {
     /// Reset asks first: the button shows this question and its two answers in its place.
     @State private var confirmingReset = false
     @Environment(\.emberPalette) private var palette
+    @Environment(\.emberDisclose) private var disclose
 
     var body: some View {
         let enabled = manager.learningEnabled
@@ -116,7 +117,7 @@ struct LearningRows: View {
             Spacer(minLength: 0)
             EmberSwitch(Self.title, isOn: Binding(
                 get: { enabled },
-                set: { dispatch(.learn($0 ? .on : .off)) }
+                set: { on in disclose { _ = dispatch(.learn(on ? .on : .off)) } }
             ))
         }
         .help(Self.explanation)
@@ -147,25 +148,32 @@ struct LearningRows: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if hasLearned, confirmingReset {
-                    Text(Self.confirmText)
-                        .font(.ember(11))
-                        .foregroundStyle(palette.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 6) {
-                        EmberChipButton(title: Self.cancelTitle) { confirmingReset = false }
-                        EmberChipButton(title: Self.confirmTitle, isProminent: true) {
-                            confirmingReset = false
-                            dispatch(.learn(.reset))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(Self.confirmText)
+                            .font(.ember(11))
+                            .foregroundStyle(palette.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 6) {
+                            EmberChipButton(title: Self.cancelTitle) { disclose { confirmingReset = false } }
+                            EmberChipButton(title: Self.confirmTitle, isProminent: true) {
+                                disclose {
+                                    confirmingReset = false
+                                    _ = dispatch(.learn(.reset))
+                                }
+                            }
                         }
                     }
+                    .emberRevealTransition()
                 } else if hasLearned {
-                    EmberChipButton(title: Self.resetTitle) { confirmingReset = true }
+                    EmberChipButton(title: Self.resetTitle) { disclose { confirmingReset = true } }
+                        .emberRevealTransition()
                         .help("Forget what was learned on both sliders, after asking. Your limits are kept, and `redlight learn restore` brings it back.")
                 }
             }
             .padding(.bottom, 8)
             // A question left open is closed when learning goes off or there is nothing left to reset.
             .onChange(of: hasLearned) { _, learned in if !learned { confirmingReset = false } }
+            .emberRevealTransition()
         }
     }
 }
@@ -236,6 +244,7 @@ private struct LocationSettingsCard: View {
     let manager: DisplayManager
     let dispatch: PopoverDispatch
     @Bindable var draft: LocationDraft
+    @Environment(\.emberDisclose) private var disclose
 
     private var usesCoordinates: Bool { manager.manualLocation != nil || draft.isEditing }
 
@@ -247,24 +256,28 @@ private struct LocationSettingsCard: View {
                                options: [(value: false, title: "Automatic"), (value: true, title: "Coordinates")],
                                selection: usesCoordinates, onCard: true,
                                help: "Use coordinates you enter instead of Location Services or the time zone.",
-                               select: setUsesCoordinates)
+                               select: { manual in disclose { setUsesCoordinates(manual) } })
 
                 if usesCoordinates {
-                    HStack(spacing: 6) {
-                        EmberTextField(placeholder: "Latitude", text: $draft.latitudeText)
-                            .accessibilityLabel("Latitude, -90 to 90")
-                        EmberTextField(placeholder: "Longitude", text: $draft.longitudeText)
-                            .accessibilityLabel("Longitude, -180 to 180")
-                        EmberChipButton(title: "Set", isProminent: true, height: 24, cornerRadius: 7,
-                                        action: setManualLocation)
-                            .accessibilityLabel("Set manual location")
-                    }
-                    .onSubmit(setManualLocation)
-                    .onPaneShown(perform: fillFields)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            EmberTextField(placeholder: "Latitude", text: $draft.latitudeText)
+                                .accessibilityLabel("Latitude, -90 to 90")
+                            EmberTextField(placeholder: "Longitude", text: $draft.longitudeText)
+                                .accessibilityLabel("Longitude, -180 to 180")
+                            EmberChipButton(title: "Set", isProminent: true, height: 24, cornerRadius: 7,
+                                            action: setManualLocation)
+                                .accessibilityLabel("Set manual location")
+                        }
+                        .onSubmit(setManualLocation)
+                        .onPaneShown(perform: fillFields)
 
-                    if let error = draft.error {
-                        EmberErrorText(message: error)
+                        if let error = draft.error {
+                            EmberErrorText(message: error)
+                                .emberRevealTransition()
+                        }
                     }
+                    .emberRevealTransition()
                 }
             }
         }
@@ -304,7 +317,8 @@ private struct LocationSettingsCard: View {
                 draft.isEditing = false
             }
         } catch {
-            draft.error = error.localizedDescription
+            let message = error.localizedDescription
+            disclose { draft.error = message }
         }
     }
 }

@@ -931,7 +931,7 @@ extension Raster {
 
                 // One pane is left, with one of each slider, and the popover is its size.
                 let pills = try live.sliders().map(\.pill)
-                #expect(pills.count == 2, "round \(round): slider pills at \(pills)")
+                #expect(pills.count == 3, "round \(round): slider pills at \(pills)")
                 #expect(live.popover.contentSize.height == live.document.frame.height)
                 if let directory = LivePopoverEnvironment.shotDirectory {
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -988,7 +988,7 @@ extension Raster {
             }
             let resting = try #require(selectedSegment(in: try capture(), palette: palette), "no mode segment shown")
             let controlsHeight = live.document.frame.height
-            #expect(!isOnSettings() && sliderCount() == 2)
+            #expect(!isOnSettings() && sliderCount() == 3)
 
             for toSettings in [true, false] {
                 // The Settings row is the last card of the controls; Back is the first thing
@@ -1011,7 +1011,7 @@ extension Raster {
                 #expect(tops.count == 1, "\(what): the top edge moved, through \(tops.sorted())")
                 #expect(isOnSettings() == toSettings, "\(what): the page did not change")
                 // One page is left, and the popover is its size.
-                #expect(sliderCount() == (toSettings ? 0 : 2), "\(what)")
+                #expect(sliderCount() == (toSettings ? 0 : 3), "\(what)")
                 #expect(abs(live.popover.contentSize.height - live.document.frame.height) < 1, "\(what)")
                 if !toSettings { #expect(abs(live.document.frame.height - controlsHeight) < 1) }
 
@@ -1167,7 +1167,7 @@ extension Raster {
                 #expect(abs(height() - expected) < 1, "\(what): \(height()), not \(expected)")
                 #expect(abs(live.popover.contentSize.height - height()) < 1, "\(what): the popover is another size")
                 let pills = try live.sliders().map(\.pill)
-                #expect(pills.count == 2, "\(what): slider pills at \(pills)")
+                #expect(pills.count == 3, "\(what): slider pills at \(pills)")
                 // And the strip is at that pane, not parked between two or on the other.
                 for pill in pills { #expect(pill.minX == EmberMetrics.padding, "\(what): a slider at \(pill)") }
             }
@@ -1254,7 +1254,7 @@ extension Raster {
         let fixture = LivePopoverFixture.auto(extra)
         let live = try LivePopover(fixture.view())
         let sliders = try live.sliders()
-        try #require(sliders.count == 2, "found \(sliders.count) sliders")
+        try #require(sliders.count == 3, "found \(sliders.count) sliders")
         return (fixture, live, sliders)
     }
 
@@ -1268,14 +1268,8 @@ extension Raster {
             let live = try LivePopover(fixture.view())
             defer { live.close(); fixture.retire() }
 
-            let fullPill = try #require(try live.sliders().first).pill
-            let frames = live.views().filter { $0.acceptsFirstResponder }.map(live.frame(of:))
-            let track = try #require(frames.first {
-                $0.height == fullPill.height && $0.width > fullPill.width / 2
-                    && $0.minX > fullPill.minX && abs($0.maxX - fullPill.maxX) < 1
-            })
-            let toggleCenter = CGPoint(x: (fullPill.minX + track.minX - 10) / 2, y: track.midY)
-            let slider = LiveSlider(pill: track)
+            let slider = try #require(try live.sliders().last)
+            let track = slider.pill
             let handle = slider.point(x: slider.x(for: 0, range: 0...1))
             try live.drag(from: handle, dx: 0) {
                 #expect(fixture.gamma.saturationCalls.last?.saturation == 0)
@@ -1287,7 +1281,12 @@ extension Raster {
                 #expect(fixture.gamma.saturationCalls.last?.saturation == Float(manager.saturation))
             }
             #expect(fixture.gamma.saturationCalls.last?.saturation == 1)
-            try live.click(at: toggleCenter)
+            AccessibilityTree.enable()
+            _ = live.document.accessibilityChildren()
+            live.pump(0.1)
+            let toggle = try #require(AccessibilityTree(live.document).first("Saturation filter"))
+            #expect(AccessibilityTree.press(toggle))
+            live.pump(0.1)
             #expect(manager.saturationEnabled)
             try live.drag(from: slider.point(x: track.width / 2), dx: 20)
             #expect(fixture.gamma.saturationCalls.last?.saturation == Float(manager.saturation))
@@ -1523,7 +1522,7 @@ extension Raster {
     @Test(.enabled(if: LivePopoverEnvironment.enabled))
     func aFlagDragMovesOnlyItsLimitAndPreviewsIt() async throws {
         try inRunLoopTurn {
-            let (fixture, live, _) = try openAuto()
+            let (fixture, live, sliders) = try openAuto()
             defer { live.close(); fixture.retire() }
             let manager = fixture.manager
             let flags = try live.flagStops()
@@ -1536,21 +1535,32 @@ extension Raster {
                 #expect(manager.adaptiveMax == 0.8, "the drag moved the maximum")
                 #expect(shown.map { abs(Double($0) - manager.adaptiveMin) < 1e-6 } == true,
                         "the displays do not show the minimum being dragged")
-                // And so does the popover, with the button still down: what the window
-                // server shows is painted in the limit's colour, not the value's.
+                // The color slider in the window server's image uses the preview tint.
+                // The sun arc is outside this region because it draws each sample's own tint.
                 let image = try #require(live.windowImage())
                 let onScreen = try Raster(image: image)
+                var pill = sliders[0].pill
+                if !live.document.isFlipped { pill.origin.y = live.document.bounds.height - pill.maxY }
+                let window = live.window.frame
+                let screenPill = live.window.convertToScreen(live.document.convert(pill, to: nil))
+                let scale = CGFloat(onScreen.width) / window.width
+                let bounds = CGRect(x: (screenPill.minX - window.minX) * scale,
+                                    y: (window.maxY - screenPill.maxY) * scale,
+                                    width: screenPill.width * scale, height: screenPill.height * scale).integral
                 let isDark = live.window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
                 @MainActor func painted(_ intensity: Double) -> Int {
                     let color = EmberTint.rgb(intensity: intensity, scheme: isDark ? .dark : .light)
-                    let wanted = [Int(color.r.rounded()), Int(color.g.rounded()), Int(color.b.rounded())]
-                    return stride(from: 0, to: onScreen.pixels.count, by: 4).count { index in
-                        (0..<3).allSatisfy { abs(Int(onScreen.pixels[index + $0]) - wanted[$0]) <= 4 }
+                    let (r, g, b) = (Int(color.r.rounded()), Int(color.g.rounded()), Int(color.b.rounded()))
+                    return (Int(bounds.minY)..<Int(bounds.maxY)).reduce(0) { count, y in
+                        count + (Int(bounds.minX)..<Int(bounds.maxX)).count { x in
+                            let pixel = onScreen.pixel(x: x, y: y)
+                            return abs(pixel.r - r) <= 4 && abs(pixel.g - g) <= 4 && abs(pixel.b - b) <= 4
+                        }
                     }
                 }
                 #expect(manager.intensity == 0.8, "the value moved during the drag")
-                #expect(painted(manager.adaptiveMin) > 2000, "the popover is not in the dragged limit's colour")
-                #expect(painted(0.8) == 0, "the popover is still in the value's colour")
+                #expect(painted(manager.adaptiveMin) > 2000, "the slider is not in the dragged limit's colour")
+                #expect(painted(0.8) == 0, "the slider is still in the value's colour")
                 if let directory = LivePopoverEnvironment.shotDirectory {
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                     try live.raster().writePNG(to: directory.appendingPathComponent("flag-drag.png"))

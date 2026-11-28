@@ -95,13 +95,17 @@ final class DisplayManager {
     }
 
     private(set) var displays: [DisplayInfo] = []
+    // Auto can render a point between slider stops. User edits replace that output
+    // with a whole-percent setting, and the next Auto tick can resume interpolation.
     private var manualColorPercent = 100
     private var manualWhitepointPercent = 100
     private var autoIntensity: Double?
     private var autoWhitepoint: Double?
 
     var colorPercent: Int { autoIntensity.map { SliderPercent.whole($0 * 100) } ?? manualColorPercent }
-    var whitepointPercent: Int { autoWhitepoint.map { SliderPercent.whole(WhitepointScale.percent($0)) } ?? manualWhitepointPercent }
+    var whitepointPercent: Int {
+        autoWhitepoint.map { SliderPercent.whole(WhitepointScale.percent($0)) } ?? manualWhitepointPercent
+    }
 
     var intensity: Double {
         get { autoIntensity ?? SliderPercent.unit(manualColorPercent) }
@@ -118,11 +122,10 @@ final class DisplayManager {
             if adaptiveEnabled, isIntensityPinned {
                 // A pinned band is a fixed value, so a manual change moves the pin. It
                 // replaces any earlier nudge, which would otherwise return on un-pinning.
-                let pin = clamp(intensity, to: 0...1)
+                let pin = intensity
                 setInternal {
                     adaptiveMin = pin
                     adaptiveMax = pin
-                    if intensity != pin { autoIntensity = pin }
                 }
                 adaptiveIntensityOffset = 0
                 pendingAdaptiveIntensity = nil
@@ -163,11 +166,10 @@ final class DisplayManager {
             guard isInitialized, !internalUpdate else { return }
             cancelOutputTransition(.whitepoint)
             if adaptiveEnabled, isWhitepointPinned {
-                let pin = clamp(whitepoint, to: 0.25...1)
+                let pin = whitepoint
                 setInternal {
                     adaptiveWpMin = pin
                     adaptiveWpMax = pin
-                    if whitepoint != pin { autoWhitepoint = pin }
                 }
                 adaptiveWhitepointOffset = 0
                 pendingAdaptiveWhitepoint = nil
@@ -305,10 +307,8 @@ final class DisplayManager {
                     }
                     startOutputTransition(from: rendered, to: effectiveTarget)
                 } else {
-                    // Adaptive-off is a hold, not a mode switch back to an older snapshot.
-                    // Commit the exact frame the user was seeing (including a partially
-                    // completed two-channel fade) so both sliders, persistence, and gamma stay
-                    // in lockstep with no toggle-edge jump.
+                    // Hold the visible frame at the nearest manual slider stops,
+                    // including when Auto was partway through a fade.
                     setInternal {
                         intensity = rendered.intensity
                         whitepoint = rendered.whitepoint
@@ -2138,8 +2138,8 @@ final class DisplayManager {
     }
 
     /// The per-app control parks at 100% while the rule follows global saturation.
-    func appSaturationSetting(_ rule: AppRule) -> Double {
-        rule.saturation == nil ? 1 : shownOutput(editing: rule).saturation
+    func appSaturationPercent(_ rule: AppRule) -> Int {
+        rule.saturation == nil ? 100 : SliderPercent.whole(shownOutput(editing: rule).saturation * 100)
     }
 
     func rule(_ rule: AppRule, showingSaturation level: Double) -> AppRule {

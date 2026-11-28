@@ -286,6 +286,7 @@ private struct PopoverHeader: View {
 
     @State private var choosingPauseLength: Bool
     @State private var sunriseAvailable = true
+    @Environment(\.emberDisclose) private var disclose
     /// Moves VoiceOver to Resume when a chosen length takes its row away.
     @AccessibilityFocusState private var pauseFocused: Bool
 
@@ -320,7 +321,7 @@ private struct PopoverHeader: View {
                     toggle: { dispatch(.pause(manager.isPaused ? .off : .on)) },
                     toggleLengths: {
                         if !choosingPauseLength { sunriseAvailable = manager.nextSunrise() != nil }
-                        choosingPauseLength.toggle()
+                        disclose { choosingPauseLength.toggle() }
                     }
                 )
                 // Resume always works; Pause needs a filter to pause.
@@ -341,11 +342,16 @@ private struct PopoverHeader: View {
             HeaderStatus(manager: manager)
             if choosingPauseLength && canChoosePauseLength {
                 PauseLengthRow(sunriseAvailable: sunriseAvailable) { length in
-                    guard dispatch(.pauseFor(length)) else { return }
-                    choosingPauseLength = false
+                    var paused = false
+                    disclose {
+                        paused = dispatch(.pauseFor(length))
+                        if paused { choosingPauseLength = false }
+                    }
+                    guard paused else { return }
                     // The chip that was pressed goes with its row.
                     Task { @MainActor in pauseFocused = true }
                 }
+                .emberRevealTransition()
             }
         }
         .onChange(of: canChoosePauseLength) { _, available in
@@ -814,11 +820,11 @@ struct SliderRow: View {
     static func level(whitepoint: Double) -> Double { WhitepointScale.shown(whitepoint) }
 
     /// What the slider is set to and shows: the model's own value, or the rule's result.
-    static func value(_ channel: Channel, manager: DisplayManager, editing rule: AppRule?) -> Double {
+    static func percent(_ channel: Channel, manager: DisplayManager, editing rule: AppRule?) -> Int {
         let shown = manager.shownOutput(editing: rule)
         switch channel {
-        case .color: return SliderPercent.unit(SliderPercent.whole(shown.intensity * 100))
-        case .whitepoint: return WhitepointScale.output(percent: Double(SliderPercent.whole(WhitepointScale.percent(shown.whitepoint))))
+        case .color: return SliderPercent.whole(shown.intensity * 100)
+        case .whitepoint: return SliderPercent.whole(WhitepointScale.percent(shown.whitepoint))
         }
     }
 
@@ -828,7 +834,8 @@ struct SliderRow: View {
         // A Shift is held inside Auto's flags, so they stay, and can be moved; a Hold ignores them.
         let showsBand = auto && editing?.rule.kind != .hold
         let label = editing.map { "\(channel.title) for \($0.name)" } ?? channel.title
-        let value = Self.value(channel, manager: manager, editing: editing?.rule)
+        let percent = Self.percent(channel, manager: manager, editing: editing?.rule)
+        let value = channel == .color ? SliderPercent.unit(percent) : WhitepointScale.output(percent: Double(percent))
         let command: CommandChannel = channel == .color ? .color : .whitepoint
         // A Fixed channel in Auto takes no Shift: there is nothing for the slider to set.
         let isFixed = auto && editing?.rule.kind == .shift
@@ -841,10 +848,13 @@ struct SliderRow: View {
             switch channel {
             case .color:
                 EmberSlider(
-                    value: value, range: channel.range,
+                    percent: percent, range: channel.range,
                     band: showsBand ? manager.intensityBand : nil,
                     label: label, tone: .accent,
-                    onChange: { v in write(v, on: command) { manager.setIntensityPushingBand(v) } },
+                    onChange: { percent in
+                        let value = SliderPercent.unit(percent)
+                        write(value, on: command) { manager.setIntensityPushingBand(value) }
+                    },
                     onLimitChange: { bound, v in
                         if bound == .lower { manager.adaptiveMin = v } else { manager.adaptiveMax = v }
                     },
@@ -855,12 +865,15 @@ struct SliderRow: View {
                 )
             case .whitepoint:
                 EmberSlider(
-                    value: value, range: channel.range,
+                    percent: percent, range: channel.range,
                     band: showsBand ? manager.whitepointBand : nil,
                     // Its brightness follows the white point on the displays, read here and
                     // not in the colour temp's branch, which a white point tick leaves alone.
                     label: label, tone: .level(Self.level(whitepoint: manager.shownWhitepoint)),
-                    onChange: { v in write(v, on: command) { manager.setWhitepointPushingBand(v) } },
+                    onChange: { percent in
+                        let value = WhitepointScale.output(percent: Double(percent))
+                        write(value, on: command) { manager.setWhitepointPushingBand(value) }
+                    },
                     onLimitChange: { bound, v in
                         if bound == .lower { manager.adaptiveWpMin = v } else { manager.adaptiveWpMax = v }
                     },
@@ -902,10 +915,11 @@ struct SaturationSliderRow: View {
     var appContext: PopoverAppContext? = nil
 
     @Environment(\.emberPalette) private var palette
+    @Environment(\.emberMoves) private var moves
 
     var body: some View {
         let editing = appContext?.editing
-        let value = editing.map { manager.appSaturationSetting($0.rule) } ?? manager.saturation
+        let percent = editing.map { manager.appSaturationPercent($0.rule) } ?? manager.saturationPercent
         let isOn = editing.map { $0.rule.saturation != nil } ?? manager.saturationEnabled
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
@@ -929,10 +943,11 @@ struct SaturationSliderRow: View {
                 } else {
                     EmberSwitch("Saturation filter", height: 16, isOn: Binding(
                         get: { manager.saturationEnabled },
-                        set: { manager.saturationEnabled = $0 }
+                        // The slider's tone and the value's ink follow the switch.
+                        set: { on in withAnimation(moves ? EmberMotion.quick : nil) { manager.saturationEnabled = on } }
                     ))
                 }
-                Text(SliderCore.percentText(value))
+                Text("\(percent)%")
                     .font(.ember(12, .semibold))
                     .monospacedDigit()
                     .foregroundStyle(isOn ? palette.text : palette.secondary)
@@ -942,9 +957,10 @@ struct SaturationSliderRow: View {
             // Over the slider's slop: where the switch's hit area and the slop meet, the switch wins.
             .zIndex(1)
             EmberSlider(
-                value: value, range: 0...1,
+                percent: percent, range: 0...1,
                 label: "Saturation", tone: isOn ? .accent : .neutral,
-                onChange: { value in
+                onChange: { percent in
+                    let value = SliderPercent.unit(percent)
                     if let appContext {
                         appContext.writeRule({ manager.rule($0, showingSaturation: value) }) { manager.saturation = value }
                     } else {
@@ -977,6 +993,7 @@ struct SliderHeader: View {
     /// True while the slider edits an app's rule. Reset is Auto's and Manual's, so it goes.
     let editsRule: Bool
     @Environment(\.emberPalette) private var palette
+    @Environment(\.emberMoves) private var moves
 
     init(manager: DisplayManager, channel: SliderRow.Channel, isAuto: Bool, dispatch: PopoverDispatch,
          value: Double, showsBand: Bool, editsRule: Bool) {
@@ -1006,6 +1023,7 @@ struct SliderHeader: View {
                 }
                 .help(help)
                 .accessibilityLabel(help)
+                .emberPopTransition()
             }
             // The slider's own value: its place in the range, as its flags count it, or Color
             // temp in kelvin.
@@ -1016,6 +1034,8 @@ struct SliderHeader: View {
         }
         // Fixed, so the row does not move when Reset comes and goes.
         .frame(height: 16)
+        // Reset pops in and out where it stands.
+        .animation(moves ? EmberMotion.quick : nil, value: showsReset)
     }
 
     static let resetSymbol = "arrow.counterclockwise"
@@ -1121,17 +1141,22 @@ struct PresetButton: View {
 private struct SaveToPreset: View {
     @Binding var isChoosing: Bool
     @Environment(\.emberPalette) private var palette
+    @Environment(\.emberMoves) private var moves
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
-                EmberLinkButton(isChoosing ? "Cancel" : "Save to a preset…") { isChoosing.toggle() }
+                // The swatches' save outlines and the hint fade in together.
+                EmberLinkButton(isChoosing ? "Cancel" : "Save to a preset…") {
+                    withAnimation(moves ? EmberMotion.quick : nil) { isChoosing.toggle() }
+                }
                     .accessibilityLabel(isChoosing ? "Cancel saving to a preset" : "Save to a preset")
                 if isChoosing {
                     Text("Pick a preset to overwrite")
                         .font(.ember(12))
                         .foregroundStyle(palette.tertiary)
                         .lineLimit(1)
+                        .transition(.opacity)
                 }
             }
             Text("Presets are also the stops Auto moves through.")

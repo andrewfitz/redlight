@@ -818,11 +818,11 @@ import RedlightPortable
                         }
                     }
                     ForEach([EmberTone.accent, .level(0.5), .level(0)], id: \.self) { tone in
-                        EmberSlider(value: value, band: lower...upper, tone: tone, onChange: { value = $0 },
+                        EmberSlider(percent: SliderCore.percent(value), band: lower...upper, tone: tone, onChange: { value = SliderPercent.unit($0) },
                                     onLimitChange: { if $0 == .lower { lower = $1 } else { upper = $1 } })
-                        EmberSlider(value: lower, band: lower...upper, tone: tone, onChange: { lower = $0 },
+                        EmberSlider(percent: SliderCore.percent(lower), band: lower...upper, tone: tone, onChange: { lower = SliderPercent.unit($0) },
                                     onLimitChange: { if $0 == .lower { lower = $1 } else { upper = $1 } })
-                        EmberSlider(value: pin, band: pin...pin, tone: tone, onChange: { pin = $0 },
+                        EmberSlider(percent: SliderCore.percent(pin), band: pin...pin, tone: tone, onChange: { pin = SliderPercent.unit($0) },
                                     onLimitChange: { _, v in pin = v })
                     }
                 }

@@ -146,7 +146,7 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// content's: the content is laid out at its own height and shows from its top.
     fileprivate static func resize(_ popover: NSPopover, scroll: NSScrollView,
                                    contentSize measured: CGSize, maximumHeight: CGFloat,
-                                   viewportHeight: CGFloat? = nil) {
+                                   viewportHeight: CGFloat? = nil, fillsViewport: Bool = false) {
         guard measured.width > 0, measured.height > 0, let document = scroll.documentView else { return }
         // In whole points. The popover places its window in whole points, and a height with
         // a fraction rounds its origin and its size apart: the top edge, which is meant to
@@ -160,7 +160,13 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         let clip = scroll.contentView
         let oldTop = document.isFlipped ? 0 : max(0, document.frame.height - clip.bounds.height)
         let wasAtTop = clip.bounds.height == 0 || abs(clip.bounds.minY - oldTop) < 1
-        if document.frame.size != contentSize { document.setFrameSize(contentSize) }
+        // While something folds, the popover is taller than the content for a moment: the
+        // document then fills it, and the content stays at its top instead of falling to the
+        // bottom of the clip view. A slide covers that gap with its pictures, and measures the
+        // document, so it keeps the content's own height.
+        let documentSize = fillsViewport
+            ? CGSize(width: contentSize.width, height: max(contentSize.height, viewport.height)) : contentSize
+        if document.frame.size != documentSize { document.setFrameSize(documentSize) }
         let needsScroller = contentSize.height > fitting
         if scroll.hasVerticalScroller != needsScroller { scroll.hasVerticalScroller = needsScroller }
         if popover.contentSize != viewport {
@@ -172,8 +178,8 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             popover.contentSize = viewport
             popover.animates = animates
         }
-        if wasAtTop, contentSize.height > viewport.height, !document.isFlipped {
-            clip.scroll(to: CGPoint(x: 0, y: contentSize.height - viewport.height))
+        if wasAtTop, documentSize.height > viewport.height, !document.isFlipped {
+            clip.scroll(to: CGPoint(x: 0, y: documentSize.height - viewport.height))
             scroll.reflectScrolledClipView(clip)
         }
     }
@@ -285,6 +291,8 @@ final class PopoverScrollView: NSScrollView {
     private var held: CGFloat?
     /// The popover's height on its way from one height to the content's, during a slide.
     private var glide: Glide?
+    /// Set for a disclosure's hold and glide: see `StatusItemController.resize`.
+    private var fillsViewport = false
     private struct Glide {
         let from: CGFloat
         let start: CFTimeInterval
@@ -321,8 +329,9 @@ final class PopoverScrollView: NSScrollView {
 
     /// Keeps the popover at the height it has, while the content takes another under a
     /// picture of what was there.
-    func hold() {
+    func hold(fillingViewport: Bool = false) {
         glide = nil
+        fillsViewport = fillingViewport
         held = popover?.contentSize.height
     }
 
@@ -351,6 +360,7 @@ final class PopoverScrollView: NSScrollView {
         guard held != nil || glide != nil else { return }
         held = nil
         glide = nil
+        fillsViewport = false
         pending = pending ?? latest
         apply()
     }
@@ -389,6 +399,7 @@ final class PopoverScrollView: NSScrollView {
     private func stop() {
         pending = nil
         held = nil
+        fillsViewport = false
         let finished = glide
         glide = nil
         link?.invalidate()
@@ -407,13 +418,14 @@ final class PopoverScrollView: NSScrollView {
             if progress >= 1 {
                 arrived = glide
                 self.glide = nil
+                fillsViewport = false
             } else {
                 let target = min(size.height.rounded(.up), maximumHeight.rounded(.down))
                 height = glide.from + (target - glide.from) * EmberMotion.modeSwitchProgress(progress)
             }
         }
         StatusItemController.resize(popover, scroll: scroll, contentSize: size, maximumHeight: maximumHeight,
-                                    viewportHeight: height)
+                                    viewportHeight: height, fillsViewport: fillsViewport)
         arrived?.completion()
     }
 }
@@ -580,6 +592,21 @@ extension EnvironmentValues {
                 self.finish()
             }
         }
+    }
+
+    /// Unfolds or folds something in place: `change` animates on `EmberMotion.disclosure`
+    /// while the popover's height goes from where it is to the content's on the same curve,
+    /// the content held to its top. Use it through `EmberDisclose`. With a slide on its way or
+    /// on screen, or the popover not up, the change is simply made.
+    func disclose(_ change: () -> Void) {
+        guard request == nil, overlay == nil, let popover, popover.isShown,
+              scroll?.window?.isVisible == true else {
+            change()
+            return
+        }
+        sizer.hold(fillingViewport: true)
+        withAnimation(EmberMotion.disclosure) { change() }
+        sizer.glide(duration: EmberMotion.disclosureDuration) {}
     }
 
     /// Takes the pictures away and lets the popover have the content's height.
