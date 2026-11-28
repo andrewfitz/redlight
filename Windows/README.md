@@ -50,6 +50,8 @@ The command works with Redlight closed. If the engine is running, it shuts down 
 
 The experimental per-display compositor supports saturation and inversion on eligible native SDR displays. Enable it in **Settings → Advanced display output → Per-display color compositor**. Turn it off to return to the layered tint. The optional capture exclusion applies to supported Windows capture methods while the compositor is active. A previous compositor implementation froze live desktop content in the Windows on Arm VM, so the compositor remains an explicit choice.
 
+The [Windows product validation report](../planning/windows/2026-11-27-product-validation.md) records the tested software, digital output, performance, and hardware coverage for these builds.
+
 ## Build and verify
 
 The native build requires Swift, the .NET 10 SDK, Visual Studio 2022 or newer with the C++ tools, CMake 3.27 or newer, and the Windows 11 10.0.26100.0 SDK. Run the validation script in PowerShell 7 on the matching host architecture. Supply an external build directory for the SDK outputs and self-contained packages.
