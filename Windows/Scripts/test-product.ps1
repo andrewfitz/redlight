@@ -1011,6 +1011,10 @@ try {
 
     $null = Invoke-Redlight @('location', '41.88', '-87.63')
     $null = Invoke-Redlight @('adaptive', 'bedtime', '23:15')
+    # WinUI and Windows PowerShell can use different Unicode spaces before AM/PM.
+    function Test-LocalClock([string]$Actual, [string]$Expected) {
+        ($Actual -replace '\s', ' ') -eq ($Expected -replace '\s', ' ')
+    }
     $localBedtime = ([datetime]::Today.AddHours(23).AddMinutes(15)).ToString('t')
     $localWake = ([datetime]::Today.AddHours(6).AddMinutes(44)).ToString('t')
     $editedBedtime = ([datetime]::Today.AddHours(22).AddMinutes(47)).ToString('t')
@@ -1018,7 +1022,7 @@ try {
     $null = Wait-For 'Settings show the saved bedtime' {
         try { (Wait-Control $window 'bedtime-time').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
         catch [Windows.Automation.ElementNotAvailableException] {}
-    } { param($time) $time -eq $localBedtime }
+    } { param($time) Test-LocalClock $time $localBedtime }
     (Wait-Control $window 'bedtime-time').SetFocus()
     Set-Text $window 'bedtime-time' $editedBedtime
     $null = Invoke-Redlight @('adaptive', 'wake', '06:44')
@@ -1032,7 +1036,7 @@ try {
                 Focused = $draft.Current.HasKeyboardFocus
             }
         } catch [Windows.Automation.ElementNotAvailableException] {}
-    } { param($form) $form.Wake -eq $localWake -and $form.Bedtime -eq $editedBedtime -and $form.Focused }
+    } { param($form) (Test-LocalClock $form.Wake $localWake) -and $form.Bedtime -eq $editedBedtime -and $form.Focused }
     Set-Text $window 'wake-time' '06:46'
     Invoke-Control (Wait-Control $window 'bedtime-set')
     Invoke-Control (Wait-Control $window 'SettingsBack')
@@ -1044,7 +1048,7 @@ try {
     $null = Invoke-Redlight @('adaptive', 'bedtime', '23:15')
     $null = Wait-For 'A saved field follows subsequent engine changes' {
         Get-Text $window 'bedtime-time'
-    } { param($time) $time -eq $localBedtime }
+    } { param($time) Test-LocalClock $time $localBedtime }
     Invoke-Control (Wait-Control $window 'wake-set')
     $null = Wait-For 'Settings save the unrelated draft' { Invoke-Redlight @('status') } { param($s) $s.wake -eq '06:46' }
     $results.ui.settingsRetainsDraftAndFocus = $true
@@ -1085,8 +1089,22 @@ try {
     $null = Wait-For 'Window Color sets the host level' { Invoke-Redlight @('status') } { param($s) $s.color.set -eq 63 }
     Set-Slider $window 'Slider-whitepoint' 79
     $null = Wait-For 'Window White Point sets the host level' { Invoke-Redlight @('status') } { param($s) $s.whitepoint.set -eq 79 }
-    $null = Invoke-Redlight @('preset', 'save', 'warm')
-    Invoke-Control (Wait-Control $window 'Preset-day')
+    Invoke-Control (Wait-Control $window 'SavePreset')
+    $overwrite = Wait-Control $window 'Preset-warm'
+    Assert-Equal $overwrite.Current.Name 'Overwrite Warm preset' 'Manual preset save target'
+    Invoke-Control $overwrite
+    $null = Wait-For 'Window saves current levels into Warm' { Invoke-Redlight @('status') } {
+        param($s) $s.activePreset -eq 'warm' -and $s.color.set -eq 63 -and $s.whitepoint.set -eq 79
+    }
+    $day = Wait-Control $window 'Preset-day'
+    $day.SetFocus()
+    Invoke-Control $day
+    $null = Wait-For 'Selecting Day retains the focused preset button' { $day.Current } {
+        param($info) $info.Name -eq 'Day, selected preset' -and $info.HasKeyboardFocus
+    }
+    Invoke-Control (Wait-Control $window 'SavePreset')
+    Assert-Equal $day.Current.Name 'Overwrite Day preset' 'The active preset also becomes an overwrite target'
+    Invoke-Control (Wait-Control $window 'SavePreset')
     $null = Wait-For 'Window selects Day preset' { Invoke-Redlight @('status') } { param($s) $s.activePreset -eq 'day' }
     Invoke-Control (Wait-Control $window 'Preset-warm')
     $warm = Wait-For 'Window selects Warm preset' { Invoke-Redlight @('status') } { param($s) $s.activePreset -eq 'warm' }
@@ -1170,7 +1188,7 @@ try {
     Invoke-Control (Wait-Control $window 'OpenSettings')
     $null = Wait-For 'A fresh popup shows the saved wake time' {
         Get-Text $window 'wake-time'
-    } { param($time) $time -eq ([datetime]::Today.AddHours(6).AddMinutes(45)).ToString('t') }
+    } { param($time) Test-LocalClock $time (([datetime]::Today.AddHours(6).AddMinutes(45)).ToString('t')) }
     $results.ui.popupResetsTransientState = $true
 
     $null = Invoke-Redlight @('quit')
