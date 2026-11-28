@@ -80,8 +80,23 @@ function Wait-Status([string]$Path) {
     throw "The host did not respond to $Path."
 }
 
-function Get-RunValue {
-    Get-ItemPropertyValue -Path $runKey -Name 'Redlight' -ErrorAction SilentlyContinue
+function Wait-Window([Diagnostics.Process]$Process) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $Process.Refresh()
+        if ($Process.HasExited) { throw 'The Redlight shell closed before opening its window.' }
+        if ($Process.MainWindowHandle -ne [IntPtr]::Zero) { return }
+        Start-Sleep -Milliseconds 100
+    } while ($timer.ElapsedMilliseconds -lt 20000)
+    throw 'The Redlight shell did not open its window.'
+}
+
+function Get-OptionalRegistryValue([string]$Path) {
+    if (Test-Path -LiteralPath $Path) {
+        $key = Get-Item -LiteralPath $Path
+        try { return ,($key.GetValue('Redlight', $null)) }
+        finally { $key.Dispose() }
+    }
 }
 
 try {
@@ -97,8 +112,8 @@ try {
         $redirected = $parent.Attributes -band [IO.FileAttributes]::ReparsePoint
         Assert-True ($parent.PSIsContainer -and -not $redirected) 'The per-user Programs folder is redirected.'
     }
-    Assert-True (-not (Get-RunValue)) 'A Redlight launch-at-login registration already exists.'
-    $existingApproval = Get-ItemPropertyValue -Path $approvalKey -Name 'Redlight' -ErrorAction SilentlyContinue
+    Assert-True (-not (Get-OptionalRegistryValue $runKey)) 'A Redlight launch-at-login registration already exists.'
+    $existingApproval = Get-OptionalRegistryValue $approvalKey
     Assert-True ($null -eq $existingApproval) 'A Redlight launch-at-login approval already exists.'
     $competitors = @(Get-Process -Name Redlight.Host, RedlightShell -ErrorAction SilentlyContinue |
         Where-Object { $_.SessionId -eq $session })
@@ -117,6 +132,7 @@ try {
     Assert-True ($LASTEXITCODE -eq 0 -and $portableVersion -eq $version) "Portable CLI version was '$portableVersion'."
 
     $portable = Start-Process -FilePath $portableHost -WorkingDirectory $package -PassThru
+    $null = $portable.Handle
     $null = Wait-Host $portableHost
     $null = Wait-Status $portableCli
     $null = Invoke-Cli $portableCli @('off')
@@ -146,7 +162,7 @@ try {
     Assert-True ($link.TargetPath -eq $shell) 'Start menu shortcut points to the wrong executable.'
     Assert-True ((Get-ItemPropertyValue -Path $uninstallKey -Name DisplayVersion) -eq $version) 'Installed Apps version mismatch.'
     $hostCommand = '"{0}"' -f $hostExe
-    Assert-True ((Get-RunValue) -eq $hostCommand) 'The login Run entry is incorrect.'
+    Assert-True ((Get-OptionalRegistryValue $runKey) -eq $hostCommand) 'The login Run entry is incorrect.'
     $results.install = $true
 
     $unownedFile = Join-Path $installed 'user-file.txt'
@@ -163,6 +179,8 @@ try {
     $results.recoveredInterruptedUpgrade = $true
 
     $window = Start-Process -FilePath $link.TargetPath -WorkingDirectory $link.WorkingDirectory -PassThru
+    $null = $window.Handle
+    Wait-Window $window
     $before = Wait-Host $hostExe
     $null = $before.Handle
     $null = Wait-Status $cli
@@ -170,7 +188,7 @@ try {
     & $portableSetup
     Assert-True ($before.HasExited -and $before.ExitCode -eq 0) 'The original host survived upgrade or failed on shutdown.'
     Assert-True ($window.WaitForExit(10000)) 'The shell survived upgrade.'
-    Assert-True ((Get-RunValue) -eq $hostCommand) 'Upgrade lost the login preference.'
+    Assert-True ((Get-OptionalRegistryValue $runKey) -eq $hostCommand) 'Upgrade lost the login preference.'
     $after = Wait-Host $hostExe
     Assert-True ($after.Id -ne $before.Id) 'Upgrade did not restart the host.'
     $null = $after.Handle
@@ -183,7 +201,7 @@ try {
     foreach ($path in @($installed, $shortcut, $uninstallKey)) {
         Assert-True (-not (Test-Path -LiteralPath $path)) "Uninstall left behind $path."
     }
-    Assert-True (-not (Get-RunValue)) 'Uninstall left behind the login Run entry.'
+    Assert-True (-not (Get-OptionalRegistryValue $runKey)) 'Uninstall left behind the login Run entry.'
     Assert-True ((Get-ChildItem -LiteralPath $env:REDLIGHT_PROFILE_DIR -File | Measure-Object).Count -gt 0) 'Uninstall removed settings.'
     $results.uninstall = $true
     $results.passed = $true

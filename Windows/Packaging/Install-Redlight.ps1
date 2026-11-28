@@ -53,8 +53,12 @@ function Assert-PlainDirectory([string]$Directory) {
 
 function Assert-OwnedInstallation([string]$Directory) {
     Assert-PlainDirectory $Directory
-    $marker = Get-Item -LiteralPath (Join-Path $Directory 'PACKAGE-ID') -Force -ErrorAction SilentlyContinue
-    if ($null -eq $marker -or $marker.PSIsContainer -or ($marker.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    $markerPath = Join-Path $Directory 'PACKAGE-ID'
+    if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
+        throw "Setup cannot identify a Redlight installation at $Directory."
+    }
+    $marker = Get-Item -LiteralPath $markerPath -Force
+    if (($marker.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
         [IO.File]::ReadAllText($marker.FullName).Trim() -ne $packageId) {
         throw "Setup cannot identify a Redlight installation at $Directory."
     }
@@ -107,17 +111,36 @@ function Get-InstalledProcess([string]$Path) {
         Where-Object { $_.SessionId -eq $sessionId -and $_.Path -eq $Path }
 }
 
+function Get-OptionalRegistryValue([string]$Path, [string]$Name) {
+    if (Test-Path -LiteralPath $Path) {
+        $key = Get-Item -LiteralPath $Path
+        try { return ,($key.GetValue($Name, $null)) }
+        finally { $key.Dispose() }
+    }
+}
+
 function Stop-InstalledRedlight {
     $shells = @(Get-InstalledProcess $shellPath)
+    foreach ($shell in $shells) {
+        if (-not $shell.HasExited) { $null = $shell.Handle }
+    }
     $runningHosts = @(Get-InstalledProcess $hostPath)
     if ($runningHosts.Count -gt 0) {
         if (-not (Test-Path -LiteralPath $cliPath)) { throw 'Redlight is running and its CLI is missing.' }
         foreach ($runningHost in $runningHosts) { $null = $runningHost.Handle }
-        $command = Start-Process -FilePath $cliPath -ArgumentList 'quit' -NoNewWindow -PassThru
-        if (-not $command.WaitForExit(15000)) { throw 'Redlight did not acknowledge the restore request.' }
-        if ($command.ExitCode -ne 0) {
-            throw "Redlight quit returned exit code $($command.ExitCode). The installation was preserved."
+        $start = [Diagnostics.ProcessStartInfo]::new($cliPath, 'quit')
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $command = [Diagnostics.Process]::Start($start)
+        try {
+            if ($null -eq $command) { throw 'Could not start the Redlight CLI to request display restoration.' }
+            $null = $command.Handle
+            if (-not $command.WaitForExit(15000)) { throw 'Redlight did not acknowledge the restore request.' }
+            if ($command.ExitCode -ne 0) {
+                throw "Redlight quit returned exit code $($command.ExitCode). The installation was preserved."
+            }
         }
+        finally { if ($null -ne $command) { $command.Dispose() } }
         foreach ($runningHost in $runningHosts) {
             if (-not $runningHost.WaitForExit(15000)) {
                 throw 'Redlight did not finish restoring and stopping. The installation was preserved.'
@@ -128,8 +151,13 @@ function Stop-InstalledRedlight {
         }
     }
     foreach ($shell in $shells) {
-        if (-not $shell.HasExited) { [void]$shell.CloseMainWindow() }
-        if (-not $shell.WaitForExit(5000)) { throw 'Close the Redlight window before trying again.' }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $shell.HasExited -and $timer.ElapsedMilliseconds -lt 15000) {
+            $shell.Refresh()
+            if (-not $shell.HasExited) { [void]$shell.CloseMainWindow() }
+            if ($shell.WaitForExit(500)) { break }
+        }
+        if (-not $shell.HasExited) { throw 'Close the Redlight window before trying again.' }
     }
     if (@(Get-InstalledProcess $hostPath).Count -gt 0 -or @(Get-InstalledProcess $shellPath).Count -gt 0) {
         throw 'Redlight restarted during setup. Close it before trying again.'
@@ -192,11 +220,11 @@ try {
         if ($link.TargetPath -ne $shellPath) { throw "The Start menu shortcut already exists: $startMenu" }
     }
     if ((Test-Path -LiteralPath $uninstallKey) -and
-        (Get-ItemPropertyValue -Path $uninstallKey -Name 'ProductId' -ErrorAction SilentlyContinue) -ne $packageId) {
+        (Get-OptionalRegistryValue $uninstallKey 'ProductId') -ne $packageId) {
         throw 'A different application already uses the Redlight uninstall registration.'
     }
     if ($StartAtLogin) {
-        $existingStartup = Get-ItemPropertyValue -Path $runKey -Name $runName -ErrorAction SilentlyContinue
+        $existingStartup = Get-OptionalRegistryValue $runKey $runName
         if ($existingStartup -and $existingStartup -ne $hostCommand) {
             throw 'A different Redlight executable is already registered to start at login.'
         }
@@ -220,10 +248,12 @@ try {
             }
             if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
             Remove-Item -LiteralPath $startMenu, $uninstallKey -Force -ErrorAction SilentlyContinue
-            $runValue = Get-ItemPropertyValue -Path $runKey -Name $runName -ErrorAction SilentlyContinue
+            $runValue = Get-OptionalRegistryValue $runKey $runName
             if ($runValue -eq $hostCommand) {
                 Remove-ItemProperty -Path $runKey -Name $runName
-                Remove-ItemProperty -Path $approvalKey -Name $runName -ErrorAction SilentlyContinue
+                if ($null -ne (Get-OptionalRegistryValue $approvalKey $runName)) {
+                    Remove-ItemProperty -Path $approvalKey -Name $runName
+                }
             }
             Write-Host 'Redlight was uninstalled. Your settings were kept.'
             return
@@ -256,7 +286,7 @@ try {
                 Set-Integration $version
                 if ($StartAtLogin) {
                     if (-not (Test-Path -LiteralPath $runKey)) { [void](New-Item -Path $runKey) }
-                    $approval = Get-ItemPropertyValue -Path $approvalKey -Name $runName -ErrorAction SilentlyContinue
+                    $approval = Get-OptionalRegistryValue $approvalKey $runName
                     if ($approval -is [byte[]] -and $approval.Length -gt 0 -and $approval[0] -in 3, 7) {
                         Remove-ItemProperty -Path $approvalKey -Name $runName
                     }

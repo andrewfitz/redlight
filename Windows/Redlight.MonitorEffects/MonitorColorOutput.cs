@@ -66,7 +66,9 @@ public sealed class MonitorColorOutput : IDisposable
             {
                 if (excludeFromCapture && !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
                     return "Capture exclusion requires Windows 10 version 2004 or later.";
-                if (!IsWow64Process2(GetCurrentProcess(), out ushort emulatedMachine, out _) || emulatedMachine != 0)
+                if (!IsWow64Process2(GetCurrentProcess(), out ushort emulatedMachine, out ushort nativeMachine) ||
+                    emulatedMachine != 0 || (RuntimeInformation.ProcessArchitecture, nativeMachine) is not
+                        ((Architecture.X64, 0x8664) or (Architecture.Arm64, 0xaa64)))
                     return "The compositor requires a native-architecture Redlight process.";
                 if (!ProcessIdToSessionId((uint)Environment.ProcessId, out uint session) ||
                     session == 0 || session != WTSGetActiveConsoleSessionId())
