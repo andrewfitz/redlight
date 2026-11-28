@@ -25,6 +25,8 @@ Adds monochrome action-list icons, distinct artwork for Peek, Pause, and Resume,
 
 Publish a compatible Mac app download and add its verified public URL to the listing. The local [Redlight 2.0.0 disk image](../../Redlight-2.0.0.dmg) contains the Peek renewal command. Select your organization's intended pricing in Maker Console.
 
+Windows release depends on a distributed native Redlight CLI. Before adding Windows to the Marketplace listing or plugin manifest, verify the supported actions on Windows with that CLI. The plugin resolves `%LOCALAPPDATA%\Programs\Redlight\redlight.exe` by default. Set `REDLIGHT_CLI_PATH` to an absolute path to the native executable for a custom installation.
+
 ## Reviewer setup
 
 1. Install the companion Mac app in Applications and open it. Install the plugin and add Redlight Status to a key.

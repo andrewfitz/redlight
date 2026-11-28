@@ -9183,10 +9183,12 @@ class RedlightClient {
     executablePath;
     environment;
     timeoutMs;
+    platform;
     constructor(options = {}) {
         this.executablePath = options.executablePath;
         this.environment = { ...process.env, ...options.environment };
         this.timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
+        this.platform = options.platform ?? process.platform;
     }
     async command(args) {
         return this.run([...args, "--json"]);
@@ -9196,29 +9198,23 @@ class RedlightClient {
     }
     async resolveExecutable() {
         if (this.executablePath) {
-            if (await isExecutable(this.executablePath))
+            if (await isExecutable(this.executablePath, this.platform))
                 return this.executablePath;
             throw new RedlightError(`Configured Redlight executable is not executable: ${this.executablePath}`);
         }
-        const candidates = [
-            this.environment.REDLIGHT_CLI_PATH,
-            "/opt/homebrew/bin/redlight",
-            "/usr/local/bin/redlight",
-            "/Applications/Redlight.app/Contents/MacOS/Redlight",
-            path.join(os.homedir(), "Applications/Redlight.app/Contents/MacOS/Redlight"),
-        ].filter((candidate) => Boolean(candidate));
-        for (const candidate of candidates) {
-            if (await isExecutable(candidate)) {
+        for (const candidate of executableCandidates(this.platform, this.environment, os.homedir())) {
+            if (await isExecutable(candidate, this.platform))
                 return candidate;
-            }
         }
-        throw new RedlightError("Redlight CLI was not found. Install Redlight or configure REDLIGHT_CLI_PATH.");
+        const install = this.platform === "win32" ? "Install the Redlight Windows CLI" : "Install Redlight";
+        throw new RedlightError(`Redlight CLI was not found. ${install} or configure REDLIGHT_CLI_PATH.`);
     }
     async run(args) {
         const executable = await this.resolveExecutable();
         return new Promise((resolve, reject) => {
             const child = spawn(executable, args, {
-                cwd: path.dirname(executable),
+                cwd: (this.platform === "win32" ? path.win32 : path).dirname(executable),
+                windowsHide: true,
                 env: this.environment,
                 stdio: ["ignore", "pipe", "pipe"],
             });
@@ -9275,9 +9271,32 @@ class RedlightClient {
         });
     }
 }
-async function isExecutable(candidate) {
+function executableCandidates(platform, environment, home) {
+    if (platform === "win32") {
+        const variables = new Map(Object.entries(environment).map(([key, value]) => [key.toUpperCase(), value]));
+        const localAppData = variables.get("LOCALAPPDATA") || path.win32.join(home, "AppData", "Local");
+        return [
+            variables.get("REDLIGHT_CLI_PATH"),
+            path.win32.join(localAppData, "Programs", "Redlight", "redlight.exe"),
+        ].filter((candidate) => Boolean(candidate));
+    }
+    return [
+        environment.REDLIGHT_CLI_PATH,
+        "/opt/homebrew/bin/redlight",
+        "/usr/local/bin/redlight",
+        "/Applications/Redlight.app/Contents/MacOS/Redlight",
+        path.join(home, "Applications/Redlight.app/Contents/MacOS/Redlight"),
+    ].filter((candidate) => Boolean(candidate));
+}
+async function isExecutable(candidate, platform) {
+    if (platform === "win32") {
+        const { root, ext } = path.win32.parse(candidate);
+        if (!path.win32.isAbsolute(candidate) || root.length < 2 || ext.toLowerCase() !== ".exe")
+            return false;
+    }
     try {
-        await access(candidate, constants$1.X_OK);
+        if (platform !== "win32")
+            await access(candidate, constants$1.X_OK);
         return (await stat(candidate)).isFile();
     }
     catch {

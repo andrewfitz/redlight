@@ -20,6 +20,7 @@ export type RedlightClientOptions = {
   executablePath?: string;
   environment?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  platform?: NodeJS.Platform;
 };
 
 const defaultTimeoutMs = 8_000;
@@ -28,11 +29,13 @@ export class RedlightClient {
   private readonly executablePath?: string;
   private readonly environment: NodeJS.ProcessEnv;
   private readonly timeoutMs: number;
+  private readonly platform: NodeJS.Platform;
 
   constructor(options: RedlightClientOptions = {}) {
     this.executablePath = options.executablePath;
     this.environment = { ...process.env, ...options.environment };
     this.timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
+    this.platform = options.platform ?? process.platform;
   }
 
   async command(args: string[]): Promise<Status> {
@@ -45,25 +48,16 @@ export class RedlightClient {
 
   async resolveExecutable(): Promise<string> {
     if (this.executablePath) {
-      if (await isExecutable(this.executablePath)) return this.executablePath;
+      if (await isExecutable(this.executablePath, this.platform)) return this.executablePath;
       throw new RedlightError(`Configured Redlight executable is not executable: ${this.executablePath}`);
     }
 
-    const candidates = [
-      this.environment.REDLIGHT_CLI_PATH,
-      "/opt/homebrew/bin/redlight",
-      "/usr/local/bin/redlight",
-      "/Applications/Redlight.app/Contents/MacOS/Redlight",
-      path.join(os.homedir(), "Applications/Redlight.app/Contents/MacOS/Redlight"),
-    ].filter((candidate): candidate is string => Boolean(candidate));
-
-    for (const candidate of candidates) {
-      if (await isExecutable(candidate)) {
-        return candidate;
-      }
+    for (const candidate of executableCandidates(this.platform, this.environment, os.homedir())) {
+      if (await isExecutable(candidate, this.platform)) return candidate;
     }
 
-    throw new RedlightError("Redlight CLI was not found. Install Redlight or configure REDLIGHT_CLI_PATH.");
+    const install = this.platform === "win32" ? "Install the Redlight Windows CLI" : "Install Redlight";
+    throw new RedlightError(`Redlight CLI was not found. ${install} or configure REDLIGHT_CLI_PATH.`);
   }
 
   private async run(args: string[]): Promise<Status> {
@@ -71,7 +65,8 @@ export class RedlightClient {
 
     return new Promise<Status>((resolve, reject) => {
       const child = spawn(executable, args, {
-        cwd: path.dirname(executable),
+        cwd: (this.platform === "win32" ? path.win32 : path).dirname(executable),
+        windowsHide: true,
         env: this.environment,
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -128,9 +123,37 @@ export class RedlightClient {
   }
 }
 
-async function isExecutable(candidate: string): Promise<boolean> {
+export function executableCandidates(
+  platform: NodeJS.Platform,
+  environment: NodeJS.ProcessEnv,
+  home: string,
+): string[] {
+  if (platform === "win32") {
+    const variables = new Map(Object.entries(environment).map(([key, value]) => [key.toUpperCase(), value]));
+    const localAppData = variables.get("LOCALAPPDATA") || path.win32.join(home, "AppData", "Local");
+    return [
+      variables.get("REDLIGHT_CLI_PATH"),
+      path.win32.join(localAppData, "Programs", "Redlight", "redlight.exe"),
+    ].filter((candidate): candidate is string => Boolean(candidate));
+  }
+
+  return [
+    environment.REDLIGHT_CLI_PATH,
+    "/opt/homebrew/bin/redlight",
+    "/usr/local/bin/redlight",
+    "/Applications/Redlight.app/Contents/MacOS/Redlight",
+    path.join(home, "Applications/Redlight.app/Contents/MacOS/Redlight"),
+  ].filter((candidate): candidate is string => Boolean(candidate));
+}
+
+async function isExecutable(candidate: string, platform: NodeJS.Platform): Promise<boolean> {
+  if (platform === "win32") {
+    const { root, ext } = path.win32.parse(candidate);
+    if (!path.win32.isAbsolute(candidate) || root.length < 2 || ext.toLowerCase() !== ".exe") return false;
+  }
+
   try {
-    await access(candidate, constants.X_OK);
+    if (platform !== "win32") await access(candidate, constants.X_OK);
     return (await stat(candidate)).isFile();
   } catch {
     return false;
