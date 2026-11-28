@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -34,7 +35,8 @@ internal static class DesktopStatusResponse
                 !app.BundleID.Any(char.IsControl) && app.Name.Length <= 1024 && !app.Name.Any(char.IsControl))
             .DistinctBy(app => app.BundleID, StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(app => string.Equals(app.BundleID, recent, StringComparison.OrdinalIgnoreCase))
-            .ThenBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase)
+            .ThenBy(app => app.Name, StringComparer.Create(CultureInfo.CurrentCulture,
+                CompareOptions.IgnoreCase | CompareOptions.NumericOrdering))
             .Take(maximumCandidates))
         {
             var candidate = JsonSerializer.SerializeToElement(new

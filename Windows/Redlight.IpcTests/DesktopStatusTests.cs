@@ -92,7 +92,8 @@ internal static class DesktopStatusTests
     {
         var payload = DesktopStatusResponse.EncodeAppCandidates(
         [
-            new("one.exe", "A"),
+            new("one.exe", "A10"),
+            new("two.exe", "A2"),
             new("ONE.EXE", "Duplicate"),
             new("", "Invalid"),
             new("pkg_family", "Packaged") { ExecutablePath = @"C:\Apps\Recent.exe" },
@@ -104,7 +105,7 @@ internal static class DesktopStatusTests
             "App candidates reply lost its envelope");
         var candidates = envelope.GetProperty("candidates");
         Require(candidates.EnumerateArray().Select(app => app.GetProperty("bundleID").GetString())
-            .SequenceEqual(["pkg_family", "one.exe", "zero.exe"]), "App candidates are not recent-first and deduplicated");
+            .SequenceEqual(["pkg_family", "two.exe", "one.exe", "zero.exe"]), "App candidates are not recent-first and deduplicated");
         Require(candidates[0].GetProperty("executablePath").GetString() == @"C:\Apps\Recent.exe",
             "Packaged app candidate lost its executable path");
         var longValue = new string('界', 1000);

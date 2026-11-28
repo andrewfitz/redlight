@@ -316,7 +316,24 @@ internal sealed partial class DesktopHost : IDisposable
         var path = application.ExecutablePath;
         var id = application.PackageFamilyName ?? path;
         return string.IsNullOrWhiteSpace(id) ? null :
-            new ForegroundApp(id, Path.GetFileNameWithoutExtension(path) ?? id) { ExecutablePath = path, ProcessId = application.ProcessId };
+            new ForegroundApp(id, ApplicationName(path, id)) { ExecutablePath = path, ProcessId = application.ProcessId };
+    }
+
+    private static string ApplicationName(string? path, string id)
+    {
+        if (string.IsNullOrEmpty(path))
+            return id;
+        try
+        {
+            var description = FileVersionInfo.GetVersionInfo(path).FileDescription?.Trim();
+            if (!string.IsNullOrEmpty(description) && description.Length <= 1024 && !description.Any(char.IsControl))
+                return description;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            // A protected executable or a process exiting during discovery can lack version resources.
+        }
+        return Path.GetFileNameWithoutExtension(path);
     }
 
     private byte[] AppCandidates() => DesktopStatusResponse.EncodeAppCandidates(

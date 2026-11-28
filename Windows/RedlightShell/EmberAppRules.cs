@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -30,6 +31,7 @@ internal sealed class EmberAppRules : UserControl
     private readonly StackPanel content = new() { Padding = new Thickness(12, 0, 12, 4) };
     private readonly Dictionary<string, Task<BitmapImage?>> icons = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Control> rowControls = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> savedIconPaths = new(StringComparer.OrdinalIgnoreCase);
     private Candidate[] candidates = [];
     private JsonElement status;
     private JsonElement rules;
@@ -52,7 +54,7 @@ internal sealed class EmberAppRules : UserControl
         toggle.MinHeight = 34;
         toggle.Padding = new Thickness(12, 6, 12, 6);
         toggle.CornerRadius = new CornerRadius(12);
-        ToolTipService.SetToolTip(toggle, "Pause hides the tint. Hold shows set values. Shift adjusts the current levels.");
+        ToolTipService.SetToolTip(toggle, "While one of these apps is in front: Pause hides the tint, Hold shows set values, Shift moves what Auto or Manual shows.");
         toggle.Click += async (_, _) => await Toggle();
 
         var heading = Line(6, Star, GridLength.Auto, GridLength.Auto);
@@ -160,6 +162,13 @@ internal sealed class EmberAppRules : UserControl
         }
 
         var saved = ReadRules();
+        foreach (var id in savedIconPaths.Keys.Except(saved.Select(rule => rule.Id), IgnoreCase).ToArray())
+            savedIconPaths.Remove(id);
+        foreach (var rule in saved)
+        {
+            if (candidates.FirstOrDefault(app => app.Matches(rule.Id))?.Path is { } path)
+                savedIconPaths[rule.Id] = path;
+        }
         var help = saved.Length == 0 ? "None" :
             string.Join(", ", saved.Select(rule => $"{rule.Name}: {Title(rule.Kind)}"));
         AutomationProperties.SetName(toggle, $"Per-App, {help}, {(expanded ? "expanded" : "collapsed")}");
@@ -253,7 +262,7 @@ internal sealed class EmberAppRules : UserControl
         var menu = new MenuFlyout();
         foreach (var option in Kinds)
         {
-            var item = new RadioMenuFlyoutItem { Text = Title(option), IsChecked = option == rule.Kind, GroupName = "RuleKind" };
+            var item = new RadioMenuFlyoutItem { Text = Title(option), IsChecked = option == rule.Kind, GroupName = $"RuleKind-{rule.Id}" };
             AutomationProperties.SetAutomationId(item, $"AppRule-{rule.Id}-{option}");
             item.Click += async (_, _) =>
             {
@@ -268,6 +277,7 @@ internal sealed class EmberAppRules : UserControl
                 item.IsChecked = item.Text == Title(rule.Kind);
         };
         kind.Flyout = menu;
+        ToolTipService.SetToolTip(kind, "Pause hides the tint. Hold shows set values. Shift adds them to what Auto or Manual shows.");
         EmberControls.Column(row, kind, 2);
         var remove = RowButton("", $"AppRuleRemove-{rule.Id}", $"Remove the rule for {rule.Name}", 18, 18);
         remove.Content = new Border
@@ -293,7 +303,7 @@ internal sealed class EmberAppRules : UserControl
             AddAmount(rule, "Saturation", "saturation", DisplaySaturation(rule), false, value => rule with
             {
                 Saturation = value == 100 ? null : shift ? value - SaturationBaseline : value
-            }, "At 100%, use global saturation.");
+            }, "Set below 100% to adjust saturation for this app. At 100%, use global saturation.");
         }
     }
 
@@ -313,18 +323,84 @@ internal sealed class EmberAppRules : UserControl
         EmberControls.Column(row, minus, 1);
         EmberControls.Column(row, value, 2);
         EmberControls.Column(row, plus, 3);
-        if (help is not null)
-            ToolTipService.SetToolTip(row, help);
-        content.Children.Add(row);
+        ToolTipService.SetToolTip(row, help ?? (signed
+            ? $"Added to {title.ToLowerInvariant()} while {rule.Name} is in front, in steps of 5%"
+            : $"{title} while {rule.Name} is in front, in steps of 5%"));
+        var control = new AmountControl(amount, minimum, next => _ = Write(SetRule(replace(next))))
+        {
+            Content = row,
+            IsTabStop = true,
+            IsEnabled = connected,
+            UseSystemFocusVisuals = true,
+        };
+        var id = $"AppRuleAmount-{rule.Id}-{channel}";
+        AutomationProperties.SetAutomationId(control, id);
+        AutomationProperties.SetName(control, $"{rule.Name} {title.ToLowerInvariant()} {rule.Kind}");
+        AutomationProperties.SetItemStatus(control, value.Text);
+        rowControls[id] = control;
+        content.Children.Add(control);
 
         Button CreateStep(string face, string action, int delta, bool enabled)
         {
             var button = RowButton(face, $"AppRule{action}-{rule.Id}-{channel}",
                 $"{action} {title} for {rule.Name}, {amount} percent", 18, 18);
+            button.IsTabStop = false;
+            AutomationProperties.SetAccessibilityView(button, AccessibilityView.Raw);
             button.IsEnabled = connected && enabled;
             button.Click += async (_, _) => await Write(SetRule(replace(Math.Clamp(amount + delta, minimum, 100))));
             return button;
         }
+    }
+
+    private sealed class AmountControl(int amount, int minimum, Action<int> change) : UserControl
+    {
+        protected override AutomationPeer OnCreateAutomationPeer() => new AmountPeer(this);
+
+        protected override void OnKeyDown(KeyRoutedEventArgs args)
+        {
+            int delta = args.Key switch
+            {
+                Windows.System.VirtualKey.Up or Windows.System.VirtualKey.Right => Step,
+                Windows.System.VirtualKey.Down or Windows.System.VirtualKey.Left => -Step,
+                _ => 0,
+            };
+            if (delta == 0)
+            {
+                base.OnKeyDown(args);
+                return;
+            }
+            SetAmount(Math.Clamp(amount + delta, minimum, 100));
+            args.Handled = true;
+        }
+
+        private void SetAmount(int next)
+        {
+            if (next != amount && IsEnabled)
+                change(next);
+        }
+
+        private sealed class AmountPeer(AmountControl owner) : FrameworkElementAutomationPeer(owner), IRangeValueProvider
+        {
+            protected override object GetPatternCore(PatternInterface pattern) =>
+                pattern == PatternInterface.RangeValue ? this : base.GetPatternCore(pattern);
+            protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Spinner;
+            protected override string GetClassNameCore() => "AppRuleAmount";
+            public bool IsReadOnly => !owner.IsEnabled;
+            public double LargeChange => Step;
+            public double SmallChange => Step;
+            public double Minimum => owner.Minimum;
+            public double Maximum => 100;
+            public double Value => owner.Amount;
+            public void SetValue(double value)
+            {
+                if (!double.IsFinite(value) || value < Minimum || value > Maximum)
+                    throw new ArgumentOutOfRangeException(nameof(value));
+                owner.SetAmount((int)Math.Round(value));
+            }
+        }
+
+        private int Minimum => minimum;
+        private int Amount => amount;
     }
 
     private void AddCandidates(Rule[] saved)
@@ -447,7 +523,7 @@ internal sealed class EmberAppRules : UserControl
     private int DisplaySaturation(Rule rule) => rule.Saturation is not { } amount ? 100 :
         rule.Kind == "shift" ? Math.Clamp(SaturationBaseline + amount, 0, 100) : amount;
 
-    private string? KnownPath(string id) => candidates.FirstOrDefault(app => app.Matches(id))?.Path;
+    private string? KnownPath(string id) => savedIconPaths.GetValueOrDefault(id);
 
     private Border AppIcon(string id, string? path)
     {

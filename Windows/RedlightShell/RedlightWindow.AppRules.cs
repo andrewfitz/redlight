@@ -95,8 +95,15 @@ internal sealed partial class RedlightWindow
             return;
         appRuleName.Text = $"{target.Name}: {EmberAppRules.Title(target.Kind)}";
         appRuleName.Foreground = editingGlobalLevels ? palette.Muted : palette.Text;
-        ToolTipService.SetToolTip(appRuleName, appRuleName.Text);
-        var action = editingGlobalLevels ? $"Edit {target.Name}" : $"Edit {(automatic ? "Auto" : "Manual")} instead";
+        var mode = automatic ? "Auto" : "Manual";
+        var kind = EmberAppRules.Title(target.Kind);
+        ToolTipService.SetToolTip(appRuleName, editingGlobalLevels
+            ? $"The sliders set {mode}; {target.Name} keeps its {kind}"
+            : $"While {target.Name} is in front, the sliders set its {kind}");
+        AutomationProperties.SetName(appRuleName, editingGlobalLevels
+            ? $"{target.Name} has a {kind}; the sliders set {mode}"
+            : $"The sliders set the {kind} for {target.Name}");
+        var action = editingGlobalLevels ? $"Edit {target.Name}" : $"Edit {mode} instead";
         appRuleEdit.Content = action;
         AutomationProperties.SetName(appRuleEdit, action);
     }
