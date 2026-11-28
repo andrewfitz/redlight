@@ -6,6 +6,8 @@ using System.Text.Json;
 using Redlight.Cli;
 using Redlight.Client;
 
+DesktopPreferenceTests.Run();
+
 CheckCommand(["preset", "late"], """{"preset":{"_0":"deep-red"}}""");
 CheckCommand(["color", "down", "1.5", "--json"], """{"step":{"_0":"color","_1":-1.5}}""");
 CheckCommand(["pause", "until", "sunrise"], """{"pauseFor":{"_0":{"untilSunrise":{}}}}""");

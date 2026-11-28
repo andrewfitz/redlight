@@ -18,9 +18,10 @@ internal sealed class OutputSettings(string directory)
         {
             if (File.Exists(path))
             {
-                if (new FileInfo(path).Length > 16 * 1024)
+                using var stream = File.OpenRead(path);
+                if (stream.Length > 16 * 1024)
                     throw new InvalidDataException("Output settings exceed 16 KiB.");
-                Current = JsonSerializer.Deserialize<OutputPreferences>(File.ReadAllBytes(path), PipeProtocol.JsonOptions) ?? new();
+                Current = JsonSerializer.Deserialize<OutputPreferences>(stream, PipeProtocol.JsonOptions) ?? new();
             }
             else
             {
@@ -29,12 +30,13 @@ internal sealed class OutputSettings(string directory)
                     Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_MONITOR_COMPOSITOR") == "1");
             }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
         {
             Error = "Redlight could not load the display output settings. " + error.Message;
         }
     }
 
+    [System.Runtime.Versioning.SupportedOSPlatform("windows10.0.15063")]
     public void Save(OutputPreferences next, WindowsDisplayOutput output)
     {
         if (next == Current)

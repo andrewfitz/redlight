@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Runtime.Versioning;
 using Redlight.Services;
 
 namespace Redlight.Host;
@@ -12,26 +13,30 @@ internal sealed class HotkeySettings(string directory)
     public string? Error { get; private set; }
     public IReadOnlyList<HotkeyBinding> Bindings { get; private set; } = [];
 
-    public void Load(NativeDesktopServices services)
+    public bool Load()
     {
         try
         {
             var file = new FileInfo(PathName);
             if (file.Exists)
             {
-                if (file.Length > 64 * 1024)
+                using var stream = file.OpenRead();
+                if (stream.Length > 64 * 1024)
                     throw new InvalidDataException("The shortcut settings file exceeds 64 KiB.");
-                var bindings = JsonSerializer.Deserialize<HotkeyBinding[]>(File.ReadAllBytes(PathName), Options);
+                var bindings = JsonSerializer.Deserialize<HotkeyBinding[]>(stream, Options);
                 Bindings = Validate(bindings ?? []);
             }
-            Register(services);
+            Error = null;
+            return true;
         }
-        catch (Exception error) when (error is JsonException or IOException or ArgumentException or UnauthorizedAccessException)
+        catch (Exception error) when (error is JsonException or IOException or InvalidDataException or ArgumentException or UnauthorizedAccessException)
         {
             Error = "Redlight could not load the shortcut settings. " + error.Message;
+            return false;
         }
     }
 
+    [SupportedOSPlatform("windows")]
     public void Replace(JsonElement bindings, NativeDesktopServices services)
     {
         var list = bindings.Deserialize<HotkeyBinding[]>(Options) ??
@@ -39,6 +44,7 @@ internal sealed class HotkeySettings(string directory)
         Save(Validate(list), services);
     }
 
+    [SupportedOSPlatform("windows")]
     public void ReplaceOne(JsonElement command, NativeDesktopServices services)
     {
         var action = command.GetProperty("action").Deserialize<DesktopAction>(Options);
@@ -54,6 +60,7 @@ internal sealed class HotkeySettings(string directory)
         Save(Validate(list), services);
     }
 
+    [SupportedOSPlatform("windows")]
     public void UseSuggested(NativeDesktopServices services)
     {
         var bindings = Bindings.Where(binding => !HotkeyBinding.Suggested.Any(suggested =>
@@ -62,6 +69,7 @@ internal sealed class HotkeySettings(string directory)
         Save(Validate(bindings.Concat(HotkeyBinding.Suggested).ToArray()), services);
     }
 
+    [SupportedOSPlatform("windows")]
     private void Save(IReadOnlyList<HotkeyBinding> list, NativeDesktopServices services)
     {
         Directory.CreateDirectory(directory);
@@ -80,7 +88,8 @@ internal sealed class HotkeySettings(string directory)
         Register(services);
     }
 
-    private void Register(NativeDesktopServices services)
+    [SupportedOSPlatform("windows")]
+    public void Register(NativeDesktopServices services)
     {
         Error = null;
         try

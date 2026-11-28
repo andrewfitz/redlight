@@ -53,7 +53,8 @@ internal sealed partial class DesktopHost : IDisposable
                         onShortcut: QueueShortcut);
                     output.DisplaysChanged += OnDisplayInventory;
                     hotkeys = new(directory);
-                    hotkeys.Load(services);
+                    if (hotkeys.Load())
+                        hotkeys.Register(services);
                     Tick();
                 }
                 catch

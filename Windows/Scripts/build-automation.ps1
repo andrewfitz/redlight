@@ -17,6 +17,21 @@ $null = [IO.Directory]::CreateDirectory($output)
 $sources = @(Get-Content -LiteralPath (Join-Path $automation 'policy-sources.json') -Raw | ConvertFrom-Json)
 $policy = @($sources | ForEach-Object { Join-Path $source $_ })
 $adapter = Join-Path $automation 'Sources/RedlightAutomation/WindowsAutomation.swift'
+
+# Mac callers import RedlightPortable, while these sources share a module on Windows.
+# Apply the same import boundary to the manifest and to portable sources it may not list.
+$portable = @(Get-ChildItem -LiteralPath (Join-Path $source 'Packages/RedlightCore/Sources') -Recurse -File -Filter '*.swift' |
+    ForEach-Object FullName)
+$imports = '(?m)(?:^|;)\s*(?:(?:@\w+(?:\([^\r\n]*?\))?|(?:public|package|internal|fileprivate|private))\s+)*import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?(?<module>\w+)'
+foreach ($file in ($portable + $policy | Sort-Object -Unique)) {
+    foreach ($match in [regex]::Matches([IO.File]::ReadAllText($file), $imports)) {
+        $module = $match.Groups['module'].Value
+        if ($module -cnotin @('Foundation', 'RedlightPortable')) {
+            throw "Swift policy source '$file' imports '$module'. Keep platform frameworks in platform adapters."
+        }
+    }
+}
+
 if ($IsWindows) {
     $target = if ($Architecture -eq 'arm64') { 'aarch64-unknown-windows-msvc' } else { 'x86_64-unknown-windows-msvc' }
     $developerTarget = $env:VSCMD_ARG_TGT_ARCH

@@ -1,11 +1,10 @@
 import Foundation
 
-/// City-level coordinate inferred from the Mac's time zone. Used when Core Location cannot
-/// get a fix (common on desktop Macs that are ethernet-only, with no Wi-Fi scan for
-/// triangulation) so Adaptive and the sun-arc graphic still have a solar position to follow.
+/// City-level coordinates inferred from a time zone so solar calculations can continue
+/// when a device has no location fix.
 /// The cities come from the tz database, in `ZoneCoordinates`.
-enum ApproximateLocation {
-    static func from(_ timeZone: TimeZone, at date: Date = Date()) -> (latitude: Double, longitude: Double) {
+public enum ApproximateLocation {
+    public static func from(_ timeZone: TimeZone, at date: Date = Date()) -> (latitude: Double, longitude: Double) {
         // Foundation preserves older IANA identifiers when they are used as the system zone.
         let identifier = ZoneCoordinates.aliases[timeZone.identifier] ?? timeZone.identifier
         if let known = ZoneCoordinates.table[identifier] { return known }
@@ -14,8 +13,8 @@ enum ApproximateLocation {
     }
 
     /// The zone's UTC offset without daylight saving, in seconds. A location fix is tied
-    /// to it: a different one means the Mac has moved a time zone since the fix was taken.
-    static func standardOffset(of timeZone: TimeZone, at date: Date = Date()) -> Int {
+    /// to it: a different one signals that the standard offset has changed since the fix was taken.
+    public static func standardOffset(of timeZone: TimeZone, at date: Date = Date()) -> Int {
         timeZone.secondsFromGMT(for: date) - Int(timeZone.daylightSavingTimeOffset(for: date).rounded())
     }
 

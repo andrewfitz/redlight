@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Redlight
+@testable import RedlightPortable
 
 @Suite struct ApproximateLocationTests {
     @Test func chicagoTimeZoneMapsNearTheCity() {
@@ -21,6 +21,7 @@ import Testing
         for (alias, canonical) in [("US/Alaska", "America/Anchorage"), ("NZ", "Pacific/Auckland"),
                                    ("Asia/Calcutta", "Asia/Kolkata"), ("NZ-CHAT", "Pacific/Chatham"),
                                    ("Canada/Pacific", "America/Vancouver"), ("Canada/Eastern", "America/Toronto")] {
+            #expect(ZoneCoordinates.aliases[alias] == canonical)
             let legacyZone = try #require(TimeZone(identifier: alias))
             let canonicalZone = try #require(TimeZone(identifier: canonical))
             let at = Date(timeIntervalSince1970: 1_750_000_000)
@@ -52,6 +53,7 @@ import Testing
         let winter = ISO8601DateFormatter().date(from: "2025-01-01T12:00:00Z")!
         let a = ApproximateLocation.from(tz, at: summer)
         let b = ApproximateLocation.from(tz, at: winter)
+        #expect(tz.secondsFromGMT(for: summer) != tz.secondsFromGMT(for: winter))
         #expect(a == b)
         #expect(abs(a.latitude - 64.18) < 0.1 && abs(a.longitude - (-51.73)) < 0.1)
         #expect(ApproximateLocation.standardOffset(of: tz, at: summer)
@@ -61,24 +63,31 @@ import Testing
         #expect(ApproximateLocation.standardOffset(of: chicago, at: winter) == -6 * 3_600)
     }
 
-    @Test func everyZoneTheSystemKnowsHasACity() throws {
+    @Test func generatedZoneTableIsConsistent() {
         #expect(ZoneCoordinates.table.count == ZoneCoordinates.zoneCount)
         #expect(ZoneCoordinates.aliases.count == ZoneCoordinates.aliasCount)
         #expect(ZoneCoordinates.table.values.allSatisfy { abs($0.latitude) <= 90 && abs($0.longitude) <= 180 })
         #expect(ZoneCoordinates.aliases.values.allSatisfy { ZoneCoordinates.table[$0] != nil })
+    }
+
+    #if os(macOS)
+    @Test func everyZoneTheSystemKnowsHasACity() {
         // "GMT" is the one zone Foundation lists that is no place at all.
         let missing = TimeZone.knownTimeZoneIdentifiers.filter {
             ZoneCoordinates.table[ZoneCoordinates.aliases[$0] ?? $0] == nil
         }
         #expect(missing.allSatisfy { $0 == "GMT" }, "\(missing)")
     }
+    #endif
 
     @Test func zonesTheOldHeuristicPutInTheWrongHemisphereAreRight() throws {
         for (id, latitude, longitude) in [("America/Coyhaique", -45.57, -72.07), ("Atlantic/Stanley", -51.7, -57.85),
                                           ("Pacific/Pago_Pago", -14.27, -170.7), ("Atlantic/St_Helena", -15.92, -5.7),
                                           ("Asia/Srednekolymsk", 67.47, 153.72), ("America/Thule", 76.57, -68.78)] {
-            guard let zone = TimeZone(identifier: id) else { continue }   // newer than this macOS
-            let coord = ApproximateLocation.from(zone)
+            // Older system tz databases may omit a zone even when the generated table has it.
+            let estimated = TimeZone(identifier: id).map { ApproximateLocation.from($0) }
+            let generated = ZoneCoordinates.table[ZoneCoordinates.aliases[id] ?? id]
+            let coord = try #require(estimated ?? generated, "\(id)")
             #expect(abs(coord.latitude - latitude) < 0.1 && abs(coord.longitude - longitude) < 0.1, "\(id)")
         }
     }

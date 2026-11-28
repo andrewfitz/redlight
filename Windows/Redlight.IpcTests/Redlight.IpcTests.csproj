@@ -11,5 +11,7 @@
     <ProjectReference Include="../Redlight.Output/Redlight.Output.csproj" />
     <ProjectReference Include="../Redlight.Services/Redlight.Services.csproj" />
     <Compile Include="../Redlight.Host/DesktopStatusResponse.cs" Link="DesktopStatusResponse.cs" />
+    <Compile Include="../Redlight.Host/HotkeySettings.cs" Link="HotkeySettings.cs" />
+    <Compile Include="../Redlight.Host/OutputSettings.cs" Link="OutputSettings.cs" />
   </ItemGroup>
 </Project>

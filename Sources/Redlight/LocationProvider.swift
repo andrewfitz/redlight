@@ -1,6 +1,7 @@
 import CoreLocation
 import CoreFoundation
 import Foundation
+import RedlightPortable
 
 enum LocationAuthorization { case notDetermined, denied, authorized }
 

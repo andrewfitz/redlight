@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Generate Sources/Redlight/ZoneCoordinates.swift from the tz database.
+"""Generate Packages/RedlightCore/Sources/RedlightPortable/ZoneCoordinates.swift from the tz database.
 
-Adaptive falls back to the city of the Mac's time zone when it has no location fix.
+Adaptive falls back to the city of the device's time zone when it has no location fix.
 `zone.tab` gives every zone's principal city; `tzdata.zi` gives the old names that are
 links to those zones. Run this after a tz database update:
 
@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ZONEINFO = Path("/usr/share/zoneinfo")
-OUTPUT = ROOT / "Sources" / "Redlight" / "ZoneCoordinates.swift"
+OUTPUT = ROOT / "Packages" / "RedlightCore" / "Sources" / "RedlightPortable" / "ZoneCoordinates.swift"
 
 _COORDINATES = re.compile(r"^([+-])(\d{2})(\d{2})(\d{2})?([+-])(\d{3})(\d{2})(\d{2})?$")
 
