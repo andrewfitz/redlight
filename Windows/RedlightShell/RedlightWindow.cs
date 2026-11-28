@@ -35,6 +35,8 @@ internal sealed partial class RedlightWindow : Window
     private readonly StackPanel automatic = new() { Spacing = 5 };
     private readonly PopupPager modePane = new();
     private readonly PopupPager pagePager = new();
+    private readonly Grid stateRow;
+    private readonly FontIcon appPauseGlyph;
     private readonly TextBlock stateLine;
     private readonly TextBlock unavailable;
     private readonly TextBlock error;
@@ -168,7 +170,12 @@ internal sealed partial class RedlightWindow : Window
         stateLine.TextWrapping = TextWrapping.Wrap;
         AutomationProperties.SetAutomationId(stateLine, "EngineStatus");
         AutomationProperties.SetLiveSetting(stateLine, AutomationLiveSetting.Polite);
-        controls.Children.Add(stateLine);
+        stateRow = Row(5, new GridLength(1, GridUnitType.Star));
+        stateRow.ColumnDefinitions[0].Width = GridLength.Auto;
+        appPauseGlyph = EmberControls.Symbol("\uF736", palette.Warning, 10);
+        EmberControls.Column(stateRow, appPauseGlyph, 0);
+        EmberControls.Column(stateRow, stateLine, 1);
+        controls.Children.Add(stateRow);
         var pauseLabel = EmberControls.PopoverLabel("Pause for", palette.Tertiary, 11.5);
         pauseLabel.VerticalAlignment = VerticalAlignment.Center;
         pauseUntilSunrise = PauseLengthButton("Until sunrise", "Pause until sunrise", 0);
@@ -485,7 +492,7 @@ internal sealed partial class RedlightWindow : Window
         modePane.Finish();
         ApplyStatus();
         stateLine.Text = $"Engine disconnected. {reason}";
-        stateLine.Visibility = Visibility.Visible;
+        stateRow.Visibility = Visibility.Visible;
         retry.Visibility = Visibility.Visible;
     }
 
@@ -556,7 +563,7 @@ internal sealed partial class RedlightWindow : Window
         pause.CornerRadius = paused ? new CornerRadius(13) : new CornerRadius(13, 0, 0, 13);
         pause.Padding = paused ? new Thickness(10, 0, 10, 0) : new Thickness(4, 0, 0, 0);
         var pauseContent = paused ? resumeContent : peeking ? peekGlyph : pauseGlyph;
-        peekGlyph.SetLooking(popupVisible && !paused && peeking);
+        peekGlyph.SetLooking(popupVisible && settings is null && !paused && peeking);
         if (!ReferenceEquals(pause.Content, pauseContent))
         {
             pause.Content = pauseContent;
@@ -593,10 +600,22 @@ internal sealed partial class RedlightWindow : Window
         var activeApp = Get(status, "activeApp");
         var pausedForApp = Get(Get(activeApp, "rule"), "pause").ValueKind == JsonValueKind.Object;
         var outputError = Text(status, "outputError");
+        var pausedApp = connected && on && !paused && pausedForApp && string.IsNullOrEmpty(outputError)
+            ? Text(activeApp, "name") : null;
         stateLine.Text = !connected ? "Connecting to the Redlight engine…" :
-            !string.IsNullOrEmpty(outputError) ? outputError :
-            on && !paused && pausedForApp ? $"Off for {Text(activeApp, "name")}" : "";
-        stateLine.Visibility = string.IsNullOrEmpty(stateLine.Text) ? Visibility.Collapsed : Visibility.Visible;
+            !string.IsNullOrEmpty(outputError) ? outputError : pausedApp is not null ? $"Off for {pausedApp}" : "";
+        stateRow.Visibility = string.IsNullOrEmpty(stateLine.Text) ? Visibility.Collapsed : Visibility.Visible;
+        appPauseGlyph.Visibility = pausedApp is null ? Visibility.Collapsed : Visibility.Visible;
+        if (pausedApp is not null)
+        {
+            AutomationProperties.SetName(stateLine, $"Paused while {pausedApp} is in front");
+            ToolTipService.SetToolTip(stateRow, $"Redlight pauses while {pausedApp} is in front");
+        }
+        else
+        {
+            stateLine.ClearValue(AutomationProperties.NameProperty);
+            stateRow.ClearValue(ToolTipService.ToolTipProperty);
+        }
 
         var capabilities = Get(status, "capabilities");
         ShowDisplays(capabilities);
@@ -942,6 +961,7 @@ internal sealed partial class RedlightWindow : Window
         if (connected)
             settings.Update(status);
         controls.Visibility = Visibility.Collapsed;
+        peekGlyph.SetLooking(false);
         settings.Loaded += (sender, _) =>
         {
             if (sender is FrameworkElement element && FocusManager.FindFirstFocusableElement(element) is Control first)
@@ -968,6 +988,7 @@ internal sealed partial class RedlightWindow : Window
         pagePager.Body.Children.Remove(settings);
         settings = null;
         controls.Visibility = Visibility.Visible;
+        peekGlyph.SetLooking(popupVisible && ReferenceEquals(pause.Content, peekGlyph));
         scroll.ChangeView(null, 0, null, disableAnimation: true);
         if (restoreFocus && controlsReturnFocus?.Focus(FocusState.Programmatic) != true)
             settingsLink.Focus(FocusState.Programmatic);
