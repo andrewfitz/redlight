@@ -66,9 +66,10 @@ if (!$Version -or [version]$Version -le [version]$installed) { throw 'Updates re
 if ($Mode -eq 'Install') {
     if ($ParentProcessId -le 0) { throw 'Install requires the exiting host process ID.' }
     $parent = Get-Process -Id $ParentProcessId -ErrorAction SilentlyContinue
-    if ($parent) {
+    if ($parent -and !$parent.HasExited) {
         try {
-            if ($parent.Path -ne (Join-Path $PSScriptRoot 'Redlight.Host.exe') -or !$parent.WaitForExit(30000)) {
+            $null = $parent.Handle
+            if ((!$parent.HasExited -and $parent.Path -ne (Join-Path $PSScriptRoot 'Redlight.Host.exe')) -or !$parent.WaitForExit(30000)) {
                 throw 'The installed host must finish quitting before update installation.'
             }
             if ($parent.ExitCode -ne 0) { throw 'The installed host exited with an error.' }
