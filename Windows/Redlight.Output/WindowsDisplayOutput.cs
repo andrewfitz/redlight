@@ -27,6 +27,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private readonly Thread thread;
     private readonly string windowClass = $"Redlight.Output.{Guid.NewGuid():N}";
     private readonly WindowProcedure procedure;
+    private readonly WinEventProcedure orderProcedure;
+    private nint foregroundOrderHook, objectOrderHook;
+    private bool checkOrderPending;
     private readonly Dictionary<string, Overlay> overlays = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<nint, Overlay> surfaces = new();
     private readonly HashSet<string> gammaSources = new(StringComparer.OrdinalIgnoreCase);
@@ -70,6 +73,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         this.useMonitorCompositor = useMonitorCompositor;
         this.excludeCompositorFromCapture = excludeCompositorFromCapture;
         procedure = WindowProc;
+        orderProcedure = OnWindowOrderChanged;
         thread = new Thread(Run) { IsBackground = true, Name = "Redlight display output" };
         thread.Start();
         ready.Task.GetAwaiter().GetResult();
@@ -225,6 +229,11 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             if (watcher == 0)
                 throw NativeError("CreateWindowEx");
 
+            // Out-of-context events arrive on this thread. Skip only our rendering thread so
+            // the HUD on the services thread and windows in the shell process still trigger checks.
+            const uint skipOwnThread = 1;
+            foregroundOrderHook = SetWinEventHook(3, 3, 0, orderProcedure, 0, 0, skipOwnThread);
+            objectOrderHook = SetWinEventHook(0x8002, 0x8004, 0, orderProcedure, 0, 0, skipOwnThread);
             gamma = new NativeGammaOutput();
             gammaSources.UnionWith(gamma.Recover());
             matrixNative = new WindowsDesktopColorTransform();
@@ -250,6 +259,10 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         }
         finally
         {
+            if (foregroundOrderHook != 0)
+                UnhookWinEvent(foregroundOrderHook);
+            if (objectOrderHook != 0)
+                UnhookWinEvent(objectOrderHook);
             foreach (string key in overlays.Keys.ToArray())
                 Close(key);
             ShutdownNativeBackends();
@@ -320,6 +333,10 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                 case Stop:
                     PostQuitMessage(0);
                     return 0;
+                case CheckWindowOrder:
+                    checkOrderPending = false;
+                    RestoreWindowOrder();
+                    return 0;
                 case ProfilesChanged:
                     profiles.Invalidate();
                     ScheduleRefresh();
@@ -377,6 +394,45 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             }
         }
         return DefWindowProc(window, message, wParam, lParam);
+    }
+
+    private void OnWindowOrderChanged(nint hook, uint eventId, nint window, int objectId,
+        int childId, uint threadId, uint time)
+    {
+        if (checkOrderPending || (overlays.Count == 0 && compositors.Count == 0) ||
+            window == 0 || childId != 0 || eventId == 0x8003) // EVENT_OBJECT_HIDE
+            return;
+        // Reordering top-level children can be reported on the desktop's client object.
+        if (window != GetDesktopWindow() && (objectId != 0 || GetAncestor(window, 2) != window))
+            return;
+        checkOrderPending = PostMessage(watcher, CheckWindowOrder);
+    }
+
+    private void RestoreWindowOrder()
+    {
+        var filters = new Dictionary<nint, Rect>();
+        foreach (var overlay in overlays.Values)
+            filters.Add(overlay.Handle, overlay.Bounds);
+        foreach (var (source, bounds) in compositors)
+        {
+            if (compositor?.GetSurfaceWindow(source) is { } handle && handle != 0)
+                filters.Add(handle, bounds);
+        }
+        foreach (var (filter, bounds) in filters)
+        {
+            // Inspect only windows above this filter. Other displays' filters share the same band.
+            var visited = new HashSet<nint>();
+            for (nint above = GetWindow(filter, 3); above != 0 && visited.Add(above); above = GetWindow(above, 3))
+            {
+                if (filters.ContainsKey(above) || !IsWindowVisible(above) || !GetWindowRect(above, out var other) ||
+                    other.Left >= bounds.Right || other.Right <= bounds.Left ||
+                    other.Top >= bounds.Bottom || other.Bottom <= bounds.Top)
+                    continue;
+                const uint noSizeMoveActivateOwner = 0x0213;
+                SetWindowPos(filter, Topmost, 0, 0, 0, 0, noSizeMoveActivateOwner);
+                break;
+            }
+        }
     }
 
     private void ScheduleRefresh()

@@ -106,6 +106,9 @@ internal sealed class DesktopSwatch : IDisposable
         SetThreadDpiAwarenessContext(previousDpiContext);
     }
 
+    [DllImport("user32.dll")]
+    internal static extern nint GetForegroundWindow();
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmFlush();
     [DllImport("user32.dll")]

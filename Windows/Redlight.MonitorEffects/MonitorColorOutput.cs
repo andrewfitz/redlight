@@ -146,6 +146,9 @@ public sealed class MonitorColorOutput : IDisposable
         }
     }
 
+    public nint GetSurfaceWindow(string source) =>
+        surfaces.TryGetValue(source, out var surface) ? surface.Host : 0;
+
     public bool HasCaptureError(string source) =>
         surfaces.TryGetValue(source, out var surface) && surface.CaptureError is not null;
 

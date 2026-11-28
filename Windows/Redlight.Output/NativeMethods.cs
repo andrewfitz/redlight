@@ -18,6 +18,7 @@ internal static class NativeMethods
     internal const uint RefreshDisplays = 0x8002;
     internal const uint Stop = 0x8003;
     internal const uint ProfilesChanged = 0x8004;
+    internal const uint CheckWindowOrder = 0x8005;
     internal const uint Popup = 0x80000000;
     internal const uint OverlayStyle = 0x00080000 | 0x00000020 | 0x00000008 | 0x00000080 | 0x08000000;
     internal const uint ShowWithoutActivating = 0x0040 | 0x0010 | 0x0200;
@@ -84,6 +85,31 @@ internal static class NativeMethods
 
     internal delegate nint WindowProcedure(nint window, uint message, nuint wParam, nint lParam);
     internal delegate int MonitorProcedure(nint monitor, nint dc, nint bounds, nint data);
+
+    internal delegate void WinEventProcedure(nint hook, uint eventId, nint window, int objectId,
+        int childId, uint threadId, uint time);
+
+    [DllImport("user32.dll")]
+    internal static extern nint SetWinEventHook(uint first, uint last, nint module, WinEventProcedure callback,
+        uint process, uint thread, uint flags);
+
+    [DllImport("user32.dll")]
+    internal static extern bool UnhookWinEvent(nint hook);
+
+    [DllImport("user32.dll")]
+    internal static extern nint GetWindow(nint window, uint command);
+
+    [DllImport("user32.dll")]
+    internal static extern bool IsWindowVisible(nint window);
+
+    [DllImport("user32.dll")]
+    internal static extern nint GetAncestor(nint window, uint flags);
+
+    [DllImport("user32.dll")]
+    internal static extern nint GetDesktopWindow();
+
+    [DllImport("user32.dll")]
+    internal static extern bool GetWindowRect(nint window, out Rect bounds);
 
     [DllImport("kernel32.dll", EntryPoint = "GetModuleHandleW")]
     internal static extern nint GetModuleHandle(nint name);

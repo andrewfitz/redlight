@@ -44,6 +44,17 @@ internal static class LiveOutputChecks
         swatch.WaitFor(pixel => Matches(pixel, 0xffffff));
         Console.WriteLine($"The active output followed live source changes to {Rgb(changed)}, {Rgb(black)} and back.");
 
+        nint foreground = DesktopSwatch.GetForegroundWindow();
+        using (var laterTopmost = new DesktopSwatch())
+        {
+            laterTopmost.SetColor(bluePatch);
+            laterTopmost.WaitFor(pixel => Matches(pixel, bluePatch));
+            Require(DesktopSwatch.GetForegroundWindow() == foreground,
+                "Restoring the filter above a new topmost window changed the foreground window.");
+        }
+        swatch.WaitFor(pixel => Matches(pixel, 0xffffff));
+        Console.WriteLine("A newly shown topmost window stayed filtered without changing foreground focus.");
+
         var clock = Stopwatch.StartNew();
         for (int iteration = 0; iteration < 25_000; iteration++)
             output.Apply(active);
