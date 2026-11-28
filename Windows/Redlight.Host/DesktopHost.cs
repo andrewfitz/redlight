@@ -157,8 +157,10 @@ internal sealed partial class DesktopHost : IDisposable
             Interlocked.Exchange(ref foregroundChanged, 1);
         }
 
-        bool away = locked || disconnected || suspended || displaySleeping;
-        bool available = !away;
+        // Display power notifications are advisory. A virtual display can report
+        // sleep while its interactive desktop is still visible and responding.
+        bool available = !locked && !disconnected && !suspended;
+        bool away = !available;
         if (outputDesktopAvailable != available)
         {
             output.SetDesktopAvailable(available);
@@ -171,7 +173,8 @@ internal sealed partial class DesktopHost : IDisposable
         if (Interlocked.Exchange(ref foregroundChanged, 0) != 0)
             RefreshForeground(away);
 
-        var presence = DesktopPresence.Sample(away);
+        bool presenceAway = away || displaySleeping;
+        var presence = DesktopPresence.Sample(presenceAway);
         engine.SetPresence(presence.CountAsPresent, presence.ClearlyAway);
 
         DrainShortcutEvents(away);
@@ -195,7 +198,7 @@ internal sealed partial class DesktopHost : IDisposable
         }
 
         var presenceDelay = TimeSpan.FromSeconds(5);
-        if (!away)
+        if (!presenceAway)
         {
             var attendedFor = TimeSpan.FromMinutes(10) - presence.Idle;
             // When already idle, watch for input within the current app.

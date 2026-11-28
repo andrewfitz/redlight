@@ -650,7 +650,11 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             {
                 string state = matrixRestorePending ? "error" : matrixActive ? "active" :
                     unsupported is null ? "inactive" : "unsupported";
-                string detail = reportDetail ?? (matrixActive ? "Verified desktop-wide color effect readback." : "No tint is active.");
+                string detail = reportDetail ?? (matrixActive
+                    ? "Verified desktop-wide color effect readback."
+                    : suspended || !desktopAvailable
+                        ? "Display effects are suspended while the Windows desktop is unavailable."
+                        : "No tint is active.");
                 updated.Add(canComposite && compositorDetail is null
                     ? new(key, state, CompositorBackend, true, true, true, true, detail)
                     : Report(screen, state, detail, matrixActive ? MatrixBackend : Backend));

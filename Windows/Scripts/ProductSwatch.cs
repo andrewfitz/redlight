@@ -14,11 +14,33 @@ namespace RedlightAcceptance
             internal int Y;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ProcessMachineInformation
+        {
+            internal ushort Machine;
+            private ushort reserved;
+            internal uint Attributes;
+        }
+
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool IsWow64Process2(IntPtr process, out ushort image, out ushort host);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessInformation(IntPtr process, int informationClass,
+            out ProcessMachineInformation information, uint size);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int length);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint SetThreadExecutionState(uint flags);
+
+        public static uint KeepDisplayAwake()
+        {
+            const uint Continuous = 0x80000000;
+            const uint DisplayRequired = 0x00000002;
+            return SetThreadExecutionState(Continuous | DisplayRequired);
+        }
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
@@ -73,12 +95,17 @@ namespace RedlightAcceptance
         [DllImport("gdi32.dll")]
         private static extern bool GetDeviceGammaRamp(IntPtr dc, [Out] ushort[] sample);
 
-        public static ushort[] ProcessMachines(IntPtr process)
+        public static uint[] ProcessMachines(IntPtr process)
         {
             ushort image, host;
             if (!IsWow64Process2(process, out image, out host))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
-            return new ushort[] { image, host };
+            const int ProcessMachineTypeInfo = 9;
+            ProcessMachineInformation machine;
+            if (!GetProcessInformation(process, ProcessMachineTypeInfo, out machine,
+                (uint)Marshal.SizeOf(typeof(ProcessMachineInformation))))
+                return new uint[] { image, host, 0, (uint)Marshal.GetLastWin32Error() };
+            return new uint[] { image, host, machine.Machine, 0 };
         }
 
         public static string ProcessImage(IntPtr process)

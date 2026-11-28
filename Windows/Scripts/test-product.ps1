@@ -224,11 +224,15 @@ $shell = $null
 $runtime = $null
 $swatch = $null
 $previousDpiContext = [IntPtr]::Zero
+$previousExecutionState = 0
 $restoreAppearance = $null
 $themePath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 $themeNames = @('AppsUseLightTheme', 'SystemUsesLightTheme')
 $originalTheme = @{}
 try {
+    # Keep the interactive fixture awake even when the VM runner is otherwise idle.
+    $previousExecutionState = [RedlightAcceptance.Native]::KeepDisplayAwake()
+    Assert-True ($previousExecutionState -ne 0) 'Windows refused the interactive display wake request.'
     $cold = [Diagnostics.Stopwatch]::StartNew()
     $shell = Start-Redlight
     $window = Wait-For 'Redlight window' { Get-ShellWindow $shell } { param($w) $null -ne $w }
@@ -247,15 +251,20 @@ try {
     Assert-Equal ([RedlightAcceptance.Native]::ProcessImage($runtime.Handle)) $hostExe 'Running host executable'
     $results.processes = [ordered]@{}
     foreach ($process in @($shell, $runtime)) {
-        $machine, $native = [RedlightAcceptance.Native]::ProcessMachines($process.Handle)
-        Assert-Equal $native $machines[$HostArchitecture] 'Running process host architecture'
-        $expectedMachine = if ($Architecture -eq $HostArchitecture) { 0 } else { $machines[$Architecture] }
-        Assert-Equal $machine $expectedMachine 'Running process emulation architecture'
+        $machine, $native, $queriedMachine, $queryError = [RedlightAcceptance.Native]::ProcessMachines($process.Handle)
+        $actualImageMachine = Get-ImageMachine ([RedlightAcceptance.Native]::ProcessImage($process.Handle))
+        $effectiveMachine = if ($queriedMachine) { $queriedMachine } elseif ($machine) { $machine } else { $actualImageMachine }
         $results.processes[$process.ProcessName] = [ordered]@{
             pid = $process.Id
-            processMachine = '0x{0:X4}' -f $machine
+            imageMachine = '0x{0:X4}' -f $actualImageMachine
+            wow64ProcessMachine = '0x{0:X4}' -f $machine
+            processMachineTypeInfo = '0x{0:X4}' -f $queriedMachine
+            processMachineTypeInfoError = $queryError
+            effectiveMachine = '0x{0:X4}' -f $effectiveMachine
             nativeMachine = '0x{0:X4}' -f $native
         }
+        Assert-Equal $native $machines[$HostArchitecture] 'Running process host architecture'
+        Assert-Equal $effectiveMachine $machines[$Architecture] 'Running process effective architecture'
     }
 
     $null = Invoke-Redlight @('adaptive', 'off')
@@ -285,16 +294,18 @@ try {
     $swatch.Show()
     $swatch.Activate()
     [Windows.Forms.Application]::DoEvents()
-    if ([RedlightAcceptance.Native]::GetForegroundWindow() -ne $swatch.Handle) {
-        $point = $swatch.PointToScreen([Drawing.Point]::new(48, 48))
-        [void][RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)
-    }
+    $point = $swatch.PointToScreen([Drawing.Point]::new(48, 48))
+    Assert-True ([RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)) 'The primary desktop swatch is not exposed for input.'
     $null = Wait-For 'Swatch gains focus' {
         [Windows.Forms.Application]::DoEvents()
         [RedlightAcceptance.Native]::GetForegroundWindow()
     } {
         param($hwnd) $hwnd -eq $swatch.Handle
     }
+    $null = Wait-For 'Awake desktop sends input to the controlled swatch' {
+        [Windows.Forms.Application]::DoEvents()
+        [int]$swatch.Tag
+    } { param($count) $count -gt 0 }
     $results.capture = [ordered]@{}
     $results.capture.baseline = Wait-For 'Untinted white CAPTUREBLT pixel' { Read-Swatch $swatch } {
         param($pixel) $pixel[0] -ge 248 -and $pixel[1] -ge 248 -and $pixel[2] -ge 248
@@ -307,8 +318,12 @@ try {
     $null = Invoke-Redlight @('color', '55')
     $null = Invoke-Redlight @('whitepoint', '85')
     $null = Invoke-Redlight @('on')
-    $tinted = Wait-For 'Manual output settles' { Invoke-Redlight @('status') } {
-        param($s) $s.on -and !$s.fading -and $s.color.target -eq 55 -and $s.whitepoint.target -eq 85
+    $tinted = Wait-For 'Manual output reaches the active desktop source' {
+        $results.activeStatus = Invoke-Redlight @('status')
+        $results.activeStatus
+    } {
+        param($s) $s.on -and !$s.fading -and $s.color.target -eq 55 -and $s.whitepoint.target -eq 85 -and
+            @($s.outputReports | Where-Object { $_.key -eq $display.key -and $_.state -eq 'active' }).Count -eq 1
     }
     Assert-True (!$tinted.outputError) "Output returned an error: $($tinted.outputError)"
     $results.activeOutput = $tinted.outputReports
@@ -525,6 +540,17 @@ try {
     }
     $prefs = Invoke-Redlight @('status')
     Assert-True (@($prefs.appRules | Where-Object { $_.bundleID -eq 'redlight-acceptance.exe' }).Count -eq 1) 'Saved app rule did not reach status.'
+    Invoke-Control (Wait-Control $window 'OpenSettings')
+    Invoke-Control (Wait-Control $window 'Settings-diagnostics')
+    $runtimeArch = if ($Architecture -eq 'ARM64') { 'Arm64' } else { 'X64' }
+    $archLabel = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::NameProperty, "Process architecture $runtimeArch")
+    $null = Wait-For 'WinUI process reports its running .NET architecture' {
+        $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $archLabel)
+    } { param($element) $null -ne $element }
+    $results.ui.runtimeArchitecture = $runtimeArch
+    Invoke-Control (Wait-Control $window 'SettingsBack')
+    Invoke-Control (Wait-Control $window 'SettingsBack')
     $null = Invoke-Redlight @('off')
 
     $results.disabledIdle = Measure-Idle $runtime $shell
@@ -683,6 +709,9 @@ try {
     if ($swatch) { $swatch.Dispose() }
     if ($previousDpiContext -ne [IntPtr]::Zero) {
         [void][RedlightAcceptance.Native]::SetThreadDpiAwarenessContext($previousDpiContext)
+    }
+    if ($previousExecutionState -ne 0) {
+        [void][RedlightAcceptance.Native]::SetThreadExecutionState($previousExecutionState)
     }
     if (!$results.passed) {
         try {

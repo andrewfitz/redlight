@@ -6,6 +6,7 @@ Directory.CreateDirectory(root);
 try
 {
     ManualAndPersistence(Path.Combine(root, "manual"));
+    ManualSmokeSequence(Path.Combine(root, "native-manual-sequence"));
     RulesAndPause(Path.Combine(root, "rules"));
     AutoAndSunrise(Path.Combine(root, "auto"));
     LearnedAutomation(Path.Combine(root, "learning"));
@@ -93,6 +94,35 @@ static void ManualAndPersistence(string path)
     var cleared = Send(reopened, """{"command":"displayOverride","selector":"mobile","channel":"color","value":null}""");
     Check(cleared.Displays[1].ColorOverride == null, "Explicit null should clear a display override.");
     Check(Reject(reopened, """{"v":8,"command":{"status":{}}}""").Code == "system", "Protocol version error mismatch.");
+}
+
+static void ManualSmokeSequence(string path)
+{
+    var clock = new ManualClock();
+    var output = new TestOutput();
+    using var engine = new ProductEngine(path, output, new TestAuto(), clock);
+    const string key = @"windows:monitor:\\?\DISPLAY#DEFAULT_MONITOR#4&37A02407&0&UID0#{E6F07B5F-EE97-4A90-B076-33F57BF4EAA7}";
+    engine.SetDisplays([new(key, "Generic Non-PnP Monitor", true)]);
+    engine.SetPresence(true, false);
+    engine.SetForegroundApp(new("Microsoft.PowerShell", "PowerShell"));
+    Check(!Send(engine, """{"v":9,"command":{"status":{}}}""").On, "Fresh desktop must be off.");
+    Send(engine, """{"v":9,"command":{"adaptive":{"_0":"off"}}}""");
+    Send(engine, """{"v":9,"command":{"master":{"_0":"off"}}}""");
+    clock.Advance(TimeSpan.FromMilliseconds(440));
+    Send(engine, """{"v":9,"command":{"display":{"_0":{"all":{}},"_1":"on"}}}""");
+    clock.Advance(TimeSpan.FromMilliseconds(465));
+    Send(engine, """{"v":9,"command":{"color":{"_0":55}}}""");
+    clock.Advance(TimeSpan.FromMilliseconds(350));
+    Send(engine, """{"v":9,"command":{"whitepoint":{"_0":85}}}""");
+    clock.Advance(TimeSpan.FromMilliseconds(355));
+    Send(engine, """{"v":9,"command":{"master":{"_0":"on"}}}""");
+    clock.Advance(TimeSpan.FromMilliseconds(430));
+    var status = Send(engine, """{"v":9,"command":{"status":{}}}""");
+    Check(status is { On: true, Fading: false, Peeking: false, PausedUntil: null }
+        && status.Color.Target == 55 && status.Whitepoint.Target == 85,
+        "Native manual smoke sequence did not reach its steady state.");
+    Check(output.Effects.Single() == new DisplayEffect(key, true, 55, 85, 100, false),
+        "Stable manual status did not match the last frame given to the output adapter.");
 }
 
 static void RulesAndPause(string path)
