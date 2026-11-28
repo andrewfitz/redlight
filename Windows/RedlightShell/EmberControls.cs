@@ -29,7 +29,28 @@ internal sealed class EmberPalette
     public SolidColorBrush Accent { get; } = new();
     public SolidColorBrush AccentInk { get; } = EmberPalette.Brush(20, 12, 10);
 
+    public SolidColorBrush ActionFill { get; } = new();
+    public SolidColorBrush ActionInk { get; } = new();
+
     public EmberPalette() => Update(true, 70);
+
+    public void SetAccent(double level)
+    {
+        if (HighContrast)
+            return;
+        Accent.Color = Tint(level);
+        ActionFill.Color = IsDark ? Lift(Accent.Color, Rgb(255, 226, 180),
+            fill => ContrastScore(Microsoft.UI.Colors.Black, fill) >= 4.6) : Rgb(35, 31, 28);
+        ActionInk.Color = IsDark ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.White;
+    }
+
+    public Color PresetMark(Color swatch)
+    {
+        if (HighContrast)
+            return AccentInk.Color;
+        var ink = BestInk(swatch);
+        return Lift(Blend(swatch, ink, 0.6), ink, color => ContrastScore(color, swatch) >= 4.5);
+    }
 
     public void Update(bool dark, double color, bool highContrast = false)
     {
@@ -46,6 +67,8 @@ internal sealed class EmberPalette
             Warning.Color = Text.Color;
             Accent.Color = SystemColor(13); // COLOR_HIGHLIGHT
             AccentInk.Color = SystemColor(14); // COLOR_HIGHLIGHTTEXT
+            ActionFill.Color = Accent.Color;
+            ActionInk.Color = AccentInk.Color;
             Strong.Color = Raised.Color;
             Band.Color = Raised.Color;
             Trough.Color = Surface.Color;
@@ -66,7 +89,7 @@ internal sealed class EmberPalette
         Tertiary.Color = Blend(Background.Color, Text.Color, dark ? 0.52 : 0.64);
         Line.Color = Blend(Surface.Color, wash, dark ? 0.06 : 0.07);
         Warning.Color = dark ? Rgb(248, 190, 82) : Rgb(150, 86, 18);
-        Accent.Color = Tint(color);
+        SetAccent(color);
         AccentInk.Color = Rgb(20, 12, 10);
         SwitchInk.Color = dark ? Rgb(255, 255, 255) : Rgb(45, 45, 45);
         QuietSlider.Color = Grey(Blend(Surface.Color, Text.Color, dark ? 0.68 : 0.78));

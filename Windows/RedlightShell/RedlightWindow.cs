@@ -38,12 +38,15 @@ internal sealed partial class RedlightWindow : Window
     private readonly TextBlock stateLine;
     private readonly TextBlock unavailable;
     private readonly TextBlock error;
-    private readonly Button location;
+    private readonly StackPanel location;
+    private readonly StackPanel footer = new() { Spacing = 12 };
+    private readonly Border loginNotice;
+    private readonly Border updateNotice;
     private readonly EmberAppRules rules;
     private readonly Button settingsLink;
     private readonly Button pause;
     private readonly UIElement pauseGlyph;
-    private readonly UIElement peekGlyph;
+    private readonly PeekEyes peekGlyph;
     private readonly StackPanel resumeContent;
     private readonly TextBlock resumeCountdown;
     private readonly Button pauseOptions;
@@ -123,8 +126,9 @@ internal sealed partial class RedlightWindow : Window
         pause.Background = clear;
         pause.Width = 24;
         pauseGlyph = PauseGlyph();
-        peekGlyph = EmberControls.Symbol("\uE7B3", palette.Text, 10);
-        resumeCountdown = EmberControls.PopoverLabel("", palette.Text, 12);
+        peekGlyph = new PeekEyes(palette);
+        resumeCountdown = EmberControls.PopoverLabel("", palette.Text, 11.5, true);
+        AutomationProperties.SetAccessibilityView(resumeCountdown, AccessibilityView.Raw);
         resumeContent = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 5,
@@ -206,10 +210,9 @@ internal sealed partial class RedlightWindow : Window
         });
 
         arc = new SolarArc(palette);
-        automatic.Children.Add(arc);
-        location = NavigationButton("Set location for Auto", "OpenLocation");
-        location.Click += (_, _) => OpenSettings(section: "location", returnFocus: location);
+        location = BuildLocationNotice();
         automatic.Children.Add(location);
+        automatic.Children.Add(arc);
         modePane.Margin = new Thickness(-14, 0, -14, 0);
         modePane.Body.Padding = new Thickness(14, 0, 14, 0);
         modePane.Body.Spacing = 12;
@@ -265,12 +268,12 @@ internal sealed partial class RedlightWindow : Window
 
         rules = new EmberAppRules(palette, command => Send(command),
             () => client.SendAsync(new { command = "appsCandidates" }, startIfMissing: false, cancellationToken: lifetime.Token));
-        modePane.Body.Children.Add(rules);
         controls.Children.Add(modePane);
-
-        settingsLink = NavigationButton("Settings", "OpenSettings");
+        footer.Children.Add(rules);
+        (settingsLink, loginNotice, updateNotice) = BuildSettingsLink();
         settingsLink.Click += (_, _) => OpenSettings();
-        controls.Children.Add(settingsLink);
+        footer.Children.Add(settingsLink);
+        controls.Children.Add(footer);
 
         root.Loaded += async (_, _) =>
         {
@@ -284,11 +287,14 @@ internal sealed partial class RedlightWindow : Window
         Closed += (_, _) =>
         {
             poll.Stop();
+            peekGlyph.SetLooking(false);
             writes.Stop();
             previewRenewal.Stop();
             lifetime.Cancel();
+            SettingsPage.UpdateAvailabilityChanged -= UpdateSettingsNotice;
             ShellPreferences.UnitsChanged -= OnUnitsChanged;
         };
+        SettingsPage.UpdateAvailabilityChanged += UpdateSettingsNotice;
         ShellPreferences.UnitsChanged += OnUnitsChanged;
         ApplyStatus();
     }
@@ -315,6 +321,7 @@ internal sealed partial class RedlightWindow : Window
     internal void SetPopupVisible(bool visible)
     {
         popupVisible = visible;
+        peekGlyph.SetLooking(visible && ReferenceEquals(pause.Content, peekGlyph));
         if (!visible)
         {
             color.CancelInteraction();
@@ -503,7 +510,7 @@ internal sealed partial class RedlightWindow : Window
             {
                 ApplyStatusCore();
                 return paintedMode == automaticMode;
-            }, () => popupVisible && settings is null, settingsLink, delta => PagerHeightChanging?.Invoke(delta));
+            }, () => popupVisible && settings is null, footer, delta => PagerHeightChanging?.Invoke(delta));
             return;
         }
 
@@ -549,6 +556,7 @@ internal sealed partial class RedlightWindow : Window
         pause.CornerRadius = paused ? new CornerRadius(13) : new CornerRadius(13, 0, 0, 13);
         pause.Padding = paused ? new Thickness(10, 0, 10, 0) : new Thickness(4, 0, 0, 0);
         var pauseContent = paused ? resumeContent : peeking ? peekGlyph : pauseGlyph;
+        peekGlyph.SetLooking(popupVisible && !paused && peeking);
         if (!ReferenceEquals(pause.Content, pauseContent))
         {
             pause.Content = pauseContent;
@@ -563,9 +571,12 @@ internal sealed partial class RedlightWindow : Window
         if (paused)
             UpdatePauseCountdown();
         appearance.IsEnabled = connected;
-        sun.Visibility = dark ? Visibility.Visible : Visibility.Collapsed;
-        moon.Visibility = dark ? Visibility.Collapsed : Visibility.Visible;
-        AutomationProperties.SetName(appearance, dark ? "Switch to light appearance" : "Switch to dark appearance");
+        sun.Visibility = dark ? Visibility.Collapsed : Visibility.Visible;
+        moon.Visibility = dark ? Visibility.Visible : Visibility.Collapsed;
+        var appearanceAction = dark ? "Switch to light appearance" : "Switch to dark appearance";
+        AutomationProperties.SetName(appearance, appearanceAction);
+        AutomationProperties.SetItemStatus(appearance, dark ? "Dark" : "Light");
+        ToolTipService.SetToolTip(appearance, appearanceAction);
         master.Input.IsEnabled = connected;
         master.Input.IsChecked = on;
         master.Repaint();
@@ -584,8 +595,7 @@ internal sealed partial class RedlightWindow : Window
         var outputError = Text(status, "outputError");
         stateLine.Text = !connected ? "Connecting to the Redlight engine…" :
             !string.IsNullOrEmpty(outputError) ? outputError :
-            peeking ? "Peeking at unfiltered colors" :
-            pausedForApp ? $"Off for {Text(activeApp, "name")}" : "";
+            on && !paused && pausedForApp ? $"Off for {Text(activeApp, "name")}" : "";
         stateLine.Visibility = string.IsNullOrEmpty(stateLine.Text) ? Visibility.Collapsed : Visibility.Visible;
 
         var capabilities = Get(status, "capabilities");
@@ -620,6 +630,7 @@ internal sealed partial class RedlightWindow : Window
             !canSaturate ? "Unavailable with the current display output." : "";
         unavailable.Visibility = connected && unavailable.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
+        UpdateSettingsNotice();
         settings?.Update(connected ? status : default);
         updating = false;
     }
@@ -632,10 +643,7 @@ internal sealed partial class RedlightWindow : Window
         var remainder = minutes % 60;
         var countdown = hours == 0 ? $"{minutes} min" :
             remainder == 0 ? $"{hours} h" : $"{hours} h {remainder} m";
-        if (resumeCountdown.Text == countdown)
-            return;
-
-        resumeCountdown.Text = countdown;
+        resumeCountdown.Text = minutes < 100 ? $"{minutes}m" : $"{(minutes + 59) / 60}h";
         static string Count(long count, string unit) => $"{count} {unit}{(count == 1 ? "" : "s")}";
         var duration = hours == 0 ? Count(minutes, "minute") : remainder == 0 ? Count(hours, "hour") :
             $"{Count(hours, "hour")} {Count(remainder, "minute")}";
@@ -702,7 +710,7 @@ internal sealed partial class RedlightWindow : Window
         if (channel == "color" && !palette.HighContrast)
         {
             var visible = (Bool(status, "enabled") || Bool(status, "on")) && !Paused && !Bool(status, "peeking");
-            palette.Accent.Color = EmberPalette.Tint(visible ? value ?? ReadLevel("color") : 100);
+            palette.SetAccent(visible ? value ?? ReadLevel("color") : 100);
             whitepoint.Repaint();
             saturation.Repaint();
         }
@@ -733,7 +741,7 @@ internal sealed partial class RedlightWindow : Window
         if (channel == "color")
         {
             if (!palette.HighContrast)
-                palette.Accent.Color = EmberPalette.Tint(value);
+                palette.SetAccent(value);
             whitepoint.Repaint();
             saturation.Repaint();
         }
@@ -791,170 +799,6 @@ internal sealed partial class RedlightWindow : Window
             editedLimits.Remove(key[7..]);
         if (pending.Count > 0 && !lifetime.IsCancellationRequested)
             writes.Start();
-    }
-
-    private void ShowDisplays(JsonElement capabilities)
-    {
-        var list = Get(status, "displays");
-        var canFilter = Bool(capabilities, "perDisplayFilter");
-        var canInvert = Bool(capabilities, "perDisplayInvert");
-        var reports = Get(status, "outputReports");
-        var invertible = reports.ValueKind == JsonValueKind.Array
-            ? reports.EnumerateArray().Select(report => (Key: Text(report, "key"), Supports: Bool(report, "supportsInvert")))
-                .Where(report => report.Key is not null)
-                .GroupBy(report => report.Key!, StringComparer.Ordinal)
-                .ToDictionary(group => group.Key, group => group.Any(report => report.Supports), StringComparer.Ordinal)
-            : [];
-        var signature = $"{connected}:{canFilter}:{canInvert}:{palette.IsDark}:{palette.HighContrast}:{Raw(list)}:{string.Join(",", invertible)}";
-        if (signature == displaySignature)
-            return;
-        displaySignature = signature;
-        displays.Children.Clear();
-        if (!connected || list.ValueKind != JsonValueKind.Array || list.GetArrayLength() == 0)
-        {
-            var note = EmberControls.PopoverLabel(connected ? "No displays detected" : "Displays unavailable", palette.Muted);
-            note.Height = 30;
-            displays.Children.Add(note);
-            return;
-        }
-
-        foreach (var item in list.EnumerateArray())
-        {
-            var key = Text(item, "key") ?? "";
-            var name = Text(item, "name") ?? "Display";
-            var number = Number(item, "number") ?? displays.Children.Count + 1;
-            var enabled = Bool(item, "enabled");
-            var row = Row(6, GridLength.Auto, GridLength.Auto, GridLength.Auto);
-            row.Height = 30;
-            var glyph = EmberControls.Symbol("\uE7F4", enabled ? palette.Text : palette.Tertiary, 14);
-            EmberControls.Column(row, glyph, 0);
-
-            // The first column is the monitor symbol; let the name take any remaining space.
-            row.ColumnDefinitions[0].Width = new GridLength(17);
-            row.ColumnDefinitions[1].Width = new GridLength(1, GridUnitType.Star);
-            var detail = EmberControls.Button(palette, "", $"DisplayDetails-{number:0}", $"Settings for {name}");
-            detail.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            detail.Padding = new Thickness(0);
-            detail.MinWidth = 0;
-            detail.HorizontalAlignment = HorizontalAlignment.Stretch;
-            detail.HorizontalContentAlignment = HorizontalAlignment.Left;
-            var nameText = EmberControls.PopoverLabel(name, enabled ? palette.Text : palette.Tertiary);
-            // A short fit adjustment preserves names that just miss the available width.
-            nameText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            var nameWidth = nameText.DesiredSize.Width;
-            nameText.TextTrimming = TextTrimming.CharacterEllipsis;
-            detail.SizeChanged += (_, args) =>
-            {
-                if (nameWidth > 0)
-                    nameText.FontSize = 13 * Math.Clamp(args.NewSize.Width / nameWidth, 0.92, 1);
-            };
-            detail.Content = nameText;
-            ToolTipService.SetToolTip(detail, name);
-            detail.Click += (_, _) => OpenSettings(displayKey: key, returnFocus: detail);
-            EmberControls.Column(row, detail, 1);
-
-            var canInvertHere = canInvert && (!invertible.TryGetValue(key, out var supportsInvert) || supportsInvert);
-            var invert = new ToggleButton { Content = "Invert", IsChecked = Bool(item, "inverted"), IsEnabled = canInvertHere };
-            EmberControls.Style(invert, palette, $"DisplayInvert-{number:0}", $"Invert colors on {name}");
-            invert.Background = invert.IsChecked == true ? palette.Accent : palette.Band;
-            invert.Foreground = invert.IsChecked == true ? palette.AccentInk : palette.Muted;
-            invert.FontSize = 11.5;
-            invert.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
-            invert.Padding = new Thickness(7, 0, 7, 0);
-            invert.MinHeight = 0;
-            invert.Height = 20;
-            invert.CornerRadius = new CornerRadius(10);
-            // Match the applying surface across the native toggle's checked states.
-            foreach (var state in new[] { "", "PointerOver", "Pressed", "Disabled" })
-            {
-                invert.Resources[$"ToggleButtonBackgroundChecked{state}"] = palette.Accent;
-                invert.Resources[$"ToggleButtonForegroundChecked{state}"] = palette.AccentInk;
-                invert.Resources[$"ToggleButtonBackground{state}"] = palette.Band;
-            }
-            ToolTipService.SetToolTip(invert, canInvertHere ? $"Invert colors on {name}" : "Inversion is unavailable with the current display output");
-            WireToggle(invert, value => new { command = "invert", selector = key, value },
-                () => Bool(item, "inverted"));
-            EmberControls.Column(row, invert, 2);
-
-            var toggle = new EmberToggle(palette, $"DisplayEnabled-{number:0}", $"Enable Redlight on {name}");
-            toggle.Input.IsChecked = enabled;
-            toggle.Input.IsEnabled = canFilter;
-            WireToggle(toggle.Input, value => new { command = "display", selector = key, value }, () => enabled);
-            EmberControls.Column(row, toggle, 3);
-
-            if (displays.Children.Count > 0)
-            {
-                row.BorderBrush = palette.Line;
-                row.BorderThickness = new Thickness(0, 1, 0, 0);
-                row.Padding = new Thickness(0, 0, 0, 1);
-            }
-            displays.Children.Add(row);
-        }
-    }
-
-    private void ShowPresets()
-    {
-        var list = Get(status, "presets");
-        var active = Text(status, "activePreset");
-        var signature = $"{connected}:{savingPreset}:{palette.IsDark}:{palette.HighContrast}:{active}:{Raw(list)}";
-        if (signature == presetSignature)
-            return;
-        presetSignature = signature;
-        save.Content = savingPreset ? "Cancel" : "Save to a preset…";
-        saveHint.Text = savingPreset ? "Pick a preset to overwrite" : "";
-        saveHint.Visibility = savingPreset ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetName(save, savingPreset ? "Cancel saving a preset" : "Save to a preset");
-        presets.Children.Clear();
-        presets.ColumnDefinitions.Clear();
-        save.IsEnabled = connected && list.ValueKind == JsonValueKind.Array && list.GetArrayLength() > 0;
-        if (!save.IsEnabled)
-            return;
-        var index = 0;
-        foreach (var item in list.EnumerateArray())
-        {
-            var id = Text(item, "id") ?? "";
-            var name = Text(item, "name") ?? id;
-            var level = Number(item, "color") ?? 100;
-            var button = EmberControls.Button(palette, "", $"Preset-{id}",
-                savingPreset ? $"Overwrite {name} preset" : id == active ? $"{name}, selected preset" : name);
-            button.HorizontalAlignment = HorizontalAlignment.Stretch;
-            button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            button.Padding = new Thickness(0);
-            button.MinWidth = 0;
-            button.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            var swatch = new Border
-            {
-                Height = 34, CornerRadius = new CornerRadius(12), Background = new SolidColorBrush(palette.Swatch(level)),
-                BorderThickness = new Thickness(!palette.IsDark && level > 90 ? 1 : 0), BorderBrush = palette.Band,
-            };
-            if (id == active || savingPreset)
-            {
-                var sign = EmberControls.PopoverLabel(id == active ? "✓" : "↓", palette.AccentInk, 13, true);
-                sign.HorizontalAlignment = HorizontalAlignment.Center;
-                swatch.Child = sign;
-            }
-            var text = EmberControls.PopoverLabel(name, id == active ? palette.Text : palette.Muted, 10.5, id == active);
-            text.HorizontalAlignment = HorizontalAlignment.Center;
-            text.Height = 13;
-            text.TextTrimming = TextTrimming.CharacterEllipsis;
-            button.Content = new StackPanel { Spacing = 5, Children = { swatch, text } };
-            button.Click += async (_, _) =>
-            {
-                var overwriting = savingPreset;
-                int session = popupSession;
-                if (!await WritePendingInputs())
-                    return;
-                if (await Send(new { command = overwriting ? "savePreset" : "preset", value = id }) &&
-                    session == popupSession)
-                {
-                    savingPreset = false;
-                    ShowPresets();
-                }
-            };
-            ToolTipService.SetToolTip(button, savingPreset ? $"Overwrite {name} preset" : name);
-            presets.ColumnDefinitions.Add(new ColumnDefinition());
-            EmberControls.Column(presets, button, index++);
-        }
     }
 
     private ModeSegment ModeButton(string label, string id, bool automaticMode)
@@ -1034,7 +878,7 @@ internal sealed partial class RedlightWindow : Window
         pending.Clear();
         foreach (var (key, command) in batch)
         {
-            var applied = await Send(command, readStatus: command is not (LimitPreviewCommand or SaturationPreviewCommand));
+            var applied = await Send(command, readStatus: command is not LimitPreviewCommand);
             if (key.StartsWith("limits-", StringComparison.Ordinal) && !pending.ContainsKey(key))
                 editedLimits.Remove(key[7..]);
             if (!applied)
@@ -1195,21 +1039,6 @@ internal sealed partial class RedlightWindow : Window
         }
         AutomationProperties.SetAccessibilityView(bars, AccessibilityView.Raw);
         return bars;
-    }
-
-    private Button NavigationButton(string label, string id)
-    {
-        var button = EmberControls.Button(palette, "", id, label);
-        button.HorizontalAlignment = HorizontalAlignment.Stretch;
-        button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        button.Padding = new Thickness(12, 0, 12, 0);
-        button.MinHeight = 34;
-        button.CornerRadius = new CornerRadius(12);
-        var row = Row(4, GridLength.Auto);
-        EmberControls.Column(row, EmberControls.PopoverLabel(label, palette.Text), 0);
-        EmberControls.Column(row, EmberControls.Symbol("\uE76C", palette.Muted, 10), 1);
-        button.Content = row;
-        return button;
     }
 
     private static Grid Row(double gap, params GridLength[] columns)
