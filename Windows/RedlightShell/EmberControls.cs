@@ -107,6 +107,8 @@ internal sealed class EmberPalette
     {
         if (HighContrast)
             return AccentInk.Color;
+        if (quiet && IsDark)
+            return Rgb(27, 27, 27);
         var ink = quiet ? Microsoft.UI.Colors.Black : BestInk(fill);
         return Lift(Blend(fill, ink, IsDark ? 0.50 : 0.88), ink, color => ContrastScore(color, fill) >= 4.5);
     }
