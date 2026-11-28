@@ -17,6 +17,12 @@ internal sealed class TrayPopup : IDisposable
     private const int CornerRadius = 12;
     private const int WorkAreaInset = 5;
     private const uint PositionWithoutActivation = 0x0010;
+    private const int WindowStyle = -16;
+    private const int ExtendedStyle = -20;
+    private const uint Popup = 0x80000000;
+    private const uint CaptionSystemMenuAndResize = 0x00cf0000;
+    private const uint ToolWindow = 0x80;
+    private const uint AppWindowAndFrameEdges = 0x00060301;
     private readonly RedlightWindow panel;
     private readonly FrameworkElement root;
     private readonly nint hwnd;
@@ -44,11 +50,10 @@ internal sealed class TrayPopup : IDisposable
         presenter.IsAlwaysOnTop = true;
         panel.AppWindow.SetPresenter(presenter);
         panel.AppWindow.IsShownInSwitchers = false;
-        ApplyNativeChrome();
-
         windowProcedure = HandleWindowMessage;
         mouseProcedure = HandleMouseMessage;
         SetWindowSubclass(hwnd, windowProcedure, 1, 0);
+        ApplyNativeChrome();
         root.KeyDown += OnKeyDown;
         root.Loaded += OnLoaded;
         panel.PopupContent.SizeChanged += OnContentSizeChanged;
@@ -89,17 +94,10 @@ internal sealed class TrayPopup : IDisposable
 
     private void ApplyNativeChrome()
     {
-        const int WindowStyle = -16;
-        const int ExtendedStyle = -20;
-        const uint Popup = 0x80000000;
-        const uint CaptionSystemMenuAndResize = 0x00cf0000;
-        const uint ToolWindow = 0x80;
-        const uint AppWindowAndFrameEdges = 0x00060301;
-
         var style = (uint)GetWindowLongPtr(hwnd, WindowStyle);
         var extended = (uint)GetWindowLongPtr(hwnd, ExtendedStyle);
-        var popup = (style & ~CaptionSystemMenuAndResize) | Popup;
-        var tool = (extended & ~AppWindowAndFrameEdges) | ToolWindow;
+        var popup = PopupStyle(WindowStyle, style);
+        var tool = PopupStyle(ExtendedStyle, extended);
         if (popup == style && tool == extended)
             return;
 
@@ -108,6 +106,10 @@ internal sealed class TrayPopup : IDisposable
         SetWindowPos(hwnd, 0, 0, 0, 0, 0,
             PositionWithoutActivation | 0x0027); // SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE
     }
+
+    private static uint PopupStyle(int index, uint flags) => index == WindowStyle
+        ? (flags & ~CaptionSystemMenuAndResize) | Popup
+        : (flags & ~AppWindowAndFrameEdges) | ToolWindow;
 
     public void Hide()
     {
@@ -281,11 +283,21 @@ internal sealed class TrayPopup : IDisposable
     private nint HandleWindowMessage(nint window, uint message, nuint wParam, nint lParam, nuint id, nuint data)
     {
         const uint Activate = 0x0006;
+        const uint StyleChanging = 0x007c;
         const uint DisplayChange = 0x007e;
         const uint SettingChange = 0x001a;
         const uint DpiChanged = 0x02e0;
 
         var result = DefSubclassProc(window, message, wParam, lParam);
+        if (message == StyleChanging && (int)wParam is WindowStyle or ExtendedStyle)
+        {
+            // WinUI updates its styles after the initial activation as part of layout.
+            // STYLESTRUCT contains the previous style followed by the proposed style.
+            const int ProposedStyleOffset = sizeof(uint);
+            var proposed = (uint)Marshal.ReadInt32(lParam, ProposedStyleOffset);
+            Marshal.WriteInt32(lParam, ProposedStyleOffset, (int)PopupStyle((int)wParam, proposed));
+        }
+
         if (!IsOpen)
             return result;
 
