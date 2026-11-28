@@ -33,6 +33,7 @@ internal sealed class RedlightWindow : Window
     private readonly Grid presets = new() { ColumnSpacing = 5 };
     private readonly StackPanel manual = new() { Spacing = 8 };
     private readonly StackPanel automatic = new() { Spacing = 5 };
+    private readonly ModePane modePane = new();
     private readonly TextBlock stateLine;
     private readonly TextBlock unavailable;
     private readonly TextBlock error;
@@ -170,7 +171,7 @@ internal sealed class RedlightWindow : Window
         location = NavigationButton("Set location for Auto", "OpenLocation");
         location.Click += (_, _) => OpenSettings(section: "location", returnFocus: location);
         automatic.Children.Add(location);
-        controls.Children.Add(automatic);
+        modePane.Content.Children.Add(automatic);
 
         manual.Children.Add(presets);
         save = EmberControls.Button(palette, "Save to a preset…", "SavePreset", "Save to a preset");
@@ -200,7 +201,7 @@ internal sealed class RedlightWindow : Window
         presetCaption.TextTrimming = TextTrimming.CharacterEllipsis;
         ToolTipService.SetToolTip(presetCaption, presetCaption.Text);
         savePanel = new StackPanel { Spacing = 3, Children = { saveRow, presetCaption } };
-        controls.Children.Add(manual);
+        modePane.Content.Children.Add(manual);
 
         color = new EmberLevel(palette, "color", "Color temp", QueueLevel, QueueLimit, ResetChannel);
         whitepoint = new EmberLevel(palette, "whitepoint", "White point", QueueLevel, QueueLimit, ResetChannel);
@@ -210,10 +211,11 @@ internal sealed class RedlightWindow : Window
         unavailable.TextWrapping = TextWrapping.Wrap;
         AutomationProperties.SetAutomationId(unavailable, "SaturationStatus");
         saturation.Children.Add(unavailable);
-        controls.Children.Add(color);
-        controls.Children.Add(whitepoint);
-        controls.Children.Add(saturation);
-        controls.Children.Add(savePanel);
+        modePane.Content.Children.Add(color);
+        modePane.Content.Children.Add(whitepoint);
+        modePane.Content.Children.Add(saturation);
+        modePane.Content.Children.Add(savePanel);
+        controls.Children.Add(modePane);
 
         rules = new EmberAppRules(palette, command => Send(command),
             () => client.SendAsync(new { command = "appsCandidates" }, startIfMissing: false, cancellationToken: lifetime.Token));
@@ -260,6 +262,7 @@ internal sealed class RedlightWindow : Window
         popupVisible = visible;
         if (!visible)
         {
+            modePane.FinishSlide();
             settings?.CancelShortcutRecording();
             poll.Stop();
         }
@@ -456,6 +459,7 @@ internal sealed class RedlightWindow : Window
         automatic.Visibility = inAuto ? Visibility.Visible : Visibility.Collapsed;
         manual.Visibility = inAuto ? Visibility.Collapsed : Visibility.Visible;
         savePanel.Visibility = inAuto ? Visibility.Collapsed : Visibility.Visible;
+        modePane.Select(inAuto, connected, popupVisible && settings is null);
         if (inAuto)
             savingPreset = false;
 
@@ -867,6 +871,7 @@ internal sealed class RedlightWindow : Window
             settings.ShowSection(section, direct: true);
         if (connected)
             settings.Update(status);
+        modePane.FinishSlide();
         controls.Visibility = Visibility.Collapsed;
         settings.Loaded += (sender, _) =>
         {
