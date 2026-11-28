@@ -8,11 +8,15 @@ using Microsoft.UI.Xaml.Media;
 
 namespace RedlightShell;
 
+internal readonly record struct SettingsDraftKey(string? Display, string Section, string Field);
+
 internal sealed partial class SettingsPage : StackPanel
 {
     private readonly EmberPalette palette;
-    private readonly Func<object, Task<string?>> send;
+    private readonly Func<object, Func<bool>?, Task<string?>> send;
     private readonly Action back;
+    private readonly Func<Task> reconnect;
+    private readonly Dictionary<SettingsDraftKey, object> drafts;
     private readonly string? displayKey;
     private readonly Microsoft.UI.WindowId? owner;
     private JsonElement status;
@@ -20,8 +24,9 @@ internal sealed partial class SettingsPage : StackPanel
     private bool openedFromControls;
     private string? lastView;
     private string? renderedSection;
-    private readonly Dictionary<string, (TextBox Field, string Initial)> inputs = [];
-    private readonly Dictionary<string, (ComboBox Field, int Initial)> choices = [];
+    private readonly Dictionary<string, TextBox> inputs = [];
+    private readonly Dictionary<string, ComboBox> choices = [];
+    private readonly Dictionary<string, CheckBox> checks = [];
     private readonly Dictionary<string, Expander> expanders = [];
     private bool restoringChoices;
     private string? message;
@@ -29,12 +34,15 @@ internal sealed partial class SettingsPage : StackPanel
     private TextBlock? foregroundLabel;
     private Button? useForeground;
 
-    public SettingsPage(EmberPalette palette, Func<object, Task<string?>> send, Action back, string? displayKey = null,
+    public SettingsPage(EmberPalette palette, Func<object, Func<bool>?, Task<string?>> send, Action back,
+        Func<Task> reconnect, Dictionary<SettingsDraftKey, object> drafts, string? displayKey = null,
         Microsoft.UI.WindowId? owner = null)
     {
         this.palette = palette;
         this.send = send;
         this.back = back;
+        this.reconnect = reconnect;
+        this.drafts = drafts;
         this.displayKey = displayKey;
         this.owner = owner;
         Spacing = 12;
@@ -49,10 +57,14 @@ internal sealed partial class SettingsPage : StackPanel
         Render();
     }
 
-    public void Update(JsonElement snapshot, bool preserveDrafts = true)
+    public void InvalidateDrafts() => lastView = null;
+
+    public void Update(JsonElement snapshot)
     {
+        if (!Connected && snapshot.ValueKind == JsonValueKind.Object)
+            message = null;
         status = snapshot.ValueKind == JsonValueKind.Object ? snapshot : default;
-        Render(preserveDrafts: preserveDrafts);
+        Render();
         UpdateForeground();
     }
 
@@ -67,7 +79,7 @@ internal sealed partial class SettingsPage : StackPanel
         Render(moveFocus: true);
     }
 
-    private void Render(bool moveFocus = false, bool preserveDrafts = true)
+    private void Render(bool moveFocus = false)
     {
         var display = displayKey is null ? default
             : Items(status, "displays").FirstOrDefault(item => Value(item, "key") == displayKey);
@@ -95,16 +107,7 @@ internal sealed partial class SettingsPage : StackPanel
         var sameSection = renderedSection == section;
         var focusedId = sameSection ? FocusedControlId() : null;
         (int Start, int Length)? textSelection = focusedId is not null && inputs.TryGetValue(focusedId, out var focusedInput)
-            ? (focusedInput.Field.SelectionStart, focusedInput.Field.SelectionLength) : null;
-        var drafts = sameSection && preserveDrafts
-            ? inputs.Where(item => item.Value.Field.Text != item.Value.Initial)
-                .ToDictionary(item => item.Key, item => item.Value.Field.Text)
-            : new Dictionary<string, string>();
-        var selectedChoices = sameSection && preserveDrafts
-            ? choices.Where(item => item.Value.Field.SelectedIndex >= 0 &&
-                item.Value.Field.SelectedIndex != item.Value.Initial)
-                .ToDictionary(item => item.Key, item => item.Value.Field.SelectedIndex)
-            : new Dictionary<string, int>();
+            ? (focusedInput.SelectionStart, focusedInput.SelectionLength) : null;
         var expanded = sameSection
             ? expanders.Where(item => item.Value.IsExpanded).Select(item => item.Key).ToArray()
             : [];
@@ -113,6 +116,7 @@ internal sealed partial class SettingsPage : StackPanel
         Children.Clear();
         inputs.Clear();
         choices.Clear();
+        checks.Clear();
         expanders.Clear();
         foregroundLabel = null;
         useForeground = null;
@@ -150,6 +154,12 @@ internal sealed partial class SettingsPage : StackPanel
         };
         AutomationProperties.SetAutomationId(error, "SettingsError");
         Children.Add(error);
+        if (!Connected)
+        {
+            var retry = EmberControls.Button(palette, "Reconnect", "SettingsReconnect");
+            retry.Click += async (_, _) => await reconnect();
+            Children.Add(retry);
+        }
 
         if (displayKey is not null)
             BuildDisplay(display);
@@ -170,14 +180,14 @@ internal sealed partial class SettingsPage : StackPanel
         restoringChoices = true;
         try
         {
-            foreach (var (id, index) in selectedChoices)
-                if (choices.TryGetValue(id, out var choice) && index < choice.Field.Items.Count)
-                    choice.Field.SelectedIndex = index;
+            foreach (var (id, choice) in choices)
+                if (drafts.TryGetValue(DraftKey(id), out var value) && value is int index && index < choice.Items.Count)
+                    choice.SelectedIndex = index;
+            foreach (var (id, check) in checks)
+                if (drafts.TryGetValue(DraftKey(id), out var value) && value is bool selected)
+                    check.IsChecked = selected;
         }
         finally { restoringChoices = false; }
-        foreach (var (id, text) in drafts)
-            if (inputs.TryGetValue(id, out var input))
-                input.Field.Text = text;
         foreach (var id in expanded)
             if (expanders.TryGetValue(id, out var expander))
                 expander.IsExpanded = true;
@@ -321,7 +331,7 @@ internal sealed partial class SettingsPage : StackPanel
         return button;
     }
 
-    private Button CommandButton(string label, string id, Func<object?> command, string? name = null)
+    private Button CommandButton(string label, string id, Func<object?> command, string? name = null, params string[] savedFields)
     {
         var button = EmberControls.Button(palette, label, id, name);
         button.Click += async (_, _) =>
@@ -331,7 +341,7 @@ internal sealed partial class SettingsPage : StackPanel
                 return;
 
             button.IsEnabled = false;
-            try { await Execute(request); }
+            try { await Execute(request, savedFields); }
             finally { button.IsEnabled = true; }
         };
         return button;
@@ -368,7 +378,11 @@ internal sealed partial class SettingsPage : StackPanel
         var input = new TextBox { Header = label, Text = value, PlaceholderText = placeholder };
         AutomationProperties.SetName(input, label);
         AutomationProperties.SetAutomationId(input, id);
-        inputs[id] = (input, value);
+        var key = DraftKey(id);
+        if (drafts.TryGetValue(key, out var existing) && existing is string text)
+            input.Text = text;
+        inputs[id] = input;
+        input.TextChanged += (_, _) => SaveDraft(key, input.Text, value);
         return input;
     }
 
@@ -384,15 +398,59 @@ internal sealed partial class SettingsPage : StackPanel
         AutomationProperties.SetName(choice, label);
         AutomationProperties.SetAutomationId(choice, id);
         if (draft)
-            choices[id] = (choice, selected);
+        {
+            var key = DraftKey(id);
+            choices[id] = choice;
+            choice.SelectionChanged += (_, _) =>
+            {
+                if (!restoringChoices && choice.SelectedIndex >= 0)
+                    SaveDraft(key, choice.SelectedIndex, selected);
+            };
+        }
         return choice;
     }
 
-    private async Task<bool> Execute(object command)
+    private CheckBox DraftCheckBox(string label, string id, bool initial)
+    {
+        var check = new CheckBox { Content = label, IsChecked = initial };
+        AutomationProperties.SetAutomationId(check, id);
+        var key = DraftKey(id);
+        checks[id] = check;
+        void Changed(object sender, RoutedEventArgs args)
+        {
+            if (!restoringChoices)
+                SaveDraft(key, check.IsChecked == true, initial);
+        }
+        check.Checked += Changed;
+        check.Unchecked += Changed;
+        return check;
+    }
+
+    private SettingsDraftKey DraftKey(string id) => new(displayKey, section, id);
+
+    private void SaveDraft(SettingsDraftKey key, object value, object initial)
+    {
+        if (Equals(value, initial))
+            drafts.Remove(key);
+        else
+            drafts[key] = value;
+    }
+
+    private async Task<bool> Execute(object command, params string[] savedFields)
     {
         Report(null);
         var requestedSection = section;
-        var failure = await send(command);
+        var submitted = savedFields.Select(DraftKey).Where(drafts.ContainsKey)
+            .ToDictionary(key => key, key => drafts[key]);
+        bool ClearSubmitted()
+        {
+            var changed = false;
+            foreach (var (key, value) in submitted)
+                if (drafts.TryGetValue(key, out var current) && Equals(current, value))
+                    changed |= drafts.Remove(key);
+            return changed;
+        }
+        var failure = await send(command, submitted.Count == 0 ? null : ClearSubmitted);
         if (requestedSection == section && failure is not null)
             Report(failure);
         return failure is null;

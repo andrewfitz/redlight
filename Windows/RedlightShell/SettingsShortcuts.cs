@@ -65,14 +65,15 @@ internal sealed partial class SettingsPage
         }
 
         panel.Children.Add(Body("Tap Pause to pause or resume. Hold it to temporarily remove the tint."));
+        var allFields = ShortcutActions.SelectMany(action => ShortcutFieldIds(action.Id)).ToArray();
         panel.Children.Add(CommandButton("Use suggested shortcuts", "HotkeysSuggested",
-            () => new { command = "useSuggestedHotkeys" }));
+            () => new { command = "useSuggestedHotkeys" }, savedFields: allFields));
         if (Value(status, "hotkeyError") is { } errorMessage)
             panel.Children.Add(Body(errorMessage));
         var bindings = Items(status, "hotkeys").ToArray();
         if (bindings.Length != 0)
             panel.Children.Add(CommandButton("Clear all shortcuts", "HotkeysClearAll",
-                () => new { command = "setHotkeys", bindings = Array.Empty<object>() }));
+                () => new { command = "setHotkeys", bindings = Array.Empty<object>() }, savedFields: allFields));
         var failures = Items(status, "hotkeyFailures").ToArray();
         foreach (var (id, label) in ShortcutActions)
         {
@@ -97,8 +98,9 @@ internal sealed partial class SettingsPage
             if (!string.IsNullOrWhiteSpace(reason))
                 options.Children.Add(Body(reason));
 
-            var checkboxes = ShortcutModifiers.Select(modifier =>
-                new CheckBox { Content = modifier.Name, IsChecked = (modifiers & modifier.Flag) != 0 }).ToArray();
+            var savedFields = ShortcutFieldIds(id);
+            var checkboxes = ShortcutModifiers.Select((modifier, index) =>
+                DraftCheckBox(modifier.Name, savedFields[index + 1], (modifiers & modifier.Flag) != 0)).ToArray();
             var modifierRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
             foreach (var check in checkboxes)
             {
@@ -108,7 +110,7 @@ internal sealed partial class SettingsPage
             options.Children.Add(modifierRow);
 
             var keyIndex = Array.FindIndex(ShortcutKeys, choice => choice.Code == key);
-            var keyChoice = Choice("Key", $"Hotkey-{id}-key", ShortcutKeys.Select(choice => choice.Name).ToArray(), keyIndex);
+            var keyChoice = Choice("Key", savedFields[0], ShortcutKeys.Select(choice => choice.Name).ToArray(), keyIndex, draft: true);
             options.Children.Add(keyChoice);
 
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -129,17 +131,17 @@ internal sealed partial class SettingsPage
                 }
 
                 return new { command = "setHotkey", action = id, modifiers = flags, virtualKey = keyCode };
-            }, $"Assign shortcut for {label}"));
+            }, $"Assign shortcut for {label}", savedFields));
             if (key != 0)
                 actions.Children.Add(CommandButton("Clear", $"Hotkey-{id}-clear",
-                    () => new { command = "setHotkey", action = id }, $"Clear shortcut for {label}"));
+                    () => new { command = "setHotkey", action = id }, $"Clear shortcut for {label}", savedFields));
             var record = EmberControls.Button(palette, "Record", $"Hotkey-{id}-record", $"Record shortcut for {label}");
             record.Click += async (_, _) =>
             {
                 if (finishRecording is { } finish)
                     await finish();
                 else if (!shortcutRecording)
-                    await RecordShortcut(record, id);
+                    await RecordShortcut(record, id, savedFields);
             };
             actions.Children.Insert(0, record);
             options.Children.Add(actions);
@@ -147,7 +149,10 @@ internal sealed partial class SettingsPage
         }
     }
 
-    private async Task RecordShortcut(Button record, string action)
+    private static string[] ShortcutFieldIds(string id) =>
+        [$"Hotkey-{id}-key", .. ShortcutModifiers.Select(modifier => $"Hotkey-{id}-{modifier.Name}")];
+
+    private async Task RecordShortcut(Button record, string action, string[] savedFields)
     {
         shortcutRecording = true;
         cancelRecording = false;
@@ -157,7 +162,7 @@ internal sealed partial class SettingsPage
                 return;
             if (cancelRecording || !record.IsLoaded || !record.Focus(FocusState.Programmatic))
             {
-                await send(new { command = "setHotkeyRecording", value = false });
+                await send(new { command = "setHotkeyRecording", value = false }, null);
                 return;
             }
 
@@ -185,11 +190,11 @@ internal sealed partial class SettingsPage
                 try
                 {
                     if (assignment is not null)
-                        await Execute(assignment);
+                        await Execute(assignment, savedFields);
                 }
                 finally
                 {
-                    await send(new { command = "setHotkeyRecording", value = false });
+                    await send(new { command = "setHotkeyRecording", value = false }, null);
                     finishRecording = null;
                     shortcutRecording = false;
                 }

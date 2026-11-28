@@ -149,6 +149,11 @@ function Set-Text($Window, [string]$Id, [string]$Value) {
     $pattern.SetValue($Value)
 }
 
+function Get-Text($Window, [string]$Id) {
+    try { return (Wait-Control $Window $Id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
+    catch [Windows.Automation.ElementNotAvailableException] {}
+}
+
 function Read-Swatch($Form, [int]$X = 48) {
     [Windows.Forms.Application]::DoEvents()
     $center = $Form.PointToScreen([Drawing.Point]::new($X, 48))
@@ -521,8 +526,20 @@ try {
             }
         } catch [Windows.Automation.ElementNotAvailableException] {}
     } { param($form) $form.Wake -eq '06:44' -and $form.Bedtime -eq '22:47' -and $form.Focused }
+    Set-Text $window 'wake-time' '06:46'
     Invoke-Control (Wait-Control $window 'bedtime-set')
+    Invoke-Control (Wait-Control $window 'SettingsBack')
     $null = Wait-For 'Settings save the preserved draft' { Invoke-Redlight @('status') } { param($s) $s.bedtime -eq '22:47' }
+    Invoke-Control (Wait-Control $window 'OpenSettings')
+    $null = Wait-For 'Successful save and navigation preserve the unrelated wake draft' {
+        Get-Text $window 'wake-time'
+    } { param($time) $time -eq '06:46' }
+    $null = Invoke-Redlight @('adaptive', 'bedtime', '23:15')
+    $null = Wait-For 'A saved field follows subsequent engine changes' {
+        Get-Text $window 'bedtime-time'
+    } { param($time) $time -eq '23:15' }
+    Invoke-Control (Wait-Control $window 'wake-set')
+    $null = Wait-For 'Settings save the unrelated draft' { Invoke-Redlight @('status') } { param($s) $s.wake -eq '06:46' }
     $results.ui.settingsRetainsDraftAndFocus = $true
     Invoke-Control (Wait-Control $window 'Settings-rules')
     Set-Text $window 'RuleAppId' 'redlight-invalid-rule.exe'
@@ -615,6 +632,19 @@ try {
     } finally {
         $secondary.Dispose()
     }
+
+    Set-Text $window 'wake-time' '06:48'
+    $runtime.Kill()
+    Assert-True ($runtime.WaitForExit(1000 * $TimeoutSeconds)) 'The scoped host did not stop for reconnect coverage.'
+    Invoke-Control (Wait-Control $window 'SettingsReconnect')
+    $null = Wait-For 'Settings restore a pending draft after reconnect' {
+        Get-Text $window 'wake-time'
+    } { param($time) $time -eq '06:48' }
+    $runtime.Dispose()
+    $runtime = Get-Process -Name Redlight.Host | Where-Object { $_.SessionId -eq $session }
+    Assert-True (@($runtime).Count -eq 1) 'Expected one host after Settings reconnect.'
+    Assert-Equal ((Invoke-Redlight @('status')).wake) '06:45' 'Reconnect did not commit the wake draft'
+    $results.ui.settingsRetainsDraftOnReconnect = $true
 
     Assert-True ($shell.CloseMainWindow()) 'Could not request close on the open Redlight window.'
     Assert-True ($shell.WaitForExit(1000 * $TimeoutSeconds)) 'The shell did not close.'

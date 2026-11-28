@@ -48,7 +48,8 @@ internal sealed partial class SettingsPage
     {
         var selector = Value(display, "key");
         var current = Number(display, $"{channel}Override");
-        var field = Input($"{label} override (%)", $"Display-{channel}-value",
+        var fieldId = $"Display-{channel}-value";
+        var field = Input($"{label} override (%)", fieldId,
             current?.ToString("0", CultureInfo.InvariantCulture) ?? "", "Global");
         object? SetOverride()
         {
@@ -61,13 +62,13 @@ internal sealed partial class SettingsPage
 
         parent.Children.Add(field);
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        row.Children.Add(CommandButton("Set", $"Display-{channel}-set", SetOverride, $"Set {label.ToLowerInvariant()} override"));
+        row.Children.Add(CommandButton("Set", $"Display-{channel}-set", SetOverride, $"Set {label.ToLowerInvariant()} override", fieldId));
         if (current is not null)
             row.Children.Add(CommandButton("Use global", $"Display-{channel}-clear",
                 () => new { command = "displayOverride", selector, channel, value = (int?)null },
-                $"Use global {label.ToLowerInvariant()}"));
+                $"Use global {label.ToLowerInvariant()}", fieldId));
         parent.Children.Add(row);
-        BindEnter(field, SetOverride);
+        BindEnter(field, SetOverride, fieldId);
     }
 
     private void BuildPresets()

@@ -11,7 +11,8 @@ internal sealed partial class SettingsPage
     private void AddSchedule(StackPanel parent, string title, string command, string suggested)
     {
         var saved = Value(status, command);
-        var field = Input($"{title} (24-hour time)", $"{command}-time", saved ?? suggested, "HH:mm");
+        var fieldId = $"{command}-time";
+        var field = Input($"{title} (24-hour time)", fieldId, saved ?? suggested, "HH:mm");
         object? SetTime()
         {
             if (TimeOnly.TryParseExact(field.Text.Trim(), ["H:mm", "HH:mm"], CultureInfo.InvariantCulture,
@@ -25,14 +26,14 @@ internal sealed partial class SettingsPage
 
         parent.Children.Add(field);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        buttons.Children.Add(CommandButton("Set", $"{command}-set", SetTime, $"Set {title.ToLowerInvariant()}"));
+        buttons.Children.Add(CommandButton("Set", $"{command}-set", SetTime, $"Set {title.ToLowerInvariant()}", fieldId));
         if (saved is not null)
             buttons.Children.Add(CommandButton("Turn off", $"{command}-off",
-                () => new { command, value = "off" }, $"Turn off {title.ToLowerInvariant()}"));
+                () => new { command, value = "off" }, $"Turn off {title.ToLowerInvariant()}", fieldId));
         else
             buttons.Children.Add(Body("Off"));
         parent.Children.Add(buttons);
-        BindEnter(field, SetTime);
+        BindEnter(field, SetTime, fieldId);
     }
 
     private void AddLearning(StackPanel parent)
@@ -90,6 +91,7 @@ internal sealed partial class SettingsPage
         if (!Connected)
             return;
 
+        string[] locationFields = ["LocationSource", "Latitude", "Longitude"];
         var mode = Choice("Location source", "LocationSource", ["Automatic", "Coordinates"], manual ? 1 : 0, draft: true);
         panel.Children.Add(mode);
         var coordinates = new StackPanel { Spacing = 8, Visibility = manual ? Visibility.Visible : Visibility.Collapsed };
@@ -107,12 +109,12 @@ internal sealed partial class SettingsPage
 
         coordinates.Children.Add(latitude);
         coordinates.Children.Add(longitude);
-        coordinates.Children.Add(CommandButton("Set coordinates", "SetCoordinates", SetCoordinates));
-        BindEnter(latitude, SetCoordinates);
-        BindEnter(longitude, SetCoordinates);
+        coordinates.Children.Add(CommandButton("Set coordinates", "SetCoordinates", SetCoordinates, savedFields: locationFields));
+        BindEnter(latitude, SetCoordinates, locationFields);
+        BindEnter(longitude, SetCoordinates, locationFields);
         panel.Children.Add(coordinates);
         var automatic = CommandButton("Use the time-zone estimate", "SetAutomaticLocation",
-            () => new { command = "location", value = "timezone" });
+            () => new { command = "location", value = "timezone" }, savedFields: locationFields);
         automatic.Visibility = !manual && usesWindowsLocation ? Visibility.Visible : Visibility.Collapsed;
         panel.Children.Add(automatic);
         var windows = Card("Windows location services");
@@ -125,7 +127,7 @@ internal sealed partial class SettingsPage
             {
                 var result = await DeviceLocation.ReadAsync();
                 if (result.Latitude is double lat && result.Longitude is double lon)
-                    await Execute(new { command = "location", value = "device", latitude = lat, longitude = lon });
+                    await Execute(new { command = "location", value = "device", latitude = lat, longitude = lon }, locationFields);
                 else
                     Report(result.Error ?? "Windows could not determine your location.");
             }
@@ -151,7 +153,7 @@ internal sealed partial class SettingsPage
          double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out coordinate)) &&
         double.IsFinite(coordinate) && Math.Abs(coordinate) <= limit;
 
-    private void BindEnter(TextBox input, Func<object?> command)
+    private void BindEnter(TextBox input, Func<object?> command, params string[] savedFields)
     {
         var submitting = false;
         input.KeyDown += async (_, args) =>
@@ -165,7 +167,7 @@ internal sealed partial class SettingsPage
                 return;
 
             submitting = true;
-            try { await Execute(request); }
+            try { await Execute(request, savedFields); }
             finally { submitting = false; }
         };
     }

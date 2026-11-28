@@ -24,6 +24,7 @@ internal sealed class RedlightWindow : Window
     private readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer writes = new() { Interval = TimeSpan.FromMilliseconds(85) };
     private readonly Dictionary<string, object> pending = [];
+    private readonly Dictionary<SettingsDraftKey, object> settingsDrafts = [];
     private readonly HashSet<string> inFlight = [];
     private readonly ScrollViewer scroll;
     private readonly StackPanel controls = new() { Spacing = 12 };
@@ -255,14 +256,19 @@ internal sealed class RedlightWindow : Window
         finally { connection.Release(); }
     }
 
-    private async Task<string?> SendSettingsCommand(object command)
+    private async Task<string?> SendSettingsCommand(object command, Func<bool>? clearSubmitted)
     {
         string? failure = null;
-        return await Send(command, settingsError: message => failure = message)
+        return await Send(command, settingsError: message => failure = message, onSuccess: () =>
+        {
+            if (clearSubmitted?.Invoke() == true)
+                settings?.InvalidateDrafts();
+        })
             ? null : failure ?? "Redlight could not apply this change.";
     }
 
-    private async Task<bool> Send(object command, string? writing = null, Action<string>? settingsError = null)
+    private async Task<bool> Send(object command, string? writing = null, Action<string>? settingsError = null,
+        Action? onSuccess = null)
     {
         void ReportFailure(string message)
         {
@@ -283,13 +289,14 @@ internal sealed class RedlightWindow : Window
                     ReportFailure(ErrorMessage(reply) ?? "Redlight could not complete the adjustment.");
                     return false;
                 }
+                onSuccess?.Invoke();
                 var next = Get(reply, "status");
                 if (next.ValueKind != JsonValueKind.Object)
                     next = Get(await client.SendAsync(new { command = "status" }, startIfMissing: false, cancellationToken: lifetime.Token), "status");
                 if (writing is not null)
                     inFlight.Remove(writing);
                 if (next.ValueKind == JsonValueKind.Object)
-                    Accept(next, preserveSettingsDrafts: settingsError is null);
+                    Accept(next);
                 ShowError(null);
                 return true;
             }
@@ -311,7 +318,7 @@ internal sealed class RedlightWindow : Window
         }
     }
 
-    private void Accept(JsonElement next, bool preserveSettingsDrafts = true)
+    private void Accept(JsonElement next)
     {
         if (lifetime.IsCancellationRequested)
             return;
@@ -324,7 +331,7 @@ internal sealed class RedlightWindow : Window
         connected = true;
         retry.Visibility = Visibility.Collapsed;
         lastSolarMinute = minute;
-        ApplyStatus(preserveSettingsDrafts);
+        ApplyStatus();
     }
 
     private void Disconnect(string reason)
@@ -346,9 +353,7 @@ internal sealed class RedlightWindow : Window
         error.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void ApplyStatus() => ApplyStatus(preserveSettingsDrafts: true);
-
-    private void ApplyStatus(bool preserveSettingsDrafts)
+    private void ApplyStatus()
     {
         updating = true;
         var on = Bool(status, "enabled") || Bool(status, "on");
@@ -441,7 +446,7 @@ internal sealed class RedlightWindow : Window
             !canSaturate ? "Unavailable with the current display output." : "";
         unavailable.Visibility = connected && unavailable.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        settings?.Update(connected ? status : default, preserveSettingsDrafts);
+        settings?.Update(connected ? status : default);
         updating = false;
     }
 
@@ -784,7 +789,8 @@ internal sealed class RedlightWindow : Window
             return;
         controlsReturnFocus = returnFocus;
         ShowError(null);
-        settings = new SettingsPage(palette, SendSettingsCommand, CloseSettings, displayKey, AppWindow.Id);
+        settings = new SettingsPage(palette, SendSettingsCommand, CloseSettings, () => Refresh(true), settingsDrafts,
+            displayKey, AppWindow.Id);
         if (section is not null)
             settings.ShowSection(section, direct: true);
         if (connected)

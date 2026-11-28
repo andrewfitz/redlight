@@ -172,7 +172,8 @@ internal sealed partial class SettingsPage
                 rule = new Dictionary<string, Dictionary<string, int>> { [key] = values },
             };
         }
-        editor.Children.Add(CommandButton("Save rule", "SaveRule", SaveRule));
+        editor.Children.Add(CommandButton("Save rule", "SaveRule", SaveRule,
+            savedFields: ["RuleAppId", "RuleAppName", "RuleKind", "RuleColor", "RuleWhitePoint", "RuleSaturation"]));
         UpdateForeground();
     }
 

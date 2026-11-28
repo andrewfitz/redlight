@@ -152,8 +152,8 @@ internal sealed partial class SettingsPage
             return null;
         }
         desktop.Children.Add(field);
-        desktop.Children.Add(CommandButton("Set saturation", "SetDesktopSaturation", SetSaturation));
-        BindEnter(field, SetSaturation);
+        desktop.Children.Add(CommandButton("Set saturation", "SetDesktopSaturation", SetSaturation, savedFields: ["DesktopSaturation"]));
+        BindEnter(field, SetSaturation, "DesktopSaturation");
     }
 
     private static string Availability(string feature, bool available) =>
