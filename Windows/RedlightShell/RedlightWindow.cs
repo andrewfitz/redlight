@@ -37,9 +37,8 @@ internal sealed class RedlightWindow : Window
     private readonly TextBlock unavailable;
     private readonly TextBlock error;
     private readonly Button location;
-    private readonly Button rules;
+    private readonly EmberAppRules rules;
     private readonly Button settingsLink;
-    private readonly TextBlock rulesCaption;
     private readonly Button pause;
     private readonly Button pauseOptions;
     private readonly Button retry;
@@ -218,9 +217,8 @@ internal sealed class RedlightWindow : Window
         controls.Children.Add(saturation);
         controls.Children.Add(savePanel);
 
-        rules = NavigationButton("Per-app", "OpenAppRules");
-        rulesCaption = (TextBlock)((Grid)rules.Content).Children[0];
-        rules.Click += (_, _) => OpenSettings(section: "rules", returnFocus: rules);
+        rules = new EmberAppRules(palette, command => Send(command),
+            () => client.SendAsync(new { command = "appsCandidates" }, startIfMissing: false, cancellationToken: lifetime.Token));
         controls.Children.Add(rules);
 
         settingsLink = NavigationButton("Settings", "OpenSettings");
@@ -442,12 +440,7 @@ internal sealed class RedlightWindow : Window
         if (inAuto)
             savingPreset = false;
 
-        var currentAppName = Text(Get(status, "currentApp"), "name");
-        rulesCaption.Text = string.IsNullOrWhiteSpace(currentAppName) ? "Per-app" : $"Per-app · {currentAppName}";
-        rulesCaption.TextTrimming = TextTrimming.CharacterEllipsis;
-        rules.Visibility = connected && (!string.IsNullOrWhiteSpace(currentAppName) ||
-            Get(status, "appRules") is { ValueKind: JsonValueKind.Array } items && items.GetArrayLength() > 0)
-            ? Visibility.Visible : Visibility.Collapsed;
+        rules.Update(status, connected);
         var activeApp = Get(status, "activeApp");
         var pausedForApp = Get(Get(activeApp, "rule"), "pause").ValueKind == JsonValueKind.Object;
         var outputError = Text(status, "outputError");

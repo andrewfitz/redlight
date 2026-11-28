@@ -1,0 +1,536 @@
+using System.Globalization;
+using System.Text.Json;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Storage;
+using Windows.Storage.FileProperties;
+
+using static RedlightShell.RedlightWindow;
+
+namespace RedlightShell;
+
+internal sealed class EmberAppRules : UserControl
+{
+    private const int IconSize = 18;
+    private const int Step = 5;
+    private static readonly string[] Kinds = ["pause", "hold", "shift"];
+    private static readonly IEqualityComparer<string> IgnoreCase = StringComparer.OrdinalIgnoreCase;
+
+    private readonly EmberPalette palette;
+    private readonly Func<object, Task<bool>> send;
+    private readonly Func<Task<JsonElement>> loadCandidates;
+    private readonly Button toggle;
+    private readonly StackPanel summary;
+    private readonly FontIcon chevron;
+    private readonly StackPanel content = new() { Padding = new Thickness(12, 0, 12, 4) };
+    private readonly Dictionary<string, Task<BitmapImage?>> icons = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, Control> rowControls = new(StringComparer.OrdinalIgnoreCase);
+    private Candidate[] candidates = [];
+    private JsonElement status;
+    private JsonElement rules;
+    private string? signature;
+    private bool connected;
+    private bool expanded;
+    private bool loading;
+    private bool candidatesUnavailable;
+    private bool writing;
+    private int capture;
+
+    public EmberAppRules(EmberPalette palette, Func<object, Task<bool>> send, Func<Task<JsonElement>> loadCandidates)
+    {
+        this.palette = palette;
+        this.send = send;
+        this.loadCandidates = loadCandidates;
+        toggle = EmberControls.Button(palette, "", "OpenAppRules", "Per-App");
+        toggle.HorizontalAlignment = HorizontalAlignment.Stretch;
+        toggle.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        toggle.MinHeight = 34;
+        toggle.Padding = new Thickness(12, 6, 12, 6);
+        toggle.CornerRadius = new CornerRadius(12);
+        ToolTipService.SetToolTip(toggle, "Pause hides the tint. Hold shows set values. Shift adjusts the current levels.");
+        toggle.Click += async (_, _) => await Toggle();
+
+        var heading = Line(6, Star, GridLength.Auto, GridLength.Auto);
+        EmberControls.Column(heading, EmberControls.Label("Per-App", palette.Text, 13, true), 0);
+        summary = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        EmberControls.Column(heading, summary, 1);
+        chevron = Symbol("\uE70D", 9, palette.Muted);
+        EmberControls.Column(heading, chevron, 2);
+        toggle.Content = heading;
+        Content = new Border
+        {
+            Background = palette.Surface,
+            CornerRadius = new CornerRadius(12),
+            Child = new StackPanel { Children = { toggle, content } },
+        };
+        Paint();
+    }
+
+    public void Update(JsonElement status, bool connected)
+    {
+        this.status = status;
+        this.connected = connected;
+        rules = Get(status, "appRules");
+        Paint();
+    }
+
+    private async Task Toggle()
+    {
+        expanded = !expanded;
+        var request = ++capture;
+        if (!expanded)
+        {
+            loading = false;
+            Paint();
+            return;
+        }
+
+        loading = true;
+        candidatesUnavailable = false;
+        candidates = [];
+        Paint();
+        try
+        {
+            var reply = await loadCandidates();
+            if (request != capture)
+                return;
+            var list = Get(reply, "candidates");
+            candidates = ReadCandidates(list);
+            candidatesUnavailable = !Bool(reply, "ok") || list.ValueKind != JsonValueKind.Array;
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException)
+        {
+            if (request == capture)
+                candidatesUnavailable = true;
+        }
+        finally
+        {
+            if (request == capture)
+            {
+                loading = false;
+                Paint();
+            }
+        }
+    }
+
+    private static Candidate[] ReadCandidates(JsonElement list)
+    {
+        if (list.ValueKind != JsonValueKind.Array)
+            return [];
+        var result = new List<Candidate>();
+        foreach (var entry in list.EnumerateArray())
+        {
+            if (Text(entry, "bundleID") is { Length: > 0 } id)
+                result.Add(new(id, Text(entry, "name") ?? id, Text(entry, "executablePath")));
+        }
+        return result.ToArray();
+    }
+
+    private void Paint()
+    {
+        toggle.IsEnabled = connected;
+        var next = $"{expanded}:{connected}:{capture}:" +
+            (expanded ? $"{loading}:{candidatesUnavailable}:{CanSaturate}:{SaturationBaseline}:{palette.HighContrast}:" : "") +
+            (rules.ValueKind == JsonValueKind.Array ? rules.GetRawText() : "");
+        if (next == signature)
+            return;
+        signature = next;
+
+        string? focusId = null;
+        if (XamlRoot is { } root && FocusManager.GetFocusedElement(root) is Control focused)
+        {
+            var id = AutomationProperties.GetAutomationId(focused);
+            if (rowControls.TryGetValue(id, out var old) && ReferenceEquals(old, focused))
+                focusId = id;
+        }
+
+        var saved = ReadRules();
+        var help = saved.Length == 0 ? "None" :
+            string.Join(", ", saved.Select(rule => $"{rule.Name}: {Title(rule.Kind)}"));
+        AutomationProperties.SetName(toggle, $"Per-App, {help}, {(expanded ? "expanded" : "collapsed")}");
+        chevron.Glyph = expanded ? "\uE70E" : "\uE70D";
+        summary.Children.Clear();
+        if (!expanded)
+            FillSummary(saved);
+
+        content.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        content.Children.Clear();
+        rowControls.Clear();
+        if (!expanded)
+            return;
+
+        foreach (var rule in saved)
+            AddSavedRule(rule);
+        AddCandidates(saved);
+
+        if (focusId is not null)
+        {
+            var destination = rowControls.GetValueOrDefault(focusId) ?? toggle;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (XamlRoot is { } currentRoot &&
+                    FocusManager.GetFocusedElement(currentRoot) is not Control { FocusState: FocusState.Pointer })
+                    destination.Focus(FocusState.Programmatic);
+            });
+        }
+    }
+
+    private Rule[] ReadRules()
+    {
+        if (rules.ValueKind != JsonValueKind.Array)
+            return [];
+        var result = new List<Rule>();
+        foreach (var entry in rules.EnumerateArray())
+        {
+            if (Text(entry, "bundleID") is not { Length: > 0 } id)
+                continue;
+            var data = Get(entry, "rule");
+            var kind = Kinds.FirstOrDefault(candidate => Get(data, candidate).ValueKind == JsonValueKind.Object);
+            if (kind is null)
+                continue;
+            var values = Get(data, kind);
+            result.Add(new(id, Text(entry, "name") ?? id, kind,
+                (int)(Number(values, "color") ?? 0), (int)(Number(values, "whitepoint") ?? 0),
+                (int?)Number(values, "saturation")));
+        }
+        return result.ToArray();
+    }
+
+    private void FillSummary(Rule[] saved)
+    {
+        if (saved.Length == 0)
+        {
+            summary.Children.Add(EmberControls.Label("None", palette.Muted, 12));
+            return;
+        }
+
+        const int limit = 12;
+        var count = saved.Length > limit ? limit - 1 : saved.Length;
+        var iconsRow = new Grid { Width = IconSize + (count - 1) * (count > 8 ? 11 : 22), Height = IconSize };
+        for (int index = count - 1; index >= 0; index--)
+        {
+            var app = saved[index];
+            var icon = AppIcon(app.Id, KnownPath(app.Id));
+            icon.HorizontalAlignment = HorizontalAlignment.Left;
+            icon.Margin = new Thickness(index * (count > 8 ? 11 : 22), 0, 0, 0);
+            iconsRow.Children.Add(icon);
+        }
+        summary.Children.Add(iconsRow);
+        if (count < saved.Length)
+            summary.Children.Add(EmberControls.Label($"+{saved.Length - count}", palette.Muted, 12));
+    }
+
+    private void AddSavedRule(Rule rule)
+    {
+        AddSeparator();
+        var row = Line(8, GridLength.Auto, Star, GridLength.Auto, GridLength.Auto);
+        row.MinHeight = 34;
+        EmberControls.Column(row, AppIcon(rule.Id, KnownPath(rule.Id)), 0);
+        var name = NameLabel(rule.Name);
+        ToolTipService.SetToolTip(name, rule.Id);
+        EmberControls.Column(row, name, 1);
+
+        var kind = RowButton("", $"AppRuleKind-{rule.Id}", $"Rule for {rule.Name}, {Title(rule.Kind)}", 72, 22);
+        kind.Background = palette.Raised;
+        kind.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        kind.Padding = new Thickness(8, 0, 8, 0);
+        var face = Line(4, Star, GridLength.Auto);
+        EmberControls.Column(face, EmberControls.Label(Title(rule.Kind),
+            rule.Kind == "pause" ? palette.Warning : palette.Text, 12), 0);
+        EmberControls.Column(face, Symbol("\uE70D", 8, palette.Muted), 1);
+        kind.Content = face;
+        var menu = new MenuFlyout();
+        foreach (var option in Kinds)
+        {
+            var item = new RadioMenuFlyoutItem { Text = Title(option), IsChecked = option == rule.Kind, GroupName = "RuleKind" };
+            AutomationProperties.SetAutomationId(item, $"AppRule-{rule.Id}-{option}");
+            item.Click += async (_, _) =>
+            {
+                if (option != rule.Kind)
+                    await Write(SetRule(ConvertRule(rule, option)));
+            };
+            menu.Items.Add(item);
+        }
+        menu.Closed += (_, _) =>
+        {
+            foreach (var item in menu.Items.OfType<RadioMenuFlyoutItem>())
+                item.IsChecked = item.Text == Title(rule.Kind);
+        };
+        kind.Flyout = menu;
+        EmberControls.Column(row, kind, 2);
+        var remove = RowButton("", $"AppRuleRemove-{rule.Id}", $"Remove the rule for {rule.Name}", 18, 18);
+        remove.Content = new Border
+        {
+            Width = 12,
+            Height = 12,
+            CornerRadius = new CornerRadius(6),
+            Background = palette.Muted,
+            Child = Symbol("\uE738", 7, palette.Surface),
+        };
+        ToolTipService.SetToolTip(remove, $"Remove {rule.Name}");
+        remove.Click += async (_, _) => await Write(new { command = "appsRemove", bundleID = rule.Id });
+        EmberControls.Column(row, remove, 3);
+        content.Children.Add(row);
+
+        if (rule.Kind == "pause")
+            return;
+        var shift = rule.Kind == "shift";
+        AddAmount(rule, "Color temp", "color", rule.Color, shift, value => rule with { Color = value });
+        AddAmount(rule, "White point", "whitepoint", rule.Whitepoint, shift, value => rule with { Whitepoint = value });
+        if (CanSaturate)
+        {
+            AddAmount(rule, "Saturation", "saturation", DisplaySaturation(rule), false, value => rule with
+            {
+                Saturation = value == 100 ? null : shift ? value - SaturationBaseline : value
+            }, "At 100%, use global saturation.");
+        }
+    }
+
+    private void AddAmount(Rule rule, string title, string channel, int amount, bool signed,
+        Func<int, Rule> replace, string? help = null)
+    {
+        var minimum = signed ? -100 : 0;
+        var row = Line(6, Star, GridLength.Auto, GridLength.Auto, GridLength.Auto);
+        row.Margin = new Thickness(IconSize + 8, 0, 0, 0);
+        row.Height = 24;
+        EmberControls.Column(row, EmberControls.Label(title, palette.Muted, 12), 0);
+        var minus = CreateStep("−", "Decrease", -Step, amount > minimum);
+        var value = EmberControls.Label(amount.ToString(signed ? "+0;-0;0" : "0", CultureInfo.InvariantCulture) + "%", palette.Text, 12, true);
+        value.Width = 38;
+        value.TextAlignment = TextAlignment.Center;
+        var plus = CreateStep("+", "Increase", Step, amount < 100);
+        EmberControls.Column(row, minus, 1);
+        EmberControls.Column(row, value, 2);
+        EmberControls.Column(row, plus, 3);
+        if (help is not null)
+            ToolTipService.SetToolTip(row, help);
+        content.Children.Add(row);
+
+        Button CreateStep(string face, string action, int delta, bool enabled)
+        {
+            var button = RowButton(face, $"AppRule{action}-{rule.Id}-{channel}",
+                $"{action} {title} for {rule.Name}, {amount} percent", 18, 18);
+            button.IsEnabled = connected && enabled;
+            button.Click += async (_, _) => await Write(SetRule(replace(Math.Clamp(amount + delta, minimum, 100))));
+            return button;
+        }
+    }
+
+    private void AddCandidates(Rule[] saved)
+    {
+        AddSeparator();
+        var label = EmberControls.Label("Add an app", palette.Muted, 11);
+        label.Height = 24;
+        EmberControls.Heading(label, AutomationHeadingLevel.Level2);
+        content.Children.Add(label);
+
+        var available = candidates.Where(app => !saved.Any(rule => app.Matches(rule.Id))).ToArray();
+        var rows = new StackPanel();
+        foreach (var app in available)
+        {
+            var button = RowButton("", $"AppRuleAdd-{app.Id}", $"Add {app.Name}, paused", 0, 28);
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            var row = Line(8, GridLength.Auto, Star, GridLength.Auto);
+            EmberControls.Column(row, AppIcon(app.Id, app.Path), 0);
+            EmberControls.Column(row, NameLabel(app.Name), 1);
+            EmberControls.Column(row, Symbol("\uE109", 11, palette.Muted), 2);
+            button.Content = row;
+            ToolTipService.SetToolTip(button, app.Id);
+            button.Click += async (_, _) => await Write(SetRule(new(app.Id, app.Name, "pause", 0, 0, null), name: app.Name));
+            rows.Children.Add(button);
+        }
+
+        if (available.Length == 0)
+        {
+            var empty = EmberControls.Label(loading ? "Finding running apps…" :
+                candidatesUnavailable ? "Could not list running apps" : "No other apps are running", palette.Muted, 12);
+            empty.Height = 28;
+            rows.Children.Add(empty);
+        }
+
+        content.Children.Add(new ScrollViewer
+        {
+            Content = rows,
+            MaxHeight = 28 * 4,
+            HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            IsTabStop = false,
+        });
+    }
+
+    private async Task Write(object command)
+    {
+        if (!connected || writing)
+            return;
+        writing = true;
+        try { await send(command); }
+        finally { writing = false; }
+    }
+
+    private static object SetRule(Rule rule, string? name = null)
+    {
+        var values = new Dictionary<string, int>();
+        if (rule.Kind != "pause")
+        {
+            values.Add("color", rule.Color);
+            values.Add("whitepoint", rule.Whitepoint);
+            if (rule.Saturation.HasValue)
+                values.Add("saturation", rule.Saturation.Value);
+        }
+        return new
+        {
+            command = "appsSet",
+            bundleID = rule.Id,
+            name,
+            rule = new Dictionary<string, Dictionary<string, int>> { [rule.Kind] = values },
+        };
+    }
+
+    private Rule ConvertRule(Rule old, string kind)
+    {
+        if (kind == "pause")
+            return old with { Kind = kind, Color = 0, Whitepoint = 0, Saturation = null };
+
+        int Convert(string channel, int configured)
+        {
+            var baseline = (int)(Number(Get(status, channel), "set") ?? 100);
+            var band = Get(Get(status, "limits"), channel);
+            var min = (int)(Number(band, "min") ?? 0);
+            var max = (int)(Number(band, "max") ?? 100);
+            var adaptive = Bool(status, "adaptive");
+            var shown = old.Kind switch
+            {
+                "hold" => configured,
+                "shift" when adaptive && min == max => baseline,
+                "shift" when adaptive => Math.Clamp(baseline + configured, Math.Min(min, baseline), Math.Max(max, baseline)),
+                "shift" => Math.Clamp(baseline + configured, 0, 100),
+                _ => baseline,
+            };
+            return kind == "hold" ? shown : adaptive && min == max ? 0 : shown - baseline;
+        }
+
+        var saturation = DisplaySaturation(old);
+        return old with
+        {
+            Kind = kind,
+            Color = Convert("color", old.Color),
+            Whitepoint = Convert("whitepoint", old.Whitepoint),
+            Saturation = saturation == 100 ? null : kind == "shift" ? saturation - SaturationBaseline : saturation,
+        };
+    }
+
+    private bool CanSaturate
+    {
+        get
+        {
+            var capabilities = Get(status, "capabilities");
+            return Bool(capabilities, "saturation") || Bool(capabilities, "desktopWideColorTransform");
+        }
+    }
+
+    private int SaturationBaseline => Bool(status, "saturationEnabled")
+        ? (int)(Number(Get(status, "saturation"), "set") ?? 100) : 100;
+
+    private int DisplaySaturation(Rule rule) => rule.Saturation is not { } amount ? 100 :
+        rule.Kind == "shift" ? Math.Clamp(SaturationBaseline + amount, 0, 100) : amount;
+
+    private string? KnownPath(string id) => candidates.FirstOrDefault(app => app.Matches(id))?.Path;
+
+    private Border AppIcon(string id, string? path)
+    {
+        var placeholder = Symbol("\uECAA", 12, palette.Muted);
+        var icon = new Border { Width = IconSize, Height = IconSize, Child = placeholder, VerticalAlignment = VerticalAlignment.Center };
+        AutomationProperties.SetAccessibilityView(icon, AccessibilityView.Raw);
+        var source = path ?? id;
+        if (System.IO.Path.IsPathFullyQualified(source))
+            icon.Loaded += async (_, _) =>
+            {
+                if (!icons.TryGetValue(source, out var load))
+                    icons[source] = load = ReadIcon(source);
+                if (await load is { } image)
+                    icon.Child = new Image { Source = image, Width = IconSize, Height = IconSize };
+            };
+        return icon;
+    }
+
+    private static async Task<BitmapImage?> ReadIcon(string path)
+    {
+        try
+        {
+            var file = await StorageFile.GetFileFromPathAsync(path);
+            using var thumbnail = await file.GetThumbnailAsync(ThumbnailMode.SingleItem, 24);
+            if (thumbnail is null)
+                return null;
+            var image = new BitmapImage();
+            await image.SetSourceAsync(thumbnail);
+            return image;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Runtime.InteropServices.COMException)
+        {
+            return null;
+        }
+    }
+
+    private Button RowButton(string visual, string id, string name, double width, double height)
+    {
+        var button = EmberControls.Button(palette, visual, id, name);
+        button.Padding = new Thickness(0);
+        button.MinHeight = 0;
+        button.MinWidth = 0;
+        button.Height = height;
+        if (width > 0)
+            button.Width = width;
+        button.CornerRadius = new CornerRadius(7);
+        button.IsEnabled = connected;
+        rowControls[id] = button;
+        return button;
+    }
+
+    private TextBlock NameLabel(string name)
+    {
+        var text = EmberControls.Label(name, palette.Text, 12);
+        text.TextTrimming = TextTrimming.CharacterEllipsis;
+        return text;
+    }
+
+    private void AddSeparator() => content.Children.Add(new Border
+    {
+        Height = 1, Background = palette.Line, Opacity = palette.HighContrast ? 1 : 0.35,
+    });
+
+    private static string Title(string kind) => char.ToUpperInvariant(kind[0]) + kind[1..];
+
+    private static FontIcon Symbol(string glyph, double size, Brush brush)
+    {
+        var symbol = new FontIcon
+        {
+            Glyph = glyph, FontSize = size, Foreground = brush, FontFamily = new FontFamily("Segoe Fluent Icons"),
+        };
+        AutomationProperties.SetAccessibilityView(symbol, AccessibilityView.Raw);
+        return symbol;
+    }
+
+    private static GridLength Star => new(1, GridUnitType.Star);
+
+    private static Grid Line(double gap, params GridLength[] widths)
+    {
+        var row = new Grid { ColumnSpacing = gap };
+        foreach (var width in widths)
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = width });
+        return row;
+    }
+
+    private sealed record Rule(string Id, string Name, string Kind, int Color, int Whitepoint, int? Saturation);
+    private sealed record Candidate(string Id, string Name, string? Path)
+    {
+        public bool Matches(string id) => IgnoreCase.Equals(id, Id) || IgnoreCase.Equals(id, Path) ||
+            IgnoreCase.Equals(id, System.IO.Path.GetFileName(Path));
+    }
+}

@@ -253,22 +253,36 @@ internal sealed partial class DesktopHost : IDisposable
         if (application is null || application.IsDesktopSurface)
             return;
 
-        var path = application.ExecutablePath;
-        string? executable = Path.GetFileName(path);
-        if (application.ProcessId == Environment.ProcessId ||
-            string.Equals(executable, ShellExecutable, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(executable, RedlightClient.HostExecutable, StringComparison.OrdinalIgnoreCase))
+        if (IsRedlightApplication(application))
             return;
 
-        var id = application.PackageFamilyName ?? path;
-        var next = string.IsNullOrWhiteSpace(id) ? null :
-            new ForegroundApp(id, Path.GetFileNameWithoutExtension(executable) ?? id) { ExecutablePath = path };
+        var next = RuleApplication(application);
         if (foreground != next)
         {
             foreground = next;
             engine.SetForegroundApp(next);
         }
     }
+
+    private static bool IsRedlightApplication(ForegroundApplicationInfo application)
+    {
+        var executable = Path.GetFileName(application.ExecutablePath);
+        return application.ProcessId == Environment.ProcessId ||
+            string.Equals(executable, ShellExecutable, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(executable, RedlightClient.HostExecutable, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static ForegroundApp? RuleApplication(ForegroundApplicationInfo application)
+    {
+        var path = application.ExecutablePath;
+        var id = application.PackageFamilyName ?? path;
+        return string.IsNullOrWhiteSpace(id) ? null :
+            new ForegroundApp(id, Path.GetFileNameWithoutExtension(path) ?? id) { ExecutablePath = path };
+    }
+
+    private byte[] AppCandidates() => DesktopStatusResponse.EncodeAppCandidates(
+        DesktopPresence.RunningApplications().Where(app => !IsRedlightApplication(app))
+            .Select(RuleApplication).OfType<ForegroundApp>(), foreground?.BundleID);
 
     private PipeResponse Receive(ReadOnlyMemory<byte> bytes)
     {
@@ -291,6 +305,8 @@ internal sealed partial class DesktopHost : IDisposable
                     return new(PipeServer.Diagnostic("unreachable", "Redlight is quitting."));
 
                 var name = CommandName(command);
+                if (name == "appsCandidates")
+                    return new(AppCandidates());
                 if (name == "diagnostics")
                     return new(DesktopStatusResponse.EncodeDiagnostics(engine.Snapshot(refresh: false),
                         output.GetReports(), services.HotkeyFailures.Count > 0, services.TrayError is not null,

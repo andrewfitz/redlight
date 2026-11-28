@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using Redlight.Client;
 using Redlight.Engine;
 using Redlight.Output;
 using Redlight.Services;
@@ -20,6 +21,39 @@ internal static class DesktopStatusResponse
     private const int MaximumDiagnosticDisplays = 64;
     private const int MaximumDiagnosticReports = 128;
     private const int MaximumDiagnosticTextLength = 96;
+
+    internal static byte[] EncodeAppCandidates(IEnumerable<ForegroundApp> running, string? recent)
+    {
+        const int maximumCandidates = 64;
+        var candidates = new List<JsonElement>();
+        // Reserve space for the response envelope, separators and the array delimiters.
+        int remaining = PipeProtocol.MaximumFrameBytes - 256;
+        foreach (var app in running
+            .Where(app => !string.IsNullOrWhiteSpace(app.BundleID) && app.BundleID.Length <= 1024 &&
+                !app.BundleID.Any(char.IsControl) && app.Name.Length <= 1024 && !app.Name.Any(char.IsControl))
+            .DistinctBy(app => app.BundleID, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(app => string.Equals(app.BundleID, recent, StringComparison.OrdinalIgnoreCase))
+            .ThenBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase)
+            .Take(maximumCandidates))
+        {
+            var candidate = JsonSerializer.SerializeToElement(new
+            {
+                bundleID = app.BundleID,
+                app.Name,
+                executablePath = app.ExecutablePath is { Length: <= 1024 } path ? path : null
+            }, CommandReply.JsonOptions);
+            remaining -= System.Text.Encoding.UTF8.GetByteCount(candidate.GetRawText()) + 1;
+            if (remaining < 0)
+                break;
+            candidates.Add(candidate);
+        }
+        return JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            v = CommandReply.CurrentVersion,
+            ok = true,
+            candidates
+        }, CommandReply.JsonOptions);
+    }
 
     internal static byte[] EncodeDiagnostics(ProductStatus snapshot, IReadOnlyList<DisplayOutputReport> outputReports,
         bool hotkeyFailures, bool trayError, bool hotkeyError, bool outputPreferenceError)

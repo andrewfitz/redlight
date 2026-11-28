@@ -61,6 +61,33 @@ public static class DesktopPresence
     public static ForegroundApplicationInfo? ForegroundApplication()
     {
         var handle = Native.GetForegroundWindow();
+        return WindowApplication(handle);
+    }
+
+    public static IReadOnlyList<ForegroundApplicationInfo> RunningApplications()
+    {
+        const uint owner = 4; // GW_OWNER
+        const int cloakedAttribute = 14; // DWMWA_CLOAKED
+        var apps = new List<ForegroundApplicationInfo>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Native.EnumWindows((window, _) =>
+        {
+            if (!Native.IsWindowVisible(window) || Native.GetWindow(window, owner) != 0 ||
+                Native.GetWindowTextLength(window) == 0 ||
+                (Native.DwmGetWindowAttribute(window, cloakedAttribute, out var cloaked, sizeof(int)) == 0 && cloaked != 0))
+                return true;
+
+            var app = WindowApplication(window);
+            var identity = app?.PackageFamilyName ?? app?.ExecutablePath;
+            if (app is { IsDesktopSurface: false } && identity is not null && seen.Add(identity))
+                apps.Add(app);
+            return true;
+        }, 0);
+        return apps;
+    }
+
+    private static ForegroundApplicationInfo? WindowApplication(nint handle)
+    {
         if (handle == 0)
             return null;
 

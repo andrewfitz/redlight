@@ -10,6 +10,7 @@ internal static class DesktopStatusTests
 {
     internal static async Task RunAsync(CancellationToken token)
     {
+        CheckAppCandidates();
         await CheckBoundedDiagnostics(token);
 
         var root = Directory.CreateTempSubdirectory("Redlight.DesktopStatusTests-");
@@ -85,6 +86,31 @@ internal static class DesktopStatusTests
         {
             root.Delete(recursive: true);
         }
+    }
+
+    private static void CheckAppCandidates()
+    {
+        var payload = DesktopStatusResponse.EncodeAppCandidates(
+        [
+            new("one.exe", "A"),
+            new("ONE.EXE", "Duplicate"),
+            new("", "Invalid"),
+            new("pkg_family", "Packaged") { ExecutablePath = @"C:\Apps\Recent.exe" },
+            new("zero.exe", "Z")
+        ], "PKG_FAMILY");
+        using var reply = JsonDocument.Parse(payload);
+        var envelope = reply.RootElement;
+        Require(envelope.GetProperty("v").GetInt32() == PipeProtocol.Version && envelope.GetProperty("ok").GetBoolean(),
+            "App candidates reply lost its envelope");
+        var candidates = envelope.GetProperty("candidates");
+        Require(candidates.EnumerateArray().Select(app => app.GetProperty("bundleID").GetString())
+            .SequenceEqual(["pkg_family", "one.exe", "zero.exe"]), "App candidates are not recent-first and deduplicated");
+        Require(candidates[0].GetProperty("executablePath").GetString() == @"C:\Apps\Recent.exe",
+            "Packaged app candidate lost its executable path");
+        var longValue = new string('界', 1000);
+        var large = DesktopStatusResponse.EncodeAppCandidates(Enumerable.Range(0, 64)
+            .Select(index => new ForegroundApp(longValue + index, longValue) { ExecutablePath = longValue }), null);
+        Require(large.Length < PipeProtocol.MaximumFrameBytes, "App candidate inventory exceeded its IPC frame");
     }
 
     private static async Task CheckBoundedDiagnostics(CancellationToken token)
