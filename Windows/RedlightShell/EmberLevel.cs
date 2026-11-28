@@ -42,7 +42,7 @@ internal sealed class EmberLevel : StackPanel
     private double originalLow, originalHigh;
     private bool dragUpper, flagMoved;
     private double pointerStart, grabOffset, startLow, startHigh;
-    private bool tookGrabber, pointerLive;
+    private bool tookGrabber, pointerLive, hovered, keyFocus;
     private readonly Grid pointerSurface;
     private double dragDistance;
     private bool updating;
@@ -127,16 +127,16 @@ internal sealed class EmberLevel : StackPanel
         slider.Opacity = 0.01;
         slider.GotFocus += (_, _) =>
         {
-            if (slider.FocusState != FocusState.Keyboard)
-                return;
-            track.BorderBrush = palette.Text;
-            track.BorderThickness = new Thickness(2);
+            keyFocus = slider.FocusState == FocusState.Keyboard;
+            Repaint();
         };
-        slider.LostFocus += (_, _) => track.BorderThickness = new Thickness(0);
+        slider.LostFocus += (_, _) => { keyFocus = false; Repaint(); };
         slider.PreviewKeyDown += (_, args) =>
         {
             if (KeyValue(args.Key, slider.Value) is not { } next) return;
             args.Handled = true;
+            keyFocus = true;
+            Repaint();
             slider.Value = EmberSliderMath.Percent(next);
         };
         slider.ValueChanged += (_, args) =>
@@ -152,6 +152,8 @@ internal sealed class EmberLevel : StackPanel
         pointerSurface = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
             Margin = new Thickness(0, -4, 0, -4) };
         track.Children.Add(pointerSurface);
+        pointerSurface.PointerEntered += (_, _) => { hovered = true; Repaint(); };
+        pointerSurface.PointerExited += (_, _) => { hovered = false; Repaint(); };
         pointerSurface.PointerPressed += (_, args) =>
         {
             var point = args.GetCurrentPoint(track);
@@ -164,7 +166,9 @@ internal sealed class EmberLevel : StackPanel
             pointerLive = !tookGrabber;
             startLow = low;
             startHigh = high;
+            keyFocus = false;
             slider.Focus(FocusState.Pointer);
+            Repaint();
             SliderInteractionStarted?.Invoke();
             MovePointer(pointerStart);
             args.Handled = true;
@@ -233,6 +237,11 @@ internal sealed class EmberLevel : StackPanel
         readout.Text = valueFormatter?.Invoke(value) ?? alternateReadout ?? $"{value:0}%";
         AutomationProperties.SetItemStatus(slider, readout.Text);
         readout.Foreground = colorEnabled ? palette.Text : palette.Muted;
+        var pressed = pointerId.HasValue;
+        var over = hovered && slider.IsEnabled;
+        handle.Width = keyFocus ? 6 : pressed || over ? 5 : 4;
+        handle.Height = keyFocus ? 20 : pressed ? 18 : over ? 16 : 14;
+        handle.CornerRadius = new CornerRadius(handle.Width / 2);
         var width = track.ActualWidth;
         if (width >= 16)
         {
@@ -243,12 +252,13 @@ internal sealed class EmberLevel : StackPanel
             band.Width = Math.Min(width, upperEnd);
             band.Visibility = hasLimits && low < high && upperEnd > fill.Width
                 ? Visibility.Visible : Visibility.Collapsed;
-            handle.Margin = new Thickness(x - 2, 0, 0, 0);
+            handle.Margin = new Thickness(x - handle.Width / 2, 0, 0, 0);
         }
         paint.Color = palette.HighContrast ? palette.Accent.Color : colorEnabled
             ? channel == "whitepoint" ? palette.WhitepointFill(value) : palette.Accent.Color
             : palette.QuietSlider.Color;
-        mark.Color = palette.Grabber(paint.Color, quiet: !colorEnabled);
+        mark.Color = (keyFocus || pressed) && !palette.HighContrast ? EmberPalette.BestInk(paint.Color)
+            : palette.Grabber(paint.Color, quiet: !colorEnabled);
         fill.BorderThickness = new Thickness(!palette.IsDark && !palette.HighContrast &&
             Math.Min(EmberPalette.Contrast(paint.Color, palette.Surface.Color),
                 EmberPalette.Contrast(paint.Color, palette.Band.Color)) < 1.45 ? 1 : 0);
@@ -313,6 +323,7 @@ internal sealed class EmberLevel : StackPanel
             return;
         pointerId = null;
         pointerSurface.ReleasePointerCaptures();
+        Repaint();
         SliderInteractionEnded?.Invoke();
     }
 
