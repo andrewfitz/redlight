@@ -1,0 +1,178 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Redlight.Updates;
+
+public enum UpdateStatus
+{
+    Available,
+    UpToDate,
+    NoCompatibleRelease,
+    Failed,
+    UnsupportedBuild
+}
+
+public sealed record UpdateResult(
+    UpdateStatus Status,
+    string CurrentVersion,
+    string? AvailableVersion,
+    Uri? ReleasePage,
+    string Message);
+
+public sealed class ReleaseChecker : IDisposable
+{
+    private const string Repository = "andrewfitz/redlight";
+    private const string Releases = "https://github.com/" + Repository + "/releases";
+    private const string ReleaseApi = "https://api.github.com/repos/" + Repository + "/releases";
+    private const int PageSize = 100;
+    private const int PageLimit = 10;
+    private readonly HttpClient client;
+    private readonly Version currentVersion;
+    private readonly Architecture architecture;
+
+    public ReleaseChecker()
+        : this(
+            new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false },
+            typeof(ReleaseChecker).Assembly.GetName().Version!,
+            RuntimeInformation.ProcessArchitecture)
+    {
+    }
+
+    internal ReleaseChecker(HttpMessageHandler handler, Version version, Architecture architecture)
+    {
+        currentVersion = new Version(version.Major, version.Minor, version.Build);
+        this.architecture = architecture;
+        client = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(10),
+            MaxResponseContentBufferSize = 16 * 1024 * 1024
+        };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Redlight-Windows/" + currentVersion);
+        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+    }
+
+    public async Task<UpdateResult> CheckAsync(CancellationToken cancellationToken = default)
+    {
+        string? assetArchitecture = architecture switch
+        {
+            Architecture.X64 => "x64",
+            Architecture.Arm64 => "arm64",
+            _ => null
+        };
+
+        var installedVersion = currentVersion.ToString();
+        UpdateResult WithoutUpdate(UpdateStatus status, string message) =>
+            new(status, installedVersion, null, null, message);
+
+        if (assetArchitecture is null)
+            return WithoutUpdate(UpdateStatus.UnsupportedBuild, "Update checks support the x64 and ARM64 builds of Redlight.");
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+
+        Version? newest = null;
+        try
+        {
+            // Releases are returned in GitHub's order, which is independent of version.
+            for (int page = 1; page <= PageLimit; ++page)
+            {
+                using var response = await client.GetAsync(
+                    $"{ReleaseApi}?per_page={PageSize}&page={page}", timeout.Token).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                using var content = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
+                var releases = await JsonSerializer.DeserializeAsync<Release?[]>(content, cancellationToken: timeout.Token)
+                    .ConfigureAwait(false)
+                    ?? throw new JsonException("Missing release list.");
+
+                foreach (var release in releases)
+                {
+                    if (release is null || release.Draft != false || release.Prerelease != false ||
+                        release.Tag is not { } tag || !tag.StartsWith('v') ||
+                        !TryParseVersion(tag[1..], out var version) ||
+                        release.Page != ReleasePageFor(version).AbsoluteUri)
+                        continue;
+
+                    string assetName = $"Redlight-{version}-win-{assetArchitecture}.zip";
+                    string assetUrl = $"{Releases}/download/{tag}/{assetName}";
+                    if (release.Assets?.Any(asset =>
+                        asset is { State: "uploaded", Size: > 0 } &&
+                        asset.Name == assetName && asset.Download == assetUrl) == true &&
+                        (newest is null || newest < version))
+                        newest = version;
+                }
+
+                if (releases.Length < PageSize)
+                    return newest switch
+                    {
+                        null => WithoutUpdate(UpdateStatus.NoCompatibleRelease,
+                            $"No published Redlight release includes a Windows {assetArchitecture} package."),
+                        _ when newest <= currentVersion => WithoutUpdate(UpdateStatus.UpToDate,
+                            $"Redlight {installedVersion} is up to date."),
+                        _ => new(UpdateStatus.Available, installedVersion, newest.ToString(), ReleasePageFor(newest),
+                            $"Redlight {newest} is available for Windows {assetArchitecture}.")
+                    };
+            }
+
+            return WithoutUpdate(UpdateStatus.Failed, "The Redlight release list exceeded the update check limit.");
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return WithoutUpdate(UpdateStatus.Failed, "The Redlight update check timed out.");
+        }
+        catch (HttpRequestException exception)
+        {
+            return WithoutUpdate(UpdateStatus.Failed, exception.StatusCode is { } code
+                ? $"GitHub returned HTTP {(int)code} while checking for Redlight updates."
+                : "Could not reach GitHub to check for Redlight updates.");
+        }
+        catch (JsonException)
+        {
+            return WithoutUpdate(UpdateStatus.Failed, "GitHub returned an unreadable Redlight release list.");
+        }
+    }
+
+    public static void OpenReleasePage(UpdateResult result)
+    {
+        if (result.Status != UpdateStatus.Available ||
+            !TryParseVersion(result.AvailableVersion, out var version) ||
+            result.ReleasePage?.OriginalString != ReleasePageFor(version).AbsoluteUri)
+            throw new InvalidOperationException("There is no verified Redlight release page to open.");
+
+        using var browser = Process.Start(new ProcessStartInfo(ReleasePageFor(version).AbsoluteUri)
+        {
+            UseShellExecute = true
+        });
+    }
+
+    public void Dispose() => client.Dispose();
+
+    private static Uri ReleasePageFor(Version version) => new($"{Releases}/tag/v{version}");
+
+    private static bool TryParseVersion(string? value, out Version version)
+    {
+        if (Version.TryParse(value, out var parsed) && parsed.Build >= 0 && parsed.Revision == -1 &&
+            parsed.ToString() == value)
+        {
+            version = parsed;
+            return true;
+        }
+
+        version = null!;
+        return false;
+    }
+
+    private sealed record Release(
+        [property: JsonPropertyName("tag_name")] string? Tag,
+        [property: JsonPropertyName("html_url")] string? Page,
+        [property: JsonPropertyName("draft")] bool? Draft,
+        [property: JsonPropertyName("prerelease")] bool? Prerelease,
+        [property: JsonPropertyName("assets")] Asset?[]? Assets);
+
+    private sealed record Asset(
+        [property: JsonPropertyName("name")] string? Name,
+        [property: JsonPropertyName("browser_download_url")] string? Download,
+        [property: JsonPropertyName("state")] string? State,
+        [property: JsonPropertyName("size")] long? Size);
+}
