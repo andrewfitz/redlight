@@ -110,7 +110,7 @@ internal sealed partial class SettingsPage : StackPanel
                     + Fingerprint(Field(status, "saturation"), "set"),
                 "about" => Fingerprint(status, "version", "canUpdate"),
                 _ => Fingerprint(status, "bedtime", "wake", "learning", "login", "latitude", "longitude",
-                    "locationSource", "deviceLocationEnabled"),
+                    "locationSource", "deviceLocationEnabled", "updates"),
             };
         var key = $"{section}:{status.ValueKind}:{view}";
         if (lastView == key)
@@ -321,6 +321,7 @@ internal sealed partial class SettingsPage : StackPanel
                 if (Truth(login, "requiresApproval"))
                     AddDividedRow(general, Link("Approval needed · Open Startup Apps", "StartupApps", "ms-settings:startupapps"));
             }
+            AddAutomaticUpdates(general);
             ActionLink(general, "Keyboard shortcuts", "shortcuts");
         }
 

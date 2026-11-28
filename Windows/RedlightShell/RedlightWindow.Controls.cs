@@ -44,7 +44,7 @@ internal sealed partial class RedlightWindow
     private void UpdateSettingsNotice()
     {
         bool approval = connected && Redlight.Client.ProductProfile.IsDefault && Bool(Get(status, "login"), "requiresApproval");
-        bool update = SettingsPage.UpdateAvailable;
+        bool update = SettingsPage.HasUpdate(connected ? status : default);
         loginNotice.Visibility = approval && !update ? Visibility.Visible : Visibility.Collapsed;
         loginNotice.Background = palette.IsDark || palette.HighContrast ? palette.Accent : palette.Text;
         updateNotice.Visibility = update ? Visibility.Visible : Visibility.Collapsed;

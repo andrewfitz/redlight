@@ -226,14 +226,14 @@ function Save-TrayScreenshot($Window, [string]$Path) {
     }
 }
 
-function Wait-Control($Window, [string]$AutomationId) {
+function Wait-Control($Window, [string]$AutomationId, [switch]$AllowDisabled) {
     $condition = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::AutomationIdProperty, $AutomationId)
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         try {
             $element = $Window.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
-            if ($null -ne $element -and $element.Current.IsEnabled) { return $element }
+            if ($null -ne $element -and ($AllowDisabled -or $element.Current.IsEnabled)) { return $element }
         } catch [Windows.Automation.ElementNotAvailableException] {
             # The window just rebuilt part of the tree after new status arrived.
         }
@@ -243,7 +243,7 @@ function Wait-Control($Window, [string]$AutomationId) {
         [Windows.Automation.Condition]::TrueCondition) | ForEach-Object {
         "$($_.Current.AutomationId)=$($_.Current.Name)"
     }
-    throw "Could not find enabled UI Automation control '$AutomationId'. Observed $($names -join ' | ')"
+    throw "Could not find UI Automation control '$AutomationId'. Observed $($names -join ' | ')"
 }
 
 function Wait-InlinePauseLengths($Window, $Disclosure) {
@@ -1023,6 +1023,12 @@ try {
         try { (Wait-Control $window 'bedtime-time').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
         catch [Windows.Automation.ElementNotAvailableException] {}
     } { param($time) Test-LocalClock $time $localBedtime }
+    $updatePreference = Wait-Control $window 'AutomaticUpdates' -AllowDisabled
+    $updateReason = Wait-Control $window 'AutomaticUpdatesUnavailable'
+    Assert-True ($updatePreference.Current.Name -eq 'Update automatically' -and $updatePreference.Current.HelpText -eq $updateReason.Current.Name) 'The automatic update switch must expose its name and eligibility reason to accessibility tools.'
+    Assert-True ((-not $updatePreference.Current.IsEnabled) -and -not [string]::IsNullOrWhiteSpace($updateReason.Current.Name)) 'Portable Settings must explain why automatic installation is unavailable.'
+    Assert-True ((Wait-Control $window 'CheckForUpdates').Current.IsEnabled) 'Portable Settings must still offer a manual release check.'
+    $results.ui.portableUpdateSettings = $true
     (Wait-Control $window 'bedtime-time').SetFocus()
     Set-Text $window 'bedtime-time' $editedBedtime
     $null = Invoke-Redlight @('adaptive', 'wake', '06:44')
