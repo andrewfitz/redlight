@@ -1,0 +1,12 @@
+[
+  "Packages/RedlightCore/Sources/RedlightPortable/SolarCalculator.swift",
+  "Sources/Redlight/AdaptiveMapping.swift",
+  "Sources/Redlight/ApproximateLocation.swift",
+  "Sources/Redlight/HabitDay.swift",
+  "Sources/Redlight/HabitModel.swift",
+  "Sources/Redlight/Preset.swift",
+  "Sources/Redlight/SliderScales.swift",
+  "Sources/Redlight/SolarCurve.swift",
+  "Sources/Redlight/SunCycle.swift",
+  "Sources/Redlight/ZoneCoordinates.swift"
+]

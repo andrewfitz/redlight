@@ -1,0 +1,160 @@
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.Win32.SafeHandles;
+using Redlight.Engine;
+
+namespace Redlight.Automation;
+
+public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, IDisposable
+{
+    private readonly AutomationHandle context;
+    private readonly object gate = new();
+    private static readonly JsonSerializerOptions WireOptions = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
+    };
+
+    // Local time is supplied as an IANA identifier because Windows and Swift may return
+    // different identifiers for the same local zone.
+    private readonly Func<TimeZoneInfo>? timeZone;
+
+    public SwiftAutoCalculator(Func<TimeZoneInfo>? timeZone = null)
+    {
+        this.timeZone = timeZone;
+        uint version = Native.Version();
+        if (version != 1)
+            throw new InvalidOperationException($"Unsupported Redlight automation ABI version {version}.");
+        context = Native.Create();
+        if (context.IsInvalid)
+        {
+            context.Dispose();
+            throw new InvalidOperationException("Redlight automation did not create a calculation session.");
+        }
+    }
+
+    public AutoSample Calculate(AutoInput input) =>
+        Call("calculate", input).Sample ?? throw new InvalidOperationException("Missing solar sample.");
+
+    public DateTimeOffset? NextSunrise(AutoInput input) =>
+        Call("sunrise", input).Sunrise is { } seconds ? DateTimeOffset.UnixEpoch.AddSeconds(seconds) : null;
+
+    public LearnedAutoResult EvaluateLearning(AutoInput input, string? state, LearningAction action) =>
+        Call("learn", input, state, action).Learned ?? throw new InvalidOperationException("Missing learning result.");
+
+    private WireReply Call(string operation, AutoInput input, string? state = null, LearningAction? action = null)
+    {
+        string local = timeZone?.Invoke().Id ?? CurrentTimeZoneId();
+        string zone = TimeZoneInfo.TryConvertWindowsIdToIanaId(local, out var iana) ? iana : local;
+        var request = new WireRequest(operation, new WireInput(
+            (input.Now - DateTimeOffset.UnixEpoch).TotalSeconds, zone, input.Latitude, input.Longitude,
+            input.Bedtime, input.Wake, input.Presets.Select(item =>
+                new WirePreset(item.Name, item.Color, item.Whitepoint)).ToArray(), input.Limits), state, action);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(request, WireOptions);
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(context.IsClosed, this);
+            IntPtr response = Native.Call(context, bytes, bytes.Length, out int size);
+            if (response == IntPtr.Zero)
+                throw new InvalidOperationException("Redlight automation did not return a response.");
+            try
+            {
+                if (size is <= 0 or > 4_194_304)
+                    throw new InvalidOperationException("Redlight automation returned an invalid response size.");
+                byte[] output = new byte[size];
+                Marshal.Copy(response, output, 0, size);
+                var reply = JsonSerializer.Deserialize<WireReply>(output, WireOptions)
+                    ?? throw new InvalidOperationException("Redlight automation returned an empty response.");
+                if (reply.Error is { } error)
+                    throw new InvalidOperationException($"Redlight automation could not calculate the target. {error}");
+                return reply;
+            }
+            finally
+            {
+                Native.Free(response);
+            }
+        }
+    }
+
+    private static string CurrentTimeZoneId()
+    {
+        string cached = TimeZoneInfo.Local.Id;
+        if (!OperatingSystem.IsWindows()
+            || Native.GetDynamicTimeZoneInformation(out var zone) == uint.MaxValue
+            || string.IsNullOrEmpty(zone.TimeZoneKeyName))
+            return cached;
+
+        // .NET caches the local zone until its cache is cleared. Keep wall-clock
+        // scheduling and the solar arc on the new clock when a user travels.
+        if (!string.Equals(cached, zone.TimeZoneKeyName, StringComparison.OrdinalIgnoreCase))
+            TimeZoneInfo.ClearCachedData();
+        return zone.TimeZoneKeyName;
+    }
+
+    public void Dispose()
+    {
+        lock (gate)
+            context.Dispose();
+    }
+
+    private sealed record WireRequest(string Operation, WireInput Input, string? State, LearningAction? Action);
+    private sealed record WireInput(double EpochSeconds, string TimeZone, double? Latitude, double? Longitude,
+        string? Bedtime, string? Wake, IReadOnlyList<WirePreset> Presets, LimitStatus Limits);
+    private sealed record WirePreset(string Name, int ColorPercent, int WhitepointPercent);
+    private sealed record WireReply(AutoSample? Sample, double? Sunrise, LearnedAutoResult? Learned, string? Error);
+
+    private sealed class AutomationHandle() : SafeHandleZeroOrMinusOneIsInvalid(true)
+    {
+        protected override bool ReleaseHandle()
+        {
+            Native.Destroy(handle);
+            return true;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SystemTime
+    {
+        public ushort Year, Month, DayOfWeek, Day, Hour, Minute, Second, Milliseconds;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DynamicTimeZone
+    {
+        public int Bias;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string StandardName;
+        public SystemTime StandardDate;
+        public int StandardBias;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string DaylightName;
+        public SystemTime DaylightDate;
+        public int DaylightBias;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string TimeZoneKeyName;
+        public byte DynamicDaylightTimeDisabled;
+    }
+
+    private static class Native
+    {
+        private const string Library = "RedlightAutomation";
+
+        [DllImport(Library, EntryPoint = "redlight_automation_abi_version", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern uint Version();
+
+        [DllImport(Library, EntryPoint = "redlight_automation_create", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern AutomationHandle Create();
+
+        [DllImport(Library, EntryPoint = "redlight_automation_destroy", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void Destroy(IntPtr context);
+
+        [DllImport(Library, EntryPoint = "redlight_automation_call", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr Call(AutomationHandle context, [In] byte[] bytes, int length, out int responseLength);
+
+        [DllImport(Library, EntryPoint = "redlight_automation_free", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern void Free(IntPtr response);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        internal static extern uint GetDynamicTimeZoneInformation(out DynamicTimeZone timeZoneInformation);
+    }
+}

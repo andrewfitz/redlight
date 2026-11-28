@@ -1,0 +1,128 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Redlight.Engine;
+
+public sealed record DisplayDescriptor(string Key, string Name, bool Primary = false)
+{
+    public IReadOnlyList<double?>? Kelvins { get; init; }
+    public string? KelvinSource { get; init; }
+}
+
+public sealed record DisplayEffect(string Key, bool Enabled, int Color, int Whitepoint, int Saturation, bool Inverted);
+public sealed record OutputCapabilities(bool Saturation = true, bool PerDisplayInvert = true, bool PerDisplayFilter = true, bool DesktopWideColorTransform = false);
+
+public interface IDisplayOutput : IDisposable
+{
+    OutputCapabilities Capabilities => new();
+    void Apply(IReadOnlyList<DisplayEffect> displays);
+}
+
+public sealed record ForegroundApp(string BundleID, string Name)
+{
+    public string? ExecutablePath { get; init; }
+}
+public sealed record PresetStatus(string Id, string Name, int Color, int Whitepoint);
+public sealed record DisplayStatus(string Key, int Number, string Name, bool Enabled, bool Inverted,
+    int? ColorOverride, int? WhitepointOverride, int? SaturationOverride)
+{
+    public IReadOnlyList<double?>? Kelvins { get; init; }
+    public string? KelvinSource { get; init; }
+}
+
+public sealed record SolarSampleStatus(DateTimeOffset At, double Elevation, int Color);
+public sealed record LevelStatus(int Set, int Target);
+public sealed record BandStatus(double Min, double Max);
+public sealed record LimitStatus(BandStatus Color, BandStatus Whitepoint);
+public sealed record LoginStatus(bool Enabled, bool RequiresApproval);
+public sealed record KelvinStatus(double? Set, double? Target);
+public sealed record LearningStatus(bool Enabled, int Anchors, IReadOnlyList<string> Summary,
+    int ColorAnchors, int WhitepointAnchors, int Backups);
+public sealed record AppStatus([property: JsonPropertyName("bundleID")] string BundleID, string Name, JsonElement Rule);
+
+public sealed record ProductStatus
+{
+    public bool Running { get; init; } = true;
+    public bool On { get; init; }
+    public bool Enabled { get; init; }
+    public IReadOnlyList<DisplayStatus> Displays { get; init; } = [];
+    public LevelStatus Color { get; init; } = new(100, 100);
+    public LevelStatus Whitepoint { get; init; } = new(100, 100);
+    public bool ColorIsDefault { get; init; } = true;
+    public bool WhitepointIsDefault { get; init; } = true;
+    public LevelStatus Saturation { get; init; } = new(0, 100);
+    public KelvinStatus? ColorKelvin { get; init; }
+    public IReadOnlyList<double?>? Kelvins { get; init; }
+    public string? KelvinSource { get; init; }
+    public string? KelvinDisplayKey { get; init; }
+    public BandStatus? KelvinRange { get; init; }
+    public bool SaturationEnabled { get; init; }
+    public string? ActivePreset { get; init; }
+    public IReadOnlyList<PresetStatus> Presets { get; init; } = [];
+    public bool Adaptive { get; init; }
+    public double? Elevation { get; init; }
+    public string StatusLine { get; init; } = "";
+    public LimitStatus Limits { get; init; } = new(new(0, 100), new(50, 100));
+    public string Appearance { get; init; } = "light";
+    public LoginStatus Login { get; init; } = new(false, false);
+    public string Version { get; init; } = "2.0.0";
+    public bool Fading { get; init; }
+    public DateTimeOffset? PausedUntil { get; init; }
+    public int PauseMinutes { get; init; } = 30;
+    public bool Peeking { get; init; }
+    public string LocationSource { get; init; } = "timeZone";
+    public double? Latitude { get; init; }
+    public double? Longitude { get; init; }
+    public string? Bedtime { get; init; }
+    public string? Wake { get; init; }
+    public LearningStatus? Learning { get; init; }
+    public AppStatus? ActiveApp { get; init; }
+    public AppStatus? CurrentApp { get; init; }
+    public IReadOnlyList<AppStatus> AppRules { get; init; } = [];
+    public OutputCapabilities Capabilities { get; init; } = new();
+    public string? OutputError { get; init; }
+    public string? SettingsError { get; init; }
+    public bool CanUpdate { get; init; }
+    public DateTimeOffset? NextSunrise { get; init; }
+    public DateTimeOffset? NextSunset { get; init; }
+    public IReadOnlyList<SolarSampleStatus> SolarTimeline { get; init; } = [];
+    public bool DeviceLocationEnabled { get; init; }
+}
+
+public sealed record CommandError(string Code, string Message);
+public sealed record CommandReply(bool Ok, ProductStatus? Status = null, CommandError? Error = null)
+{
+    public const int CurrentVersion = 9;
+    public int V => CurrentVersion;
+
+    public static JsonSerializerOptions JsonOptions { get; } = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+}
+
+public sealed record AutoInput(DateTimeOffset Now, double? Latitude, double? Longitude, string? Bedtime,
+    string? Wake, IReadOnlyList<PresetStatus> Presets, LimitStatus Limits);
+
+public sealed record AutoSample(double Color, double Whitepoint, double? Elevation, string StatusLine,
+    string LocationSource, int FromAnchor = 0, int ToAnchor = 0, double Fraction = 0)
+{
+    public double? BandedColor { get; init; }
+    public double? BandedWhitepoint { get; init; }
+}
+
+public interface IAutoCalculator
+{
+    AutoSample Calculate(AutoInput input);
+    DateTimeOffset? NextSunrise(AutoInput input);
+}
+
+public interface ISystemSettings
+{
+    string Appearance { get; }
+    LoginStatus Login { get; }
+    void SetAppearance(string appearance);
+    void SetLogin(bool enabled);
+    bool CanUpdate => false;
+    void RequestUpdate() => throw new InvalidOperationException("The update service is unavailable.");
+}

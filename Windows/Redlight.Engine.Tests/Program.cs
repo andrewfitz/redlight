@@ -1,0 +1,334 @@
+using System.Text.Json;
+using Redlight.Engine;
+
+var root = Path.Combine(Path.GetTempPath(), "Redlight.Engine.Tests-" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(root);
+try
+{
+    ManualAndPersistence(Path.Combine(root, "manual"));
+    RulesAndPause(Path.Combine(root, "rules"));
+    AutoAndSunrise(Path.Combine(root, "auto"));
+    LearnedAutomation(Path.Combine(root, "learning"));
+    DwellPersistence(Path.Combine(root, "dwell"));
+    RefreshScheduleTests.Run(Path.Combine(root, "refresh"));
+    LegacyAndFutureSchema(Path.Combine(root, "versions"));
+    Console.WriteLine("Redlight.Engine checks passed.");
+}
+finally
+{
+    Directory.Delete(root, recursive: true);
+}
+
+static ProductStatus Send(ProductEngine engine, string json)
+{
+    using var document = JsonDocument.Parse(json);
+    var result = engine.Execute(document.RootElement);
+    Check(result.Ok, result.Error?.Message ?? json);
+    return result.Status ?? throw new Exception("Expected a status.");
+}
+
+static CommandError Reject(ProductEngine engine, string json)
+{
+    using var document = JsonDocument.Parse(json);
+    var result = engine.Execute(document.RootElement);
+    Check(!result.Ok, $"Unexpected success for {json}");
+    return result.Error ?? throw new Exception("Expected an error.");
+}
+
+static void Check(bool expected, string message)
+{
+    if (!expected)
+        throw new Exception(message);
+}
+
+static DisplayDescriptor[] Displays() =>
+[
+    new("desk", "Wide Monitor", true)
+    {
+        Kelvins = Enumerable.Range(0, 101).Select(i => (double?)(1000 + i * 55)).ToArray(),
+        KelvinSource = "icc"
+    },
+    new("mobile", "Wide Companion")
+];
+
+static void ManualAndPersistence(string path)
+{
+    var clock = new ManualClock();
+    var output = new TestOutput();
+    using (var engine = new ProductEngine(path, output, clock: clock))
+    {
+        engine.SetDisplays(Displays());
+        Check(!Send(engine, """{"v":9,"command":{"command":"status"}}""").Enabled,
+            "First-run output must be disabled and nested Windows commands must parse.");
+        var active = Send(engine, """{"v":9,"command":{"master":{"_0":"on"}}}""");
+        Check(active.On && active.Displays[0].Enabled && !active.Displays[1].Enabled, "Master did not select the primary display.");
+        Check(active.ColorKelvin?.Set == 6500 && active.KelvinSource == "icc", "Display Kelvin calibration did not reach status.");
+        var warm = Send(engine, """{"v":9,"command":{"preset":{"_0":"warm"}}}""");
+        Check(warm.ActivePreset == "warm" && warm.Color.Set == 70 && warm.Whitepoint.Set == 80, "Warm preset mismatch.");
+        var step = Send(engine, """{"v":9,"command":{"step":{"_0":"whitepoint","_1":-7.25}}}""");
+        Check(step.Whitepoint.Set == 73 && step.ActivePreset == null, "Step must round the delta and leave the preset.");
+        var kelvin = Send(engine, """{"command":"colorKelvin","value":3750}""");
+        Check(kelvin.Color.Set == 50 && kelvin.ColorKelvin?.Target == 3750, "Kelvin interpolation failed.");
+        Send(engine, """{"command":"savePreset","value":"late"}""");
+        Check(Reject(engine, """{"command":"display","selector":"Wide","value":"on"}""").Code == "invalidInput",
+            "Ambiguous display selector was accepted.");
+        Send(engine, """{"v":9,"command":{"display":{"_0":{"number":{"_0":2}},"_1":"on"}}}""");
+        Send(engine, """{"command":"displayOverride","selector":"mobile","channel":"color","value":24}""");
+        clock.Advance(TimeSpan.FromSeconds(1));
+        engine.Refresh();
+        Check(output.Effects[1].Color == 24, "Display override did not reach output.");
+        Send(engine, """{"command":"master","value":"off"}""");
+        engine.SetDisplays([Displays()[0]]);
+        Send(engine, """{"command":"master","value":"on"}""");
+        engine.SetDisplays(Displays());
+        Check(!engine.Snapshot().Displays[1].Enabled, "Master off did not clear a previously enabled display.");
+    }
+    Check(output.Disposed, "Dispose did not release the output.");
+
+    using var reopened = new ProductEngine(path, new TestOutput(), clock: clock);
+    reopened.SetDisplays(Displays());
+    var saved = reopened.Snapshot();
+    Check(saved.On && saved.ActivePreset == "deep-red" && saved.Presets[^1].Color == 50
+        && saved.Displays[1].ColorOverride == 24, "Saved configuration was not restored.");
+    var cleared = Send(reopened, """{"command":"displayOverride","selector":"mobile","channel":"color","value":null}""");
+    Check(cleared.Displays[1].ColorOverride == null, "Explicit null should clear a display override.");
+    Check(Reject(reopened, """{"v":8,"command":{"status":{}}}""").Code == "system", "Protocol version error mismatch.");
+}
+
+static void RulesAndPause(string path)
+{
+    var clock = new ManualClock();
+    var output = new TestOutput();
+    using (var engine = new ProductEngine(path, output, clock: clock))
+    {
+        engine.SetDisplays(Displays());
+        Send(engine, """{"command":"master","value":"on"}""");
+        Send(engine, """{"command":"invert","selector":"desk","value":"on"}""");
+        Send(engine, """{"v":9,"command":{"apps":{"_0":{"set":{"_0":"notepad.exe","_1":{"hold":{"color":27.7,"whitepoint":63,"saturation":25}}}}}}}""");
+        engine.SetForegroundApp(new("Microsoft.WindowsNotepad_test", "Notepad")
+        {
+            ExecutablePath = @"C:\Windows\System32\Notepad.exe"
+        });
+        var hold = engine.Snapshot();
+        Check(hold.ActiveApp?.BundleID == "notepad.exe" && hold.Color == new LevelStatus(100, 28)
+            && hold.Saturation == new LevelStatus(0, 25), "Hold failed to resolve by executable name.");
+        Check(hold.ActiveApp!.Rule.TryGetProperty("hold", out _), "Rule must serialize as a Mac v9 enum.");
+        var shortcut = Send(engine, """{"command":"shortcutStep","channel":"color","value":-5}""");
+        Check(shortcut.Color == new LevelStatus(100, 23), "Foreground shortcut must edit the Hold, not the global slider.");
+        var cli = Send(engine, """{"command":"step","channel":"color","value":-5}""");
+        Check(cli.Color == new LevelStatus(95, 23), "CLI step must remain global under an app rule.");
+        Send(engine, """{"command":"appsSet","bundleID":"notepad.exe","rule":{"pause":{}}}""");
+        clock.Advance(TimeSpan.FromSeconds(1));
+        engine.Refresh();
+        Check(engine.Snapshot().On && !output.Effects[0].Enabled && output.Effects[0].Inverted,
+            "App Pause must conceal tint but preserve master selection and inversion.");
+        engine.SetForegroundApp(null);
+        var peek = Send(engine, """{"command":"peek","value":"on"}""");
+        Check(peek.Peeking && peek.On, "Peek must preserve master status.");
+        Send(engine, """{"command":"peek","value":"on","source":"shortcut"}""");
+        Send(engine, """{"command":"peek","value":"off"}""");
+        Check(engine.Snapshot().Peeking, "Releasing the CLI lease should not clear a shortcut lease.");
+        Send(engine, """{"command":"peek","value":"off","source":"shortcut"}""");
+        Check(!engine.Snapshot().Peeking, "Releasing every Peek lease must reveal tint.");
+        Send(engine, """{"command":"peek","value":"on"}""");
+        clock.Advance(TimeSpan.FromSeconds(3));
+        Send(engine, """{"command":"peek","value":"renew"}""");
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Check(engine.Snapshot().Peeking, "Peek lease renewal did not extend the hold.");
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Check(!engine.Snapshot().Peeking, "Peek lease failed to expire without a client.");
+        var pause = Send(engine, """{"v":9,"command":{"pauseFor":{"_0":{"minutes":{"_0":2}}}}}""");
+        Check(!pause.On && pause.Enabled && pause.PausedUntil == clock.GetUtcNow().AddMinutes(2),
+            "Timed pause did not preserve selected displays.");
+        var before = engine.Snapshot().PausedUntil;
+        Reject(engine, """{"command":"pauseFor","value":0}""");
+        Check(engine.Snapshot().PausedUntil == before, "Invalid pause replaced a valid deadline.");
+    }
+
+    using var reopened = new ProductEngine(path, new TestOutput(), clock: clock);
+    reopened.SetDisplays(Displays());
+    Check(!reopened.Snapshot().On && reopened.Snapshot().PausedUntil.HasValue, "Pause failed to persist across restart.");
+    Send(reopened, """{"command":"peek","value":"on"}""");
+    Check(Send(reopened, """{"command":"peek","value":"tap"}""").On, "Tapping Peek during pause must resume.");
+    Send(reopened, """{"command":"pauseFor","value":1}""");
+    clock.Advance(TimeSpan.FromMinutes(1));
+    Check(reopened.Snapshot().On, "Timed pause failed to resume automatically.");
+    Send(reopened, """{"command":"pauseFor","value":2}""");
+    clock.SetWallClock(clock.GetUtcNow().AddMinutes(-1));
+    Check(reopened.Snapshot().PausedUntil == clock.GetUtcNow().AddMinutes(2),
+        "A wall-clock rewind must not extend a fixed-length pause.");
+    Send(reopened, """{"command":"pause","value":"off"}""");
+    Check(Send(reopened, """{"v":9,"command":{"apps":{"_0":{"remove":{"_0":"NOTEPAD.EXE"}}}}}""").AppRules.Count == 0,
+        "App rule removal must be case-insensitive.");
+}
+
+static void AutoAndSunrise(string path)
+{
+    var clock = new ManualClock();
+    var auto = new TestAuto();
+    using var engine = new ProductEngine(path, new TestOutput(), auto, clock);
+    engine.SetDisplays(Displays());
+    Send(engine, """{"command":"master","value":true}""");
+    Send(engine, """{"command":"location","value":"device","latitude":35,"longitude":-110}""");
+    var automatic = Send(engine, """{"command":"adaptive","value":true}""");
+    Check(automatic.Adaptive && automatic.LocationSource == "auto" && automatic.Color.Set == 42
+        && automatic.Whitepoint.Set == 63 && automatic.SolarTimeline.Count > 0, "Auto band or location failed.");
+    var limits = Send(engine, """{"v":9,"command":{"limits":{"_0":"color","min":40,"max":60}}}""");
+    Check(limits.Limits.Color == new BandStatus(40, 60) && limits.Color.Set == 48 && !limits.ColorIsDefault,
+        "Auto limits did not remap the solar curve within the v9 band.");
+    Check(Send(engine, """{"command":"color","value":20}""").Color.Set == 40,
+        "CLI Auto adjustment should clamp to its band.");
+    Check(Send(engine, """{"command":"color","value":20,"slider":true}""").Color.Set == 20,
+        "A UI slider drag can expand the Auto band.");
+    Check(Send(engine, """{"command":"limits","channel":"color","min":45,"max":45}""").Color.Set == 45,
+        "A pinned channel should not follow the curve.");
+    Check(Send(engine, """{"command":"color","value":55}""").Limits.Color == new BandStatus(55, 55),
+        "A manual nudge must move both endpoints of a pin.");
+    var pause = Send(engine, """{"v":9,"command":{"pauseFor":{"_0":{"untilSunrise":{}}}}}""");
+    Check(pause.PausedUntil == clock.GetUtcNow().AddHours(2), "Sunrise pause did not honor the calculator deadline.");
+    var schedule = Send(engine, """{"v":9,"command":{"bedtime":{"_0":{"at":{"hour":22,"minute":15}}}}}""");
+    Check(schedule.Bedtime == "22:15", "Bedtime wire decode failed.");
+    Check(Send(engine, """{"command":"location","value":"timezone"}""").LocationSource == "timeZone",
+        "Timezone fallback did not clear device location.");
+}
+
+static void LearnedAutomation(string path)
+{
+    var clock = new ManualClock();
+    var calculator = new TestLearning();
+    using (var engine = new ProductEngine(path, new TestOutput(), calculator, clock))
+    {
+        engine.SetDisplays(Displays());
+        Send(engine, """{"command":"master","value":true}""");
+        engine.SetPresence(true, false);
+        Send(engine, """{"command":"adaptive","value":true}""");
+        Check(calculator.LastTick is { Active: true, Attended: true }, "Native learning missed initial attended tick.");
+
+        var learned = Send(engine, """{"command":"color","value":25,"slider":true}""");
+        Check(learned.Color.Set == 25 && learned.Learning?.Anchors == 1, "Native learned nudge did not set output.");
+        var savedPreset = Send(engine, """{"command":"savePreset","value":"warm"}""");
+        Check(calculator.PresetAction is { Value: 25 } && savedPreset.Presets[1].Color == 25,
+            "Saving a preset did not rebase learning to the visible output.");
+        Send(engine, """{"command":"learn","value":"reset"}""");
+        Check(engine.Snapshot().Learning?.Backups == 1, "Learning reset did not keep a restore point.");
+        Send(engine, """{"command":"adaptive","value":false}""");
+        Check(calculator.LastTick is { Active: false }, "Native learning was not notified when Auto stopped.");
+    }
+
+    using var reopened = new ProductEngine(path, new TestOutput(), new TestLearning(), clock);
+    Check(reopened.Snapshot().Learning?.Backups == 1, "Learning history did not reload in Manual.");
+    var restored = Send(reopened, """{"command":"learn","value":"restore"}""");
+    Check(restored.Learning?.Backups == 0 && restored.Learning?.Anchors == 1, "Native restore did not recover learned values.");
+}
+
+static void DwellPersistence(string path)
+{
+    var clock = new ManualClock();
+    var calculator = new TestLearning { RecordDwell = true };
+    var file = Path.Combine(path, "settings.json");
+    using (var engine = new ProductEngine(path, new TestOutput(), calculator, clock))
+    {
+        engine.SetDisplays(Displays());
+        Send(engine, """{"command":"master","value":"on"}""");
+        engine.SetPresence(true, false);
+        Send(engine, """{"command":"adaptive","value":"on"}""");
+        clock.Advance(TimeSpan.FromSeconds(5));
+        engine.Refresh();
+        Check(!File.ReadAllText(file).Contains("dwell:", StringComparison.Ordinal),
+            "Attended ticks should not write their dwell samples to disk every five seconds.");
+        clock.Advance(TimeSpan.FromMinutes(10));
+        engine.Refresh();
+        Check(File.ReadAllText(file).Contains("dwell:3", StringComparison.Ordinal),
+            "The accumulated dwell should persist on the ten-minute timer.");
+        clock.Advance(TimeSpan.FromSeconds(5));
+        engine.Refresh();
+        Check(!File.ReadAllText(file).Contains("dwell:4", StringComparison.Ordinal),
+            "The cooldown should restart after a regular dwell save.");
+    }
+    Check(File.ReadAllText(file).Contains("dwell:4", StringComparison.Ordinal),
+        "Quitting should flush dwell accumulated since the last save.");
+}
+
+static void LegacyAndFutureSchema(string path)
+{
+    Directory.CreateDirectory(path);
+    var file = Path.Combine(path, "settings.json");
+    File.WriteAllText(file, """
+        {"schemaVersion":1,"intensity":0.42,"whitepoint":0.625,"saturation":0.3,
+         "presets":[{"name":"Day","intensity":0.42,"whitepoint":0.625}],"activePresetIndex":0,
+         "appRules":{"version":1,"rules":[{"bundleID":"one.exe","rule":{"shift":{"color":-3.5,"whitepoint":8}}},
+          {"bundleID":"ONE.EXE","rule":{"pause":{}}},{"bundleID":"bad.exe","rule":{"hold":{"color":150,"whitepoint":80}}}]}}
+        """);
+    using (var legacy = new ProductEngine(path, new TestOutput()))
+    {
+        var migrated = legacy.Snapshot();
+        Check(migrated.Color.Set == 42 && migrated.Whitepoint.Set == 50 && migrated.Saturation.Set == 30
+            && migrated.SaturationEnabled && migrated.ActivePreset == "day" && migrated.AppRules.Count == 1,
+            "Legacy fractions/active preset/app rules did not migrate.");
+        Check(File.ReadAllText(file).Contains("\"schemaVersion\":2", StringComparison.Ordinal), "Migration did not update disk.");
+    }
+    File.WriteAllText(file, """{"schemaVersion":3,"future":true}""");
+    using var future = new ProductEngine(path, new TestOutput());
+    Reject(future, """{"command":"color","value":42}""");
+    Check(File.ReadAllText(file).Contains("\"future\":true", StringComparison.Ordinal), "Future settings were overwritten.");
+}
+
+internal sealed class TestOutput : IDisplayOutput
+{
+    public bool Disposed { get; private set; }
+    public IReadOnlyList<DisplayEffect> Effects { get; private set; } = [];
+    public void Apply(IReadOnlyList<DisplayEffect> displays) => Effects = displays.ToArray();
+    public void Dispose() => Disposed = true;
+}
+
+internal sealed class ManualClock : TimeProvider
+{
+    private DateTimeOffset now = new(2026, 11, 27, 12, 0, 0, TimeSpan.Zero);
+    private long timestamp;
+    public override DateTimeOffset GetUtcNow() => now;
+    public override long GetTimestamp() => timestamp;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public void Advance(TimeSpan delta)
+    {
+        now += delta;
+        timestamp += delta.Ticks;
+    }
+
+    public void SetWallClock(DateTimeOffset date) => now = date;
+}
+
+internal sealed class TestAuto : IAutoCalculator
+{
+    public AutoSample Calculate(AutoInput input) => new(42, 25, 15, "Following the sun", "timeZone");
+    public DateTimeOffset? NextSunrise(AutoInput input) => input.Now.AddHours(2);
+}
+
+internal sealed class TestLearning : ILearnedAutoCalculator
+{
+    public bool RecordDwell { get; init; }
+    public LearningAction? LastTick { get; private set; }
+    public LearningAction? PresetAction { get; private set; }
+    private int dwellRevision;
+
+    public AutoSample Calculate(AutoInput input) => new(60, 65, 20, "Following the sun", "timeZone");
+    public DateTimeOffset? NextSunrise(AutoInput input) => input.Now.AddHours(2);
+
+    public LearnedAutoResult EvaluateLearning(AutoInput input, string? state, LearningAction action)
+    {
+        if (action.Kind == LearningActionKind.Tick)
+            LastTick = action;
+        if (action.Kind == LearningActionKind.Preset)
+            PresetAction = action;
+        state = action.Kind switch
+        {
+            LearningActionKind.Nudge or LearningActionKind.Restore => "trained",
+            LearningActionKind.Reset => "backup",
+            LearningActionKind.Tick when RecordDwell && action.Attended => $"dwell:{++dwellRevision}",
+            _ => state ?? "empty"
+        };
+        var trained = state == "trained";
+        var sample = Calculate(input) with { Color = trained ? 25 : 60 };
+        var status = new LearningStatus(true, trained ? 1 : 0, [], trained ? 1 : 0, 0, state == "backup" ? 1 : 0);
+        return new(sample, input.Limits, state, status, 0, 0);
+    }
+}

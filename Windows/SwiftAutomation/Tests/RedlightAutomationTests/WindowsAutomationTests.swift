@@ -1,0 +1,224 @@
+import Foundation
+import Testing
+@testable import RedlightAutomation
+
+private final class Session {
+    private let pointer = automationCreate()
+    deinit { automationDestroy(pointer) }
+
+    func call(_ operation: String, time: String, zone: String = "America/Chicago",
+              coordinate: (Double, Double)? = (41.88, -87.63),
+              limits: [String: [String: Double]] = ["color": ["min": 0, "max": 100],
+                                                  "whitepoint": ["min": 50, "max": 100]],
+              bedtime: String? = nil, wake: String? = nil,
+              state: String? = nil, kind: String = "sample", channel: String = "both",
+              value: Double? = nil, otherValue: Double? = nil, slider: Bool = false,
+              attended: Bool = false, away: Bool = false, colorOffset: Double = 0,
+              whitepointOffset: Double = 0) throws -> [String: Any] {
+        let date = try #require(ISO8601DateFormatter().date(from: time))
+        var input: [String: Any] = [
+            "epochSeconds": date.timeIntervalSince1970, "timeZone": zone, "presets": [], "limits": limits,
+        ]
+        input["latitude"] = coordinate?.0
+        input["longitude"] = coordinate?.1
+        input["bedtime"] = bedtime
+        input["wake"] = wake
+        var action: [String: Any] = [
+            "kind": kind, "channel": channel, "slider": slider, "attended": attended, "away": away,
+            "active": true, "colorOffset": colorOffset, "whitepointOffset": whitepointOffset,
+        ]
+        action["value"] = value
+        action["otherValue"] = otherValue
+        var request: [String: Any] = ["operation": operation, "input": input, "action": action]
+        request["state"] = state
+        let payload = try JSONSerialization.data(withJSONObject: request)
+        var size: Int32 = 0
+        let raw = try #require(payload.withUnsafeBytes { bytes in
+            automationCall(pointer, bytes.bindMemory(to: UInt8.self).baseAddress, Int32(bytes.count), &size)
+        })
+        defer { automationFree(raw) }
+        let response = try #require(JSONSerialization.jsonObject(with: Data(bytes: raw, count: Int(size))) as? [String: Any])
+        #expect(response["error"] == nil)
+        return response
+    }
+}
+
+private func object(_ response: [String: Any], _ name: String) throws -> [String: Any] {
+    try #require(response[name] as? [String: Any])
+}
+
+private func storedModel(_ state: String) throws -> HabitModel {
+    let payload = try #require(Data(base64Encoded: state))
+    let envelope = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+    let encoded = try #require(envelope["model"] as? String)
+    let modelData = try #require(Data(base64Encoded: encoded))
+    return try #require(HabitModel.decode(modelData))
+}
+
+@Test func solarUsesSharedPositionAndIanaFallback() throws {
+    #expect(automationABIVersion() == 1)
+    let session = Session()
+    let time = "2025-06-21T01:30:00Z"
+    let fallback = try object(session.call("calculate", time: time, coordinate: nil), "sample")
+    let date = try #require(ISO8601DateFormatter().date(from: time))
+    let zone = try #require(TimeZone(identifier: "America/Chicago"))
+    let point = ApproximateLocation.from(zone, at: date)
+    let manual = try object(session.call("calculate", time: time, coordinate: (point.latitude, point.longitude)), "sample")
+    let elevation = try #require(fallback["elevation"] as? Double)
+    #expect(abs(elevation - SolarCalculator.elevation(at: date, latitude: point.latitude, longitude: point.longitude)) < 1e-10)
+    #expect(elevation == manual["elevation"] as? Double)
+    #expect(fallback["locationSource"] as? String == "timeZone")
+    #expect(manual["locationSource"] as? String == "manual")
+    let normalWhitepoint = try #require(fallback["whitepoint"] as? Double)
+    let bandedWhitepoint = try #require(fallback["bandedWhitepoint"] as? Double)
+    #expect(abs(bandedWhitepoint - (50 + normalWhitepoint / 2)) < 1e-8)
+    #expect(try session.call("sunrise", time: time)["sunrise"] as? Double ?? 0 > date.timeIntervalSince1970)
+    #expect(try session.call("sunrise", time: time, coordinate: (90, 0))["sunrise"] == nil)
+}
+
+@Test func bedAndWakeUseTheLocalWallClock() throws {
+    let session = Session()
+    let time = "2025-06-21T09:00:00Z"
+    let normal = try object(session.call("calculate", time: time), "sample")
+    let scheduled = try object(session.call(
+        "calculate", time: time, bedtime: "22:30", wake: "04:00"), "sample")
+    #expect(normal["color"] as? Double ?? 100 < 100)
+    #expect(scheduled["color"] as? Double == 100)
+    #expect(scheduled["whitepoint"] as? Double == 100)
+    #expect((scheduled["statusLine"] as? String)?.contains("wake time") == true)
+    let evening = "2025-06-21T03:15:00Z"
+    let bedtime = try object(session.call(
+        "calculate", time: evening, bedtime: "22:15"), "sample")
+    #expect(bedtime["color"] as? Double == 0)
+    #expect((bedtime["statusLine"] as? String)?.contains("bedtime") == true)
+
+    let springForward = try object(session.call(
+        "calculate", time: "2025-03-09T08:00:00Z", wake: "02:30"), "sample")
+    #expect(springForward["color"] as? Double == 100)
+}
+
+@Test func learnedNudgePersistsAndCanBeResetRestoredAndDisabled() throws {
+    let session = Session()
+    let time = "2025-06-21T01:30:00Z"
+    let adjusted = try object(session.call("learn", time: time, kind: "nudge", channel: "color", value: 35), "learned")
+    #expect(abs((try object(adjusted, "sample")["color"] as? Double ?? 0) - 35) < 1e-8)
+    let state = try #require(adjusted["state"] as? String)
+    let relaunched = Session()
+    let recalled = try object(relaunched.call("learn", time: time, state: state), "learned")
+    #expect(try object(recalled, "sample")["color"] as? Double == object(adjusted, "sample")["color"] as? Double)
+
+    let reset = try object(relaunched.call("learn", time: time, state: state, kind: "reset"), "learned")
+    let resetState = try #require(reset["state"] as? String)
+    let resetStatus = try object(reset, "learning")
+    #expect(resetStatus["backups"] as? Int == 1)
+    #expect(resetStatus["anchors"] as? Int == 0)
+    let restored = try object(relaunched.call("learn", time: time, state: resetState, kind: "restore"), "learned")
+    #expect(abs((try object(restored, "sample")["color"] as? Double ?? 0) - 35) < 1e-8)
+
+    let disabled = try object(session.call("learn", time: time, state: state, kind: "disable"), "learned")
+    #expect(try object(disabled, "learning")["enabled"] as? Bool == false)
+    #expect(abs((try object(disabled, "sample")["color"] as? Double ?? 0) - 35) < 1e-8)
+    let disabledState = try #require(disabled["state"] as? String)
+    let colorOffset = try #require(disabled["colorOffset"] as? Double)
+    let whitepointOffset = try #require(disabled["whitepointOffset"] as? Double)
+    let enabled = try object(session.call(
+        "learn", time: time, state: disabledState, kind: "enable",
+        colorOffset: colorOffset, whitepointOffset: whitepointOffset), "learned")
+    #expect(try object(enabled, "learning")["enabled"] as? Bool == true)
+    #expect(abs((try object(enabled, "sample")["color"] as? Double ?? 0) - 35) < 1e-8)
+}
+
+@Test func aSliderCanPushTheFlagsAndAnUnattendedTickCanCloseTheDay() throws {
+    let session = Session()
+    let time = "2025-06-21T01:30:00Z"
+    let limits: [String: [String: Double]] = [
+        "color": ["min": 30, "max": 85], "whitepoint": ["min": 50, "max": 100],
+    ]
+    let nudged = try object(session.call("learn", time: time, limits: limits, kind: "nudge",
+                                        channel: "color", value: 15, slider: true), "learned")
+    let state = try #require(nudged["state"] as? String)
+    let returnedLimits = try object(nudged, "limits")
+    let color = try object(returnedLimits, "color")
+    #expect(color["min"] as? Double == 15)
+
+    let model = try storedModel(state)
+    let day = try #require(model.dayStart)
+
+    let pushedLimits = try #require(returnedLimits as? [String: [String: Double]])
+    let result = try object(session.call("learn", time: "2025-06-21T10:00:00Z", limits: pushedLimits,
+                                         state: state, kind: "tick", away: true), "learned")
+    let closedState = try #require(result["state"] as? String)
+    let advanced = try storedModel(closedState)
+    #expect(advanced.dayStart?.timeIntervalSince(day) == 86_400)
+}
+
+@Test func attendedTicksAccumulateVotesAndPresenceBreaksDoNotBridgeTime() throws {
+    let session = Session()
+    let noon = "2025-06-21T17:00:00Z"
+    let nudged = try object(session.call("learn", time: noon, kind: "nudge", channel: "color", value: 63), "learned")
+    var state = try #require(nudged["state"] as? String)
+    let unchanged = try object(session.call("learn", time: noon, state: state, kind: "tick", attended: true), "learned")
+    #expect(unchanged["state"] as? String == state)
+    for minute in 1...14 {
+        let time = "2025-06-21T17:\(String(format: "%02d", minute)):00Z"
+        let result = try object(session.call("learn", time: time, state: state, kind: "tick", attended: true), "learned")
+        state = try #require(result["state"] as? String)
+    }
+    let dayAnchor = SolarCurve.Anchor.day.rawValue
+    let accumulated = try storedModel(state)
+    #expect(accumulated.color.state.buckets[dayAnchor].total >= HabitModel.Rules.dwell)
+    let suspended = try object(session.call("learn", time: "2025-06-21T17:15:00Z",
+                                            state: state, kind: "tick", away: true), "learned")
+    #expect(suspended["state"] as? String == state)
+    let resumed = try object(session.call("learn", time: "2025-06-21T19:00:00Z",
+                                          state: state, kind: "tick", attended: true), "learned")
+    #expect(resumed["state"] as? String == state)
+
+    let closed = try object(session.call("learn", time: "2025-06-22T10:00:00Z",
+                                          state: state, kind: "tick", away: true), "learned")
+    let closedState = try #require(closed["state"] as? String)
+    let model = try storedModel(closedState)
+    #expect(model.color.votes(at: dayAnchor) == [HabitModel.Vote(value: -0.37, weight: 3)])
+}
+
+@Test func changingAFixedValueMovesThePin() throws {
+    let session = Session()
+    let limits: [String: [String: Double]] = [
+        "color": ["min": 80, "max": 80], "whitepoint": ["min": 50, "max": 100],
+    ]
+    let result = try object(session.call("learn", time: "2025-06-21T17:00:00Z", limits: limits,
+                                        kind: "nudge", channel: "color", value: 30), "learned")
+    let color = try object(object(result, "limits"), "color")
+    #expect(color["min"] as? Double == 30)
+    #expect(color["max"] as? Double == 30)
+    #expect(try object(result, "sample")["color"] as? Double == 30)
+}
+
+@Test func aHandSetLimitTakesOwnershipOfALearnedFlag() throws {
+    let session = Session()
+    let nudged = try object(session.call("learn", time: "2025-06-21T17:00:00Z",
+                                        kind: "nudge", channel: "color", value: 80), "learned")
+    var state = try #require(nudged["state"] as? String)
+    var result = nudged
+    for day in 21...24 {
+        for minute in 0...12 {
+            let time = "2025-06-\(day)T17:\(String(format: "%02d", minute)):00Z"
+            result = try object(session.call("learn", time: time, state: state, kind: "tick", attended: true), "learned")
+            state = try #require(result["state"] as? String)
+        }
+        result = try object(session.call("learn", time: "2025-06-\(day + 1)T10:00:00Z",
+                                         state: state, kind: "tick", away: true), "learned")
+        state = try #require(result["state"] as? String)
+    }
+    let learned = try storedModel(state)
+    #expect(learned.color.hasLearnedFlag(.upper))
+    #expect(learned.color.flags.upperBound == 0.8)
+    let limits = try #require(result["limits"] as? [String: [String: Double]])
+    let accepted = try object(session.call("learn", time: "2025-06-25T17:00:00Z", limits: limits,
+                                           state: state, kind: "setLimits", channel: "color"), "learned")
+    let acceptedState = try #require(accepted["state"] as? String)
+    let hand = try storedModel(acceptedState)
+    #expect(!hand.color.hasLearnedFlag(.upper))
+    #expect(hand.color.flags.upperBound == 0.8)
+    #expect(hand.color.votes(at: SolarCurve.Anchor.day.rawValue) == HabitModel.Channel.standing)
+}

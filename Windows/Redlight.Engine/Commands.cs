@@ -1,0 +1,669 @@
+using System.ComponentModel;
+using System.Globalization;
+using System.Text.Json;
+
+namespace Redlight.Engine;
+
+public sealed partial class ProductEngine
+{
+    public CommandReply Execute(JsonElement request)
+    {
+        lock (gate)
+        {
+            if (disposed)
+                return new(false, Error: new("unreachable", "Redlight is quitting."));
+            RefreshCore();
+            var formerSettings = settings;
+            var formerlyPeeking = Peeking;
+            var formerPeek = peek;
+            var formerShortcutPeek = shortcutPeek;
+            try
+            {
+                var (command, args) = ParseRequest(request);
+                if (command is "status" or "displayList" or "appsList")
+                    return new(true, SnapshotCore());
+                plannedSample = null;
+                plannedLearning = null;
+                var (candidate, transition) = Plan(command, args);
+                if (!TrySave(candidate))
+                {
+                    peek = formerPeek;
+                    shortcutPeek = formerShortcutPeek;
+                    return new(false, SnapshotCore(), new("system", settingsError!));
+                }
+                if (plannedSample is { } learnedSample)
+                    sample = learnedSample;
+                if (plannedLearning is { } learnedStatus)
+                    learningStatus = learnedStatus;
+                var settingsChanged = candidate != formerSettings;
+                if (command == "location" && settingsChanged)
+                    InvalidateAuto(resetSunrise: true);
+                else if (candidate.Adaptive && (settingsChanged || Peeking != formerlyPeeking))
+                    InvalidateAuto();
+                if (settingsChanged && command is "bedtime" or "wake" or "savePreset" or "limits" or "limitsKelvin")
+                    nextTimelineRefresh = default;
+                if (transition == 0 && command is "color" or "colorKelvin" or "whitepoint" or "step"
+                    or "saturation" or "saturationStep" or "displayOverride" or "shortcutStep")
+                    fade = null;
+                RefreshCore(transition);
+                return new(true, SnapshotCore());
+            }
+            catch (CommandFailure error)
+            {
+                peek = formerPeek;
+                shortcutPeek = formerShortcutPeek;
+                return new(false, SnapshotCore(), new(error.Code, error.Message));
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException or JsonException
+                or IOException or UnauthorizedAccessException or Win32Exception)
+            {
+                peek = formerPeek;
+                shortcutPeek = formerShortcutPeek;
+                return new(false, SnapshotCore(), new("system", error.Message));
+            }
+        }
+    }
+
+    private (Settings Candidate, double FadeSeconds) Plan(string command, Arguments args)
+    {
+        var (set, _) = GetLevels();
+        var current = settings;
+        switch (command)
+        {
+            case "status":
+            case "displayList":
+            case "appsList":
+            case "quit":
+                return (current, 0);
+            case "master":
+                return (PlanMaster(Switch(args.Value, Enabled && !Paused)), .7);
+            case "display":
+            case "invert":
+            case "displayOverride":
+                return (PlanDisplays(command, args), command == "display" ? .7 : 0);
+            case "color":
+                return (Nudge(current, LearningChannel.Color, Percent(args.Value), args.Bool("slider", false)), 0);
+            case "colorKelvin":
+                return (Nudge(current, LearningChannel.Color, KelvinPercent(Number(args.Value)), args.Bool("slider", false)), 0);
+            case "whitepoint":
+                return (Nudge(current, LearningChannel.Whitepoint, Percent(args.Value), args.Bool("slider", false)), 0);
+            case "step":
+            case "shortcutStep":
+            {
+                var channel = Channel(args.Get("channel", "_0"));
+                var delta = Delta(args.Get("value", "delta", "_1"));
+                if (delta == 0)
+                    return (current, 0);
+                if (command == "shortcutStep" && Enabled && ActiveRule is { Kind: "hold" or "shift" } rule)
+                    return (StepRule(rule, channel, delta), 0);
+                return (Nudge(current, channel, Whole((channel == LearningChannel.Color ? set.Color : set.Whitepoint) + delta), false), 0);
+            }
+            case "saturation":
+                return (current with { Saturation = Whole(Percent(args.Value)) }, 0);
+            case "saturationStep":
+                return (current with { Saturation = Whole(set.Saturation + Delta(args.Value)) }, 0);
+            case "saturationEnabled":
+                return (current with { SaturationEnabled = Switch(args.Value, current.SaturationEnabled) }, .4);
+            case "pause":
+            {
+                var pause = Switch(args.Value, Paused);
+                return (pause ? Paused ? current : StartPause(30) : current with { PausedUntil = null }, .7);
+            }
+            case "pauseFor":
+            {
+                var length = args.Get("value", "minutes", "duration", "_0");
+                if (length.ValueKind == JsonValueKind.String && length.GetString() is "sunrise" or "untilSunrise"
+                    || length.ValueKind == JsonValueKind.Object && length.TryGetProperty("untilSunrise", out _))
+                    return (PauseUntilSunrise(), .7);
+                if (length.ValueKind == JsonValueKind.Object && length.TryGetProperty("minutes", out var payload))
+                    length = new Arguments(payload).Value;
+                var minutes = Number(length);
+                if (minutes < 1 || minutes > 1440 || minutes != Math.Truncate(minutes))
+                    throw Invalid("A pause must be a whole number of minutes from 1 to 1440.");
+                return (StartPause((int)minutes), .7);
+            }
+            case "peek":
+            {
+                var source = TextOrNull(args.Get("source"));
+                if (source is not (null or "command" or "shortcut"))
+                    throw Invalid("Peek source must be command or shortcut.");
+                return (PlanPeek(String(args.Value), source == "shortcut"), .15);
+            }
+            case "adaptive":
+            {
+                var enabled = Switch(args.Value, current.Adaptive);
+                if (enabled == current.Adaptive)
+                    return (current, 0);
+                return (current with
+                {
+                    Adaptive = enabled,
+                    ActivePreset = enabled ? null : current.ActivePreset,
+                    Color = set.Color,
+                    Whitepoint = set.Whitepoint
+                }, 2);
+            }
+            case "limits":
+            case "limitsKelvin":
+            {
+                var channel = command == "limitsKelvin" ? LearningChannel.Color : Channel(args.Get("channel", "_0"));
+                var min = args.Get("min");
+                var max = args.Get("max");
+                var band = command == "limitsKelvin"
+                    ? NormalizeKelvinBand(KelvinPercent(Number(min)), KelvinPercent(Number(max)))
+                    : new BandStatus(Percent(min), Percent(max));
+                if (band.Min > band.Max)
+                    throw Invalid("Limits require a minimum at or below the maximum.");
+                var next = ChangeBand(current, channel, band);
+                if (current.LearningEnabled && current.LearnedState != null && auto is ILearnedAutoCalculator)
+                    next = PlanLearned(next, LearningActionKind.SetLimits, channel);
+                return (next, 2);
+            }
+            case "reset":
+                return (ResetChannel(current, Channel(args.Get("channel", "value", "_0"))), 2);
+            case "preset":
+            case "savePreset":
+            {
+                var id = String(args.Value).ToLowerInvariant();
+                if (id == "late")
+                    id = "deep-red";
+                var index = Array.FindIndex(current.Presets, preset => preset.Id == id);
+                if (index < 0)
+                    throw Invalid("Choose Day, Warm, Sunset, Night, or Late.");
+                if (command == "savePreset")
+                {
+                    var presets = (PresetStatus[])current.Presets.Clone();
+                    presets[index] = presets[index] with { Color = set.Color, Whitepoint = set.Whitepoint };
+                    var next = current with { Presets = presets, ActivePreset = current.Adaptive ? null : id };
+                    if (next.Adaptive)
+                        next = RebasePreset(next, set);
+                    return (next, 0);
+                }
+                var selected = current.Presets[index];
+                return (current with
+                {
+                    Adaptive = false, Color = selected.Color, Whitepoint = selected.Whitepoint, ActivePreset = id
+                }, .7);
+            }
+            case "appearance":
+            {
+                var value = String(args.Value);
+                if (value == "toggle")
+                    value = (system?.Appearance ?? current.Appearance) == "dark" ? "light" : "dark";
+                if (value is not ("light" or "dark"))
+                    throw Invalid("Appearance must be light, dark, or toggle.");
+                if (system == null)
+                    return (current with { Appearance = value }, 0);
+                system.SetAppearance(value);
+                if (system.Appearance != value)
+                    throw SystemFailure("Windows did not apply the requested appearance.");
+                return (current, 0);
+            }
+            case "login":
+            {
+                var enabled = Boolean(args.Value);
+                if (system == null)
+                    return (current with { Login = enabled }, 0);
+                system.SetLogin(enabled);
+                login = system.Login;
+                if (login.Enabled != enabled || login.RequiresApproval)
+                    throw SystemFailure("Windows did not apply the requested launch-at-login setting.");
+                return (current, 0);
+            }
+            case "location":
+                return (PlanLocation(args), 2);
+            case "bedtime":
+                return (current with { Bedtime = Schedule(args) }, 2);
+            case "wake":
+                return (current with { Wake = Schedule(args) }, 2);
+            case "learn":
+                return (PlanLearning(current, String(args.Value)), 2);
+            case "apps":
+                return PlanAppsEnvelope(args);
+            case "appsSet":
+                return (PlanAppRule(args), .4);
+            case "appsRemove":
+                return (RemoveRule(AppIdentity(args)), .4);
+            case "appsClear":
+                return (current with { Rules = [] }, .4);
+            case "update":
+                if (system?.CanUpdate != true)
+                    throw SystemFailure("The update service is unavailable for this copy of Redlight.");
+                system.RequestUpdate();
+                return (current, 0);
+            default:
+                throw Invalid($"Unknown command: {command}.");
+        }
+    }
+
+    private Settings PlanMaster(bool enabled)
+    {
+        var current = settings;
+        if (enabled && Enabled)
+            return current with { PausedUntil = null };
+        var preferences = CopyDisplays();
+        if (!enabled)
+        {
+            var remembered = Enabled ? displays.Where(display => Preference(display.Key).Enabled)
+                .Select(display => display.Key).ToArray() : current.RememberedDisplays;
+            foreach (var key in preferences.Keys.ToArray())
+                preferences[key] = preferences[key] with { Enabled = false };
+            ClearPeek();
+            return current with { Displays = preferences, PausedUntil = null, RememberedDisplays = remembered };
+        }
+        if (displays.Length == 0)
+            throw Invalid("There are no connected displays.");
+        var restore = displays.Where(display => current.RememberedDisplays.Contains(display.Key, StringComparer.OrdinalIgnoreCase)).ToArray();
+        if (restore.Length == 0)
+            restore = [displays.FirstOrDefault(display => display.Primary) ?? displays[0]];
+        foreach (var display in restore)
+            preferences[display.Key] = Preference(display.Key) with { Enabled = true };
+        return current with { Displays = preferences, PausedUntil = null };
+    }
+
+    private Settings PlanDisplays(string command, Arguments args)
+    {
+        var addressed = SelectDisplays(args.Get("selector", "display", "_0"));
+        var preferences = CopyDisplays();
+        if (command == "displayOverride")
+        {
+            var channel = String(args.Get("channel"));
+            if (channel is not ("color" or "whitepoint" or "saturation"))
+                throw Invalid("Choose color, whitepoint, or saturation.");
+            if (channel == "saturation" && !output.Capabilities.Saturation && args.Value.ValueKind != JsonValueKind.Null)
+                throw Invalid("Saturation is unavailable for this output.");
+            int? value = args.Value.ValueKind == JsonValueKind.Null ? null : Whole(Percent(args.Value));
+            foreach (var display in addressed)
+            {
+                var preference = Preference(display.Key);
+                preferences[display.Key] = channel switch
+                {
+                    "color" => preference with { ColorOverride = value },
+                    "whitepoint" => preference with { WhitepointOverride = value },
+                    _ => preference with { SaturationOverride = value }
+                };
+            }
+        }
+        else
+        {
+            var enabled = Switch(args.Get("value", "state", "_1"), addressed.Any(display =>
+                command == "display" ? Preference(display.Key).Enabled : Preference(display.Key).Inverted));
+            if (command == "invert" && enabled && !output.Capabilities.PerDisplayInvert
+                && !output.Capabilities.DesktopWideColorTransform)
+                throw Invalid("Inversion is unavailable for this output.");
+            foreach (var display in addressed)
+            {
+                var preference = Preference(display.Key);
+                preferences[display.Key] = command == "display" ? preference with { Enabled = enabled }
+                    : preference with { Inverted = enabled };
+            }
+        }
+        if (command == "display" && Enabled && !displays.Any(display => preferences.GetValueOrDefault(display.Key)?.Enabled == true))
+        {
+            ClearPeek();
+            return settings with { Displays = preferences, PausedUntil = null };
+        }
+        return settings with { Displays = preferences };
+    }
+
+    private DisplayDescriptor[] SelectDisplays(JsonElement selector)
+    {
+        var kind = "";
+        if (selector.ValueKind == JsonValueKind.Object)
+        {
+            var item = SingleProperty(selector, "display selector");
+            kind = item.Name;
+            if (kind is not ("all" or "number" or "name" or "key"))
+                throw Invalid("Choose a display number, name, key, or all.");
+            selector = new Arguments(item.Value).Value;
+        }
+        if (kind == "all" || kind == "" && selector.ValueKind == JsonValueKind.String
+            && selector.GetString()?.Equals("all", StringComparison.OrdinalIgnoreCase) == true)
+            return displays.Length == 0 ? throw Invalid("No connected displays.") : displays;
+        if (selector.ValueKind == JsonValueKind.Number)
+        {
+            if (!selector.TryGetInt32(out var number) || number < 1 || number > displays.Length)
+                throw Invalid($"Display number must be from 1 to {displays.Length}; use display list.");
+            return [displays[number - 1]];
+        }
+        var text = String(selector).Trim();
+        if (text.Length == 0)
+            throw Invalid("A display name must be a unique nonempty substring.");
+        var matches = kind == "name" ? [] : displays.Where(display =>
+            display.Key.Equals(text, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (matches.Length == 0 && kind != "key")
+            matches = displays.Where(display => display.Name.Contains(text, StringComparison.OrdinalIgnoreCase)).ToArray();
+        return matches.Length switch
+        {
+            0 => throw Invalid("No connected display matches; use display list."),
+            1 => matches,
+            _ => throw Invalid("Display name is ambiguous; use a display number from display list.")
+        };
+    }
+
+    private Settings StartPause(int minutes)
+    {
+        if (!Enabled)
+            throw Invalid("Turn Redlight on before pausing.");
+        ClearPeek();
+        return settings with { PausedUntil = Now.AddMinutes(minutes), PauseMinutes = minutes, PauseUsesDeadline = false };
+    }
+
+    private Settings PauseUntilSunrise()
+    {
+        if (!Enabled)
+            throw Invalid("Turn Redlight on before pausing.");
+        if (sunrise is not { } deadline || deadline <= Now || deadline > Now.AddHours(25))
+            throw Invalid("Redlight could not find a sunrise here in the next 25 hours.");
+        ClearPeek();
+        return settings with { PausedUntil = deadline, PauseUsesDeadline = true };
+    }
+
+    private void ClearPeek()
+    {
+        peek = null;
+        shortcutPeek = null;
+    }
+
+    private Settings PlanPeek(string action, bool shortcut)
+    {
+        ref var lease = ref (shortcut ? ref shortcutPeek : ref peek);
+        switch (action)
+        {
+            case "on":
+                if (!Enabled)
+                    throw Invalid("Turn Redlight on before peeking.");
+                lease = new(clock.GetTimestamp(), lease?.WasPaused ?? Paused);
+                break;
+            case "renew":
+                if (lease != null)
+                    lease = lease with { Timestamp = clock.GetTimestamp() };
+                break;
+            case "off":
+                lease = null;
+                break;
+            case "tap":
+                if (lease is { } active)
+                {
+                    lease = null;
+                    return active.WasPaused ? settings with { PausedUntil = null }
+                        : StartPause(shortcut ? settings.PauseMinutes : 30);
+                }
+                break;
+            default:
+                throw Invalid("Peek must be on, off, renew, or tap.");
+        }
+        return settings;
+    }
+
+    private Settings StepRule(StoredRule rule, LearningChannel channel, int delta)
+    {
+        var color = channel == LearningChannel.Color;
+        var (set, target) = GetLevels();
+        var shown = color ? target.Color : target.Whitepoint;
+        var baseline = color ? set.Color : set.Whitepoint;
+        var band = color ? settings.Limits.Color : settings.Limits.Whitepoint;
+        var desired = rule.Kind == "hold" ? Whole(shown + delta) : Shift(baseline, shown + delta - baseline, band);
+        if (desired == shown)
+            return settings;
+        var amount = rule.Kind == "hold" ? desired : desired - baseline;
+        var updated = color ? rule with { Color = amount } : rule with { Whitepoint = amount };
+        return settings with { Rules = settings.Rules.Select(existing => existing == rule ? updated : existing).ToArray() };
+    }
+
+    private Settings PlanLocation(Arguments args)
+    {
+        var value = args.Value;
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            var kind = SingleProperty(value, "location");
+            if (kind.Name == "automatic")
+                return settings with { Latitude = null, Longitude = null, DeviceLocationEnabled = true };
+            if (kind.Name == "manual")
+                return LocationCoordinates(new(kind.Value));
+        }
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            var mode = value.GetString();
+            if (mode is "auto" or "automatic")
+                return settings with { Latitude = null, Longitude = null, DeviceLocationEnabled = true };
+            if (mode is "timezone" or "timeZone")
+                return settings with { Latitude = null, Longitude = null, LastLatitude = null,
+                    LastLongitude = null, DeviceLocationEnabled = false };
+            if (mode == "device")
+            {
+                var device = LocationCoordinates(args);
+                return device with { LastLatitude = device.Latitude, LastLongitude = device.Longitude,
+                    DeviceLocationEnabled = true, Latitude = null, Longitude = null };
+            }
+            if (mode != "manual")
+                throw Invalid("Location must be auto or manual.");
+        }
+        return LocationCoordinates(args);
+    }
+
+    private Settings LocationCoordinates(Arguments args)
+    {
+        var latitude = Number(args.Get("latitude"));
+        var longitude = Number(args.Get("longitude"));
+        if (!ValidLocation(latitude, longitude))
+            throw Invalid("Latitude must be from −90 to 90 and longitude from −180 to 180.");
+        return settings with { Latitude = latitude, Longitude = longitude };
+    }
+
+    private static string? Schedule(Arguments args)
+    {
+        var value = args.Value;
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            var kind = SingleProperty(value, "schedule");
+            if (kind.Name == "off")
+                return null;
+            if (kind.Name == "at")
+                args = new(kind.Value);
+            else
+                throw Invalid("Use a 24-hour time as HH:mm, or off.");
+        }
+        else if (value.ValueKind == JsonValueKind.String)
+        {
+            var text = value.GetString();
+            if (text == "off")
+                return null;
+            if (TimeOnly.TryParseExact(text, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
+                return time.ToString("HH:mm", CultureInfo.InvariantCulture);
+            throw Invalid("Use a 24-hour time as HH:mm, or off.");
+        }
+        var hour = Number(args.Get("hour"));
+        var minute = Number(args.Get("minute"));
+        if (hour is < 0 or > 23 || minute is < 0 or > 59 || hour != Math.Truncate(hour) || minute != Math.Truncate(minute))
+            throw Invalid("Use a 24-hour time as HH:mm, or off.");
+        return new TimeOnly((int)hour, (int)minute).ToString("HH:mm", CultureInfo.InvariantCulture);
+    }
+
+    private (Settings, double) PlanAppsEnvelope(Arguments args)
+    {
+        var action = SingleProperty(args.Value, "apps command");
+        var payload = new Arguments(action.Value);
+        return action.Name switch
+        {
+            "set" => (PlanAppRule(payload), .4),
+            "remove" => (RemoveRule(AppIdentity(payload)), .4),
+            "clear" => (settings with { Rules = [] }, .4),
+            _ => throw Invalid("Choose apps set, remove, or clear.")
+        };
+    }
+
+    private Settings PlanAppRule(Arguments args)
+    {
+        var id = AppIdentity(args);
+        var previous = FindRule(id);
+        var suppliedName = TextOrNull(args.Get("name"))?.Trim();
+        var executable = foreground?.ExecutablePath ?? foreground?.BundleID;
+        var activeName = foreground != null && (foreground.BundleID.Equals(id, StringComparison.OrdinalIgnoreCase)
+            || executable?.Equals(id, StringComparison.OrdinalIgnoreCase) == true
+            || executable != null && ExecutableName(executable).Equals(id, StringComparison.OrdinalIgnoreCase))
+            ? foreground.Name : null;
+        var name = string.IsNullOrEmpty(suppliedName) ? previous?.Name ?? activeName ?? id : suppliedName;
+        if (name.Length > 1024 || name.Any(char.IsControl))
+            throw Invalid("An app name must be 1024 characters or fewer and contain no control characters.");
+        var rule = args.Get("rule", "_1");
+        (string Kind, Arguments Values) parsed = rule.ValueKind == JsonValueKind.Object
+            ? ParseRule(rule)
+            : (String(args.Get("kind", "rule")), args);
+        if (parsed.Kind is not ("pause" or "hold" or "shift"))
+            throw Invalid("A rule must be pause, hold, or shift.");
+        var lower = parsed.Kind == "shift" ? -100 : 0;
+        int Read(JsonElement value)
+        {
+            var number = Number(value);
+            if (number < lower || number > 100)
+                throw Invalid($"A {parsed.Kind} takes percentages from {lower} to 100.");
+            return (int)Math.Round(number, MidpointRounding.AwayFromZero);
+        }
+        var stored = new StoredRule(previous?.BundleID ?? id, name, parsed.Kind);
+        if (parsed.Kind != "pause")
+        {
+            var saturation = parsed.Values.Get("saturation");
+            int? amount = saturation.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? null : Read(saturation);
+            stored = stored with
+            {
+                Color = Read(parsed.Values.Get("color")),
+                Whitepoint = Read(parsed.Values.Get("whitepoint")),
+                Saturation = parsed.Kind == "hold" && amount == 100 ? null : amount
+            };
+        }
+        return settings with { Rules = previous == null ? [.. settings.Rules, stored] :
+            settings.Rules.Select(rule => rule == previous ? stored : rule).ToArray() };
+    }
+
+    private static (string, Arguments) ParseRule(JsonElement rule)
+    {
+        var arguments = new Arguments(rule);
+        if (TextOrNull(arguments.Get("kind")) is { } kind)
+            return (kind, arguments);
+        var property = SingleProperty(rule, "app rule");
+        return (property.Name, new(property.Value));
+    }
+
+    private Settings RemoveRule(string id)
+    {
+        var old = FindRule(id) ?? throw Invalid($"{id} has no rule; use redlight apps list.");
+        return settings with { Rules = settings.Rules.Where(rule => rule != old).ToArray() };
+    }
+
+    private static string AppIdentity(Arguments args)
+    {
+        var value = String(args.Get("bundleID", "bundleId", "id", "_0", "value"));
+        if (!ValidIdentity(value))
+            throw Invalid("Provide an executable name, path, or application ID.");
+        return value;
+    }
+
+    private static BandStatus NormalizeKelvinBand(double a, double b) => new(Math.Min(a, b), Math.Max(a, b));
+
+    private static (string, Arguments) ParseRequest(JsonElement request)
+    {
+        if (request.ValueKind != JsonValueKind.Object)
+            throw Invalid("A command request must be a JSON object.");
+        if (request.TryGetProperty("v", out var version) &&
+            (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var protocol)
+                || protocol != CommandReply.CurrentVersion))
+            throw SystemFailure("Command protocol version mismatch; update Redlight.");
+        if (!request.TryGetProperty("command", out var command))
+            throw Invalid("A command request must contain a command.");
+        if (command.ValueKind == JsonValueKind.String)
+            return (String(command), new(request));
+        if (command.ValueKind == JsonValueKind.Object && command.TryGetProperty("command", out var flatCommand))
+            return (String(flatCommand), new(command));
+        var action = SingleProperty(command, "command");
+        return (action.Name, new(action.Value));
+    }
+
+    private static JsonProperty SingleProperty(JsonElement value, string label)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+            throw Invalid($"A {label} must be a JSON object.");
+        using var iterator = value.EnumerateObject();
+        if (!iterator.MoveNext())
+            throw Invalid($"Specify one {label}.");
+        var property = iterator.Current;
+        if (iterator.MoveNext())
+            throw Invalid($"Specify one {label}.");
+        return property;
+    }
+
+    private readonly record struct Arguments(JsonElement Payload)
+    {
+        public JsonElement Value => Get("value", "_0", "state");
+        public JsonElement Get(params string[] keys)
+        {
+            if (Payload.ValueKind != JsonValueKind.Object)
+                return Payload;
+            foreach (var key in keys)
+            {
+                if (Payload.TryGetProperty(key, out var value))
+                    return value;
+            }
+            return default;
+        }
+        public bool Bool(string key, bool fallback)
+        {
+            var value = Get(key);
+            return value.ValueKind == JsonValueKind.Undefined ? fallback : Boolean(value);
+        }
+    }
+
+    private static string? TextOrNull(JsonElement value) => value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    private static string String(JsonElement value) => TextOrNull(value) ?? throw Invalid("A text value is required.");
+    private static double Number(JsonElement value) => value.ValueKind == JsonValueKind.Number
+        && value.TryGetDouble(out var result) && double.IsFinite(result) ? result : throw Invalid("A finite number is required.");
+
+    private static bool Boolean(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => throw Invalid("A true or false value is required.")
+    };
+
+    private static bool Switch(JsonElement value, bool current) => value.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        JsonValueKind.String => value.GetString() switch
+        {
+            "on" => true,
+            "off" => false,
+            "toggle" => !current,
+            _ => throw Invalid("Use on, off, or toggle.")
+        },
+        _ => throw Invalid("Use on, off, or toggle.")
+    };
+
+    private static double Percent(JsonElement value)
+    {
+        var number = Number(value);
+        return number is >= 0 and <= 100 ? number : throw Invalid("A percentage must be from 0 to 100.");
+    }
+
+    private static int Delta(JsonElement value)
+    {
+        var amount = Number(value);
+        return amount != 0 && Math.Abs(amount) <= 100
+            ? (int)Math.Round(amount, MidpointRounding.AwayFromZero)
+            : throw Invalid("A step must be a nonzero percentage up to 100.");
+    }
+
+    private static LearningChannel Channel(JsonElement element) => String(element) switch
+    {
+        "color" => LearningChannel.Color,
+        "whitepoint" => LearningChannel.Whitepoint,
+        _ => throw Invalid("Choose color or whitepoint.")
+    };
+
+    private sealed class CommandFailure(string code, string message) : Exception(message)
+    {
+        public string Code { get; } = code;
+    }
+
+    private static CommandFailure Invalid(string message) => new("invalidInput", message);
+    private static CommandFailure SystemFailure(string message) => new("system", message);
+}
