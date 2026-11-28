@@ -112,8 +112,6 @@ public sealed partial class RedlightApp : Application
 
         if (action == LaunchAction.Settings)
             window.OpenSettings();
-        else if (!popup.IsOpen)
-            window.ReturnToControls();
         popup.Show();
     }
 

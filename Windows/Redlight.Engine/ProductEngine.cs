@@ -16,6 +16,7 @@ public sealed partial class ProductEngine : IDisposable
     private ForegroundApp? foreground;
     private PeekLease? peek;
     private PeekLease? shortcutPeek;
+    private LimitPreview? limitPreview;
     private LoginStatus? login;
     private string? outputError;
     private string? settingsError;
@@ -30,6 +31,8 @@ public sealed partial class ProductEngine : IDisposable
     private DisplayEffect[] targetEffects = [];
     private Fade? fade;
 
+    private static readonly TimeSpan LimitPreviewDuration = TimeSpan.FromSeconds(2);
+    private sealed record LimitPreview(long Timestamp, LearningChannel Channel, int Value);
     private sealed record PeekLease(long Timestamp, bool WasPaused);
     private sealed record Fade(long Timestamp, TimeSpan Duration, DisplayEffect[] From);
     private readonly record struct Levels(int Color, int Whitepoint, int Saturation);
@@ -183,6 +186,9 @@ public sealed partial class ProductEngine : IDisposable
     {
         var timestamp = clock.GetTimestamp();
         var now = Now;
+        if (limitPreview is { } preview &&
+            (clock.GetElapsedTime(preview.Timestamp, timestamp) >= LimitPreviewDuration || !settings.Adaptive))
+            limitPreview = null;
         if (LeaseExpired(peek, timestamp))
         {
             peek = null;
@@ -208,6 +214,10 @@ public sealed partial class ProductEngine : IDisposable
 
         RefreshAuto(now);
         var (_, levels) = GetLevels();
+        if (limitPreview is { } limit)
+            levels = limit.Channel == LearningChannel.Color
+                ? levels with { Color = limit.Value }
+                : levels with { Whitepoint = limit.Value };
         var hideTint = Paused || Peeking || ActiveRule?.Kind == "pause";
         var desired = displays.Select(display =>
         {
@@ -378,6 +388,8 @@ public sealed partial class ProductEngine : IDisposable
             Learning = LearningStatus(),
             ActiveApp = activeApp,
             CurrentApp = currentApp,
+            ForegroundAppId = foreground?.BundleID,
+            ForegroundProcessId = foreground?.ProcessId,
             AppRules = settings.Rules.Select(rule => rule.ToStatus(
                 currentRule == rule ? foreground?.Name : null)).ToArray(),
             Capabilities = output.Capabilities,

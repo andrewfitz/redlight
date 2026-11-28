@@ -93,18 +93,21 @@ internal sealed class EmberPalette
     {
         var accent = Accent.Color;
         var muted = Blend(accent, Grey(accent), 0.35);
-        var dim = Blend(Microsoft.UI.Colors.Black, muted, IsDark ? 0.55 : 0.60);
+        var dim = Blend(Microsoft.UI.Colors.Black, muted, 0.60);
         var ink = BestInk(accent);
+        // Keep the same white-point tint in both themes. Its outer track and
+        // outline provide the contrast against each theme's surrounding surface.
+        var referenceBand = Blend(Blend(Rgb(252, 250, 247), Rgb(70, 45, 20), 0.07), Rgb(70, 45, 20), 0.13);
         var bottom = Lift(dim, muted, fill => ContrastScore(ink, fill) >= 3.1 &&
-            Contrast(fill, Band.Color) >= 1.45 && (!IsDark || LateContrast(fill, Band.Color) >= 1.6));
+            Contrast(fill, referenceBand) >= 1.45);
         return Blend(bottom, accent, value / 100);
     }
 
-    public Color Grabber(Color fill)
+    public Color Grabber(Color fill, bool quiet = false)
     {
         if (HighContrast)
             return AccentInk.Color;
-        var ink = BestInk(fill);
+        var ink = quiet ? Microsoft.UI.Colors.Black : BestInk(fill);
         return Lift(Blend(fill, ink, IsDark ? 0.50 : 0.88), ink, color => ContrastScore(color, fill) >= 4.5);
     }
 

@@ -17,11 +17,26 @@ public sealed partial class ProductEngine
             var formerlyPeeking = Peeking;
             var formerPeek = peek;
             var formerShortcutPeek = shortcutPeek;
+            var wasPreviewing = limitPreview is not null;
             try
             {
                 var (command, args) = ParseRequest(request);
                 if (command is "status" or "displayList" or "appsList")
                     return new(true, SnapshotCore());
+                if (command == "limitPreview")
+                {
+                    limitPreview = args.Value.ValueKind is JsonValueKind.Null
+                        ? null
+                        : new(clock.GetTimestamp(), Channel(args.Get("channel")), Whole(Number(args.Value)));
+                    fade = null;
+                    RefreshCore();
+                    return new(true);
+                }
+                if (limitPreview is not null)
+                {
+                    limitPreview = null;
+                    fade = null;
+                }
                 plannedSample = null;
                 plannedLearning = null;
                 var (candidate, transition) = Plan(command, args);
@@ -29,6 +44,8 @@ public sealed partial class ProductEngine
                 {
                     peek = formerPeek;
                     shortcutPeek = formerShortcutPeek;
+                    if (wasPreviewing && limitPreview is null)
+                        RefreshCore();
                     return new(false, SnapshotCore(), new("system", settingsError!));
                 }
                 if (plannedSample is { } learnedSample)
@@ -49,13 +66,15 @@ public sealed partial class ProductEngine
                 if (transition == 0 && command is "color" or "colorKelvin" or "whitepoint" or "step"
                     or "saturation" or "saturationStep" or "displayOverride" or "shortcutStep")
                     fade = null;
-                RefreshCore(transition);
+                RefreshCore(wasPreviewing && command is ("limits" or "limitsKelvin") ? 0 : transition);
                 return new(true, SnapshotCore());
             }
             catch (CommandFailure error)
             {
                 peek = formerPeek;
                 shortcutPeek = formerShortcutPeek;
+                if (wasPreviewing && limitPreview is null)
+                    RefreshCore();
                 return new(false, SnapshotCore(), new(error.Code, error.Message));
             }
             catch (Exception error) when (error is ArgumentException or InvalidOperationException or JsonException
@@ -63,6 +82,8 @@ public sealed partial class ProductEngine
             {
                 peek = formerPeek;
                 shortcutPeek = formerShortcutPeek;
+                if (wasPreviewing && limitPreview is null)
+                    RefreshCore();
                 return new(false, SnapshotCore(), new("system", error.Message));
             }
         }
@@ -223,6 +244,8 @@ public sealed partial class ProductEngine
                 return (PlanLearning(current, String(args.Value)), 2);
             case "apps":
                 return PlanAppsEnvelope(args);
+            case "appsAdjust":
+                return (PlanAppAdjustment(args), 0);
             case "appsSet":
                 return (PlanAppRule(args), .4);
             case "appsRemove":
@@ -401,18 +424,54 @@ public sealed partial class ProductEngine
 
     private Settings StepRule(StoredRule rule, LearningChannel channel, int delta)
     {
+        var target = GetLevels().Target;
+        var shown = channel == LearningChannel.Color ? target.Color : target.Whitepoint;
+        return SetShownRuleLevel(rule, channel, shown + delta);
+    }
+
+    private Settings SetShownRuleLevel(StoredRule rule, LearningChannel channel, int value)
+    {
         var color = channel == LearningChannel.Color;
-        var (set, target) = GetLevels();
-        var shown = color ? target.Color : target.Whitepoint;
+        var set = GetLevels().Set;
         var baseline = color ? set.Color : set.Whitepoint;
         var band = color ? settings.Limits.Color : settings.Limits.Whitepoint;
-        var desired = rule.Kind == "hold" ? Whole(shown + delta) : Shift(baseline, shown + delta - baseline, band);
+        var amount = color ? rule.Color : rule.Whitepoint;
+        var shown = rule.Kind == "hold" ? amount : Shift(baseline, amount, band);
+        var desired = rule.Kind == "hold" ? Whole(value) : Shift(baseline, value - baseline, band);
         if (desired == shown)
             return settings;
-        var amount = rule.Kind == "hold" ? desired : desired - baseline;
-        var updated = color ? rule with { Color = amount } : rule with { Whitepoint = amount };
-        return settings with { Rules = settings.Rules.Select(existing => existing == rule ? updated : existing).ToArray() };
+        var next = rule.Kind == "hold" ? desired : desired - baseline;
+        return ReplaceRule(rule, color ? rule with { Color = next } : rule with { Whitepoint = next });
     }
+
+    private Settings PlanAppAdjustment(Arguments args)
+    {
+        var bundleId = AppIdentity(args);
+        var foregroundId = String(args.Get("foregroundAppId"));
+        var process = args.Get("foregroundProcessId");
+        if (process.ValueKind != JsonValueKind.Number || !process.TryGetUInt32(out var processId))
+            throw Invalid("An app adjustment needs the foreground process ID.");
+        var channel = String(args.Get("channel"));
+        var value = Percent(args.Value);
+
+        // The popup can lose its target before a queued drag value reaches the engine.
+        if (foreground is null || foreground.ProcessId != processId ||
+            !foreground.BundleID.Equals(foregroundId, StringComparison.OrdinalIgnoreCase) ||
+            ActiveRule is not { Kind: "hold" or "shift" } rule ||
+            !rule.BundleID.Equals(bundleId, StringComparison.OrdinalIgnoreCase))
+            return settings;
+
+        if (channel != "saturation")
+            return SetShownRuleLevel(rule, Channel(args.Get("channel")), Whole(value));
+
+        var percent = Whole(value);
+        var baseline = settings.SaturationEnabled ? settings.Saturation : 100;
+        int? saturation = percent == 100 ? null : rule.Kind == "shift" ? percent - baseline : percent;
+        return ReplaceRule(rule, rule with { Saturation = saturation });
+    }
+
+    private Settings ReplaceRule(StoredRule old, StoredRule updated) => updated == old ? settings :
+        settings with { Rules = settings.Rules.Select(rule => rule == old ? updated : rule).ToArray() };
 
     private Settings PlanLocation(Arguments args)
     {

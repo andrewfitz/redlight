@@ -29,6 +29,7 @@ internal sealed partial class DesktopHost : IDisposable
     private ForegroundApp? foreground;
     private nint lastForegroundWindow;
     private long foregroundRetryAfter;
+    private long checkForegroundProcessAfter;
     private bool quitting;
     private bool locked, disconnected, suspended, displaySleeping;
     private bool outputDesktopAvailable = true;
@@ -255,6 +256,19 @@ internal sealed partial class DesktopHost : IDisposable
             return;
         }
 
+        // Redlight and the taskbar keep using the last app while it is still running.
+        long now = Environment.TickCount64;
+        if (foreground is { ProcessId: > 0 } tracked && now >= checkForegroundProcessAfter)
+        {
+            checkForegroundProcessAfter = now + 2000;
+            if (DesktopPresence.HasProcessExited(tracked.ProcessId))
+            {
+                foreground = null;
+                engine.SetForegroundApp(null);
+                lastForegroundWindow = 0;
+            }
+        }
+
         // A hook callback can run before GetForegroundWindow reflects the activation.
         // Reconcile the HWND on normal ticks and only resolve an executable when needed.
         nint window = DesktopPresence.ForegroundWindow();
@@ -263,7 +277,6 @@ internal sealed partial class DesktopHost : IDisposable
             lastForegroundWindow = 0;
             return;
         }
-        long now = Environment.TickCount64;
         if (!changed && window == lastForegroundWindow &&
             (foregroundRetryAfter == 0 || foregroundRetryAfter > now))
             return;
@@ -303,7 +316,7 @@ internal sealed partial class DesktopHost : IDisposable
         var path = application.ExecutablePath;
         var id = application.PackageFamilyName ?? path;
         return string.IsNullOrWhiteSpace(id) ? null :
-            new ForegroundApp(id, Path.GetFileNameWithoutExtension(path) ?? id) { ExecutablePath = path };
+            new ForegroundApp(id, Path.GetFileNameWithoutExtension(path) ?? id) { ExecutablePath = path, ProcessId = application.ProcessId };
     }
 
     private byte[] AppCandidates() => DesktopStatusResponse.EncodeAppCandidates(
@@ -338,6 +351,8 @@ internal sealed partial class DesktopHost : IDisposable
                         output.GetReports(), services.HotkeyFailures.Count > 0, services.TrayError is not null,
                         hotkeys.Error is not null, outputSettings.Error is not null));
 
+                if (name == "appsAdjust")
+                    RefreshForeground(locked || disconnected || suspended, changed: false);
                 var reply = name switch
                 {
                     "hotkeys" => new CommandReply(true, engine.Snapshot()),

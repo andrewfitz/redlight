@@ -8,6 +8,7 @@ try
     ManualAndPersistence(Path.Combine(root, "manual"));
     ManualSmokeSequence(Path.Combine(root, "native-manual-sequence"));
     RulesAndPause(Path.Combine(root, "rules"));
+    PopupRuleSliders(Path.Combine(root, "rule-sliders"));
     AutoAndSunrise(Path.Combine(root, "auto"));
     LearnedAutomation(Path.Combine(root, "learning"));
     DwellPersistence(Path.Combine(root, "dwell"));
@@ -26,6 +27,12 @@ static ProductStatus Send(ProductEngine engine, string json)
     var result = engine.Execute(document.RootElement);
     Check(result.Ok, result.Error?.Message ?? json);
     return result.Status ?? throw new Exception("Expected a status.");
+}
+
+static bool TryPreview(ProductEngine engine, string json)
+{
+    using var document = JsonDocument.Parse(json);
+    return engine.Execute(document.RootElement).Ok;
 }
 
 static CommandError Reject(ProductEngine engine, string json)
@@ -51,6 +58,58 @@ static DisplayDescriptor[] Displays() =>
     },
     new("mobile", "Wide Companion")
 ];
+
+static void PopupRuleSliders(string path)
+{
+    using var engine = new ProductEngine(path, new TestOutput(), auto: new TestAuto());
+    const string foreground = @"C:\Apps\editor.exe";
+    engine.SetDisplays(Displays());
+    engine.SetForegroundApp(new(foreground, "Editor") { ProcessId = 123 });
+    Send(engine, """{"command":"master","value":true}""");
+    Send(engine, """{"command":"color","value":60}""");
+    Send(engine, """{"command":"whitepoint","value":81}""");
+    Send(engine, """{"command":"appsSet","bundleID":"editor.exe","rule":{"hold":{"color":30,"whitepoint":77}}}""");
+
+    ProductStatus Adjust(string channel, int value)
+    {
+        var request = JsonSerializer.Serialize(new
+        {
+            command = "appsAdjust", bundleID = "editor.exe", foregroundAppId = foreground,
+            foregroundProcessId = 123, channel, value,
+        });
+        return Send(engine, request);
+    }
+
+    var held = Adjust("color", 43);
+    Check(held.ForegroundAppId == foreground && held.ForegroundProcessId == 123 &&
+          held.Color == new LevelStatus(60, 43) && held.Whitepoint.Target == 77,
+        "Popup Hold adjustment must preserve global values and other app channels.");
+    var saturated = Adjust("saturation", 37);
+    Check(!saturated.SaturationEnabled && saturated.Saturation.Target == 37,
+        "App saturation must be independent of the global switch.");
+    Check(Adjust("saturation", 100).Saturation.Target == 100, "Full popup saturation must clear the app override.");
+
+    Send(engine, """{"command":"appsSet","bundleID":"editor.exe","rule":{"shift":{"color":10,"whitepoint":-4}}}""");
+    var shifted = Adjust("whitepoint", 75);
+    Check(shifted.Whitepoint == new LevelStatus(81, 75) && shifted.Color.Target == 70,
+        "Popup Shift adjustment must convert the displayed value to an offset and preserve color.");
+    Send(engine, """{"command":"adaptive","value":true}""");
+    Send(engine, """{"command":"limits","channel":"color","min":55,"max":55}""");
+    var before = engine.Snapshot().CurrentApp!.Rule.GetProperty("shift").GetProperty("color").GetInt32();
+    var fixedChannel = Adjust("color", 15);
+    Check(fixedChannel.Color.Target == fixedChannel.Color.Set &&
+          fixedChannel.CurrentApp!.Rule.GetProperty("shift").GetProperty("color").GetInt32() == before,
+        "A fixed Auto Shift channel must preserve its saved offset.");
+
+    engine.SetForegroundApp(new(foreground, "Editor") { ProcessId = 456 });
+    var stale = Adjust("whitepoint", 2);
+    Check(stale.CurrentApp!.Rule.GetProperty("shift").GetProperty("whitepoint").GetInt32() == -6,
+        "An app relaunched in another process must ignore queued drag updates.");
+    engine.SetForegroundApp(new(foreground, "Editor") { ProcessId = 123 });
+    Send(engine, """{"command":"appsRemove","bundleID":"editor.exe"}""");
+    Check(Adjust("whitepoint", 2).AppRules.Count == 0,
+        "A queued edit must neither recreate a removed rule nor adjust global sliders.");
+}
 
 static void ManualAndPersistence(string path)
 {
@@ -213,7 +272,8 @@ static void AutoAndSunrise(string path)
 {
     var clock = new ManualClock();
     var auto = new TestAuto();
-    using var engine = new ProductEngine(path, new TestOutput(), auto, clock);
+    var output = new TestOutput();
+    using var engine = new ProductEngine(path, output, auto, clock);
     engine.SetDisplays(Displays());
     Send(engine, """{"command":"master","value":true}""");
     Send(engine, """{"command":"location","value":"device","latitude":35,"longitude":-110}""");
@@ -225,9 +285,24 @@ static void AutoAndSunrise(string path)
     var dimmed = Send(engine, """{"command":"whitepoint","value":57}""");
     Check(dimmed.Whitepoint.Set == 57 && dimmed.SolarTimeline.All(point => point.Whitepoint == 57),
         "Changing the Auto white point should retint the cached solar timeline immediately.");
+    Check(TryPreview(engine, """{"command":"limitPreview","channel":"color","value":5}""") &&
+        output.Effects.First().Color == 5, "Color-limit preview did not take effect immediately.");
+    Check(engine.Snapshot().Color.Set == 42 && engine.Snapshot().Limits.Color == new BandStatus(0, 100),
+        "Preview must not change the calculated Auto value or saved limits.");
+    Check(engine.NextRefreshDelay(TimeSpan.FromSeconds(5)) <= TimeSpan.FromSeconds(2),
+        "A lost gesture must schedule preview expiration.");
+    clock.Advance(TimeSpan.FromSeconds(2));
+    Check(engine.Snapshot().Color.Set == 42 && output.Effects.First().Color == 42,
+        "Preview expiry must restore the calculated Auto value.");
+    Check(TryPreview(engine, """{"command":"limitPreview","channel":"whitepoint","value":82}""") &&
+        output.Effects.First().Whitepoint == 82, "White-point preview did not take effect immediately.");
+    Check(TryPreview(engine, """{"command":"limitPreview","channel":"whitepoint","value":null}""") &&
+        output.Effects.First().Whitepoint == 57, "Cancelling the preview did not restore Auto white point.");
+    Check(TryPreview(engine, """{"command":"limitPreview","channel":"color","value":40}"""),
+        "Could not begin preview before testing release.");
     var limits = Send(engine, """{"v":9,"command":{"limits":{"_0":"color","min":40,"max":60}}}""");
-    Check(limits.Limits.Color == new BandStatus(40, 60) && limits.Color.Set == 48 && !limits.ColorIsDefault,
-        "Auto limits did not remap the solar curve within the v9 band.");
+    Check(limits.Limits.Color == new BandStatus(40, 60) && limits.Color.Set == 48 && !limits.ColorIsDefault &&
+        output.Effects.First().Color == 48, "Releasing the preview did not immediately apply the new Auto band.");
     Check(Send(engine, """{"command":"color","value":20}""").Color.Set == 40,
         "CLI Auto adjustment should clamp to its band.");
     Check(Send(engine, """{"command":"color","value":20,"slider":true}""").Color.Set == 20,
@@ -237,7 +312,7 @@ static void AutoAndSunrise(string path)
     Check(Send(engine, """{"command":"color","value":55}""").Limits.Color == new BandStatus(55, 55),
         "A manual nudge must move both endpoints of a pin.");
     var pause = Send(engine, """{"v":9,"command":{"pauseFor":{"_0":{"untilSunrise":{}}}}}""");
-    Check(pause.PausedUntil == clock.GetUtcNow().AddHours(2), "Sunrise pause did not honor the calculator deadline.");
+    Check(pause.PausedUntil == automatic.NextSunrise, "Sunrise pause did not honor the calculator deadline.");
     var schedule = Send(engine, """{"v":9,"command":{"bedtime":{"_0":{"at":{"hour":22,"minute":15}}}}}""");
     Check(schedule.Bedtime == "22:15", "Bedtime wire decode failed.");
     Check(Send(engine, """{"command":"location","value":"timezone"}""").LocationSource == "timeZone",

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Windowing;
@@ -28,6 +29,9 @@ internal sealed class TrayPopup : IDisposable
     private readonly nint hwnd;
     private readonly WindowProcedure windowProcedure;
     private readonly MouseProcedure mouseProcedure;
+    private readonly DispatcherQueueTimer heightTimer;
+    private long heightStarted;
+    private double heightDelta;
     private nint mouseHook;
     private ScreenBounds? anchor;
     private (TrayEdge Edge, int Width, int Height, int Center, uint Dpi)? outline;
@@ -57,6 +61,11 @@ internal sealed class TrayPopup : IDisposable
         root.KeyDown += OnKeyDown;
         root.Loaded += OnLoaded;
         panel.PopupContent.SizeChanged += OnContentSizeChanged;
+        heightTimer = panel.DispatcherQueue.CreateTimer();
+        heightTimer.Interval = TimeSpan.FromMilliseconds(16);
+        heightTimer.Tick += (_, _) => UpdateLayout();
+        panel.PagerHeightChanging += StartHeightGlide;
+        panel.PagerHeightSettled += FinishHeightGlide;
     }
 
     public bool IsOpen { get; private set; }
@@ -117,15 +126,19 @@ internal sealed class TrayPopup : IDisposable
             return;
 
         IsOpen = false;
+        heightTimer.Stop();
         trayPress = false;
         StopMouseHook();
-        panel.SetPopupVisible(false);
         panel.AppWindow.Hide();
+        panel.SetPopupVisible(false);
     }
 
     public void Dispose()
     {
         IsOpen = false;
+        heightTimer.Stop();
+        panel.PagerHeightChanging -= StartHeightGlide;
+        panel.PagerHeightSettled -= FinishHeightGlide;
         StopMouseHook();
         RemoveWindowSubclass(hwnd, windowProcedure, 1);
         root.KeyDown -= OnKeyDown;
@@ -165,6 +178,23 @@ internal sealed class TrayPopup : IDisposable
     }
 
     private void OnContentSizeChanged(object sender, SizeChangedEventArgs args) => QueueLayout();
+
+    private void StartHeightGlide(double delta)
+    {
+        if (!IsOpen || Math.Abs(delta) < 0.5)
+            return;
+
+        heightDelta = delta;
+        heightStarted = Stopwatch.GetTimestamp();
+        heightTimer.Start();
+        UpdateLayout();
+    }
+
+    private void FinishHeightGlide()
+    {
+        heightTimer.Stop();
+        QueueLayout();
+    }
 
     private void QueueLayout()
     {
@@ -220,7 +250,16 @@ internal sealed class TrayPopup : IDisposable
             arrow, radius, halfArrow, inset);
         bool horizontal = placement.Edge is TrayEdge.Top or TrayEdge.Bottom;
         var measureWidth = Math.Max(1, placement.Bounds.Width - (horizontal ? 0 : arrow)) / scale;
-        int height = Pixels(Math.Max(1, panel.MeasurePopupContent(measureWidth)));
+        double contentHeight = panel.MeasurePopupContent(measureWidth);
+        if (heightTimer.IsRunning)
+        {
+            double progress = Stopwatch.GetElapsedTime(heightStarted) / PopupPager.Duration;
+            if (progress >= 1)
+                heightTimer.Stop();
+            else
+                contentHeight += heightDelta * (1 - PagerCurve.Ease(progress));
+        }
+        int height = Pixels(Math.Max(1, contentHeight));
         placement = TrayPopupPlacement.Fit(screen, work, anchor, width, height,
             arrow, radius, halfArrow, inset);
 

@@ -79,6 +79,16 @@ internal sealed class EmberAppRules : UserControl
         Paint();
     }
 
+    internal void ResetPopupSession()
+    {
+        capture++;
+        expanded = false;
+        loading = false;
+        candidatesUnavailable = false;
+        candidates = [];
+        Paint();
+    }
+
     private async Task Toggle()
     {
         expanded = !expanded;
@@ -180,25 +190,21 @@ internal sealed class EmberAppRules : UserControl
         }
     }
 
-    private Rule[] ReadRules()
+    private Rule[] ReadRules() => rules.ValueKind == JsonValueKind.Array
+        ? rules.EnumerateArray().Select(ReadRule).OfType<Rule>().ToArray() : [];
+
+    internal static Rule? ReadRule(JsonElement entry)
     {
-        if (rules.ValueKind != JsonValueKind.Array)
-            return [];
-        var result = new List<Rule>();
-        foreach (var entry in rules.EnumerateArray())
-        {
-            if (Text(entry, "bundleID") is not { Length: > 0 } id)
-                continue;
-            var data = Get(entry, "rule");
-            var kind = Kinds.FirstOrDefault(candidate => Get(data, candidate).ValueKind == JsonValueKind.Object);
-            if (kind is null)
-                continue;
-            var values = Get(data, kind);
-            result.Add(new(id, Text(entry, "name") ?? id, kind,
-                (int)(Number(values, "color") ?? 0), (int)(Number(values, "whitepoint") ?? 0),
-                (int?)Number(values, "saturation")));
-        }
-        return result.ToArray();
+        if (Text(entry, "bundleID") is not { Length: > 0 } id)
+            return null;
+        var data = Get(entry, "rule");
+        var kind = Kinds.FirstOrDefault(candidate => Get(data, candidate).ValueKind == JsonValueKind.Object);
+        if (kind is null)
+            return null;
+        var values = Get(data, kind);
+        return new(id, Text(entry, "name") ?? id, kind,
+            (int)(Number(values, "color") ?? 0), (int)(Number(values, "whitepoint") ?? 0),
+            (int?)Number(values, "saturation"));
     }
 
     private void FillSummary(Rule[] saved)
@@ -505,7 +511,7 @@ internal sealed class EmberAppRules : UserControl
         Height = 1, Background = palette.Line, Opacity = palette.HighContrast ? 1 : 0.35,
     });
 
-    private static string Title(string kind) => char.ToUpperInvariant(kind[0]) + kind[1..];
+    internal static string Title(string kind) => char.ToUpperInvariant(kind[0]) + kind[1..];
 
     private static FontIcon Symbol(string glyph, double size, Brush brush)
     {
@@ -527,7 +533,30 @@ internal sealed class EmberAppRules : UserControl
         return row;
     }
 
-    private sealed record Rule(string Id, string Name, string Kind, int Color, int Whitepoint, int? Saturation);
+    internal sealed record Rule(string Id, string Name, string Kind, int Color, int Whitepoint, int? Saturation)
+    {
+        public double ShownLevel(JsonElement status, string channel)
+        {
+            if (channel == "saturation")
+            {
+                var baselineSaturation = Bool(status, "saturationEnabled") ? Number(Get(status, channel), "set") ?? 100 : 100;
+                return Saturation is not { } value ? 100 :
+                    Kind == "hold" ? value : Math.Clamp(baselineSaturation + value, 0, 100);
+            }
+
+            var amount = channel == "color" ? Color : Whitepoint;
+            if (Kind == "hold")
+                return amount;
+            var baseline = Number(Get(status, channel), "set") ?? 100;
+            if (!Bool(status, "adaptive"))
+                return Math.Clamp(baseline + amount, 0, 100);
+            var band = Get(Get(status, "limits"), channel);
+            var min = Number(band, "min") ?? 0;
+            var max = Number(band, "max") ?? 100;
+            return min == max ? baseline :
+                Math.Clamp(baseline + amount, Math.Min(min, baseline), Math.Max(max, baseline));
+        }
+    }
     private sealed record Candidate(string Id, string Name, string? Path)
     {
         public bool Matches(string id) => IgnoreCase.Equals(id, Id) || IgnoreCase.Equals(id, Path) ||

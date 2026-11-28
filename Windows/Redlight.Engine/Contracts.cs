@@ -22,6 +22,7 @@ public interface IDisplayOutput : IDisposable
 public sealed record ForegroundApp(string BundleID, string Name)
 {
     public string? ExecutablePath { get; init; }
+    public uint ProcessId { get; init; }
 }
 public sealed record PresetStatus(string Id, string Name, int Color, int Whitepoint);
 public sealed record DisplayStatus(string Key, int Number, string Name, bool Enabled, bool Inverted,
@@ -85,6 +86,8 @@ public sealed record ProductStatus
     public LearningStatus? Learning { get; init; }
     public AppStatus? ActiveApp { get; init; }
     public AppStatus? CurrentApp { get; init; }
+    public string? ForegroundAppId { get; init; }
+    public uint? ForegroundProcessId { get; init; }
     public IReadOnlyList<AppStatus> AppRules { get; init; } = [];
     public OutputCapabilities Capabilities { get; init; } = new();
     public string? OutputError { get; init; }

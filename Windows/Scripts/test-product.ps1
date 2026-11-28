@@ -686,6 +686,25 @@ try {
             param($pixel) $pixel[0] -gt ($pixel[1] + 40) -and $pixel[1] -lt ($results.capture.active[1] - 12)
         }
     }
+    Wait-TrayHidden 'The foreground swatch has dismissed the popup'
+    $window = Open-FromTray
+    $switchTarget = Wait-Control $window 'SwitchRuleSliderTarget'
+    Assert-Equal $switchTarget.Current.Name 'Edit Manual instead' 'Foreground rule initially owns the main sliders'
+    $appColor = Wait-Control $window 'Slider-color'
+    $range = $appColor.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
+    Assert-Equal $range.Current.Value 42 'Hold main slider shows its own color level'
+    Invoke-Control $switchTarget
+    $null = Wait-For 'Switching to Manual shows the global slider value' {
+        (Wait-Control $window 'Slider-color').GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern).Current.Value
+    } { param($value) $value -eq 55 }
+    Invoke-Control (Wait-Control $window 'SwitchRuleSliderTarget')
+    Set-Slider $window 'Slider-color' 47
+    $adjusted = Wait-For 'Main slider edits only the foreground Hold' { Invoke-Redlight @('status') } {
+        param($s) $s.color.set -eq 55 -and $s.color.target -eq 47 -and $s.whitepoint.target -eq 82
+    }
+    $results.appRuleSlider = [ordered]@{ global = $adjusted.color.set; app = $adjusted.color.target }
+    Press-TrayEscape $window
+    Assert-True ([RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)) 'The rule fixture can regain focus after the popup closes.'
     $null = Invoke-Redlight @('apps', 'set', $runnerPath, 'shift', '7', '-4')
     $shift = Wait-For 'Foreground Shift offsets the configured levels' { Invoke-Redlight @('status') } {
         param($s) $s.activeApp.bundleID -eq $runnerPath -and
@@ -834,6 +853,43 @@ try {
     Assert-Equal $afterReopen.color.set $beforeDismiss.color.set 'Color retained on popup reopen'
     Assert-Equal $afterReopen.whitepoint.set $beforeDismiss.whitepoint.set 'White point retained on popup reopen'
     $results.tray.filterSurvivesDismissal = $true
+
+    $pauseOptions = Wait-Control $window 'PauseOptions'
+    Assert-Equal $pauseOptions.Current.ItemStatus 'Collapsed' 'Pause lengths on open'
+    Invoke-Control $pauseOptions
+    foreach ($duration in @(30, 60, 120)) {
+        $chip = Wait-Control $window "PauseFor-$duration"
+        Assert-True (!$chip.Current.IsOffscreen) "The inline pause option for $duration minutes is offscreen."
+    }
+    $sunriseId = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty, 'PauseFor-0')
+    $sunrise = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $sunriseId)
+    Assert-True ($null -ne $sunrise -and !$sunrise.Current.IsOffscreen) 'Until sunrise is missing from the tray panel.'
+    Assert-Equal $sunrise.Current.IsEnabled ([bool]$afterReopen.nextSunrise) 'Until sunrise availability'
+    Assert-Equal $pauseOptions.Current.ItemStatus 'Expanded' 'Pause lengths disclosure'
+    Press-TrayEscape $window
+    $window = Open-FromTray
+    $pauseOptions = Wait-Control $window 'PauseOptions'
+    Assert-Equal $pauseOptions.Current.ItemStatus 'Collapsed' 'Pause lengths on reopen'
+    Invoke-Control $pauseOptions
+    Invoke-Control (Wait-Control $window 'PauseFor-60')
+    $null = Wait-For 'The tray applies the selected pause duration' { Invoke-Redlight @('status') } {
+        param($s)
+        if (!$s.pausedUntil) { return $false }
+        $minutes = ([DateTimeOffset]$s.pausedUntil - [DateTimeOffset]::Now).TotalMinutes
+        $minutes -gt 59 -and $minutes -le 60
+    }
+    $resume = Wait-Control $window 'Pause'
+    $null = Wait-For 'Focus moves to Resume as the duration options close' { $resume.Current } {
+        param($info) $info.Name -like 'Resume Redlight*' -and $info.HasKeyboardFocus
+    }
+    Invoke-Control $resume
+    $null = Wait-For 'Resume clears the tray pause' { Invoke-Redlight @('status') } {
+        param($s) $s.on -and !$s.pausedUntil
+    }
+    Assert-Equal (Wait-Control $window 'PauseOptions').Current.ItemStatus 'Collapsed' 'Pause lengths after resuming'
+    $results.tray.pauseDisclosure = $true
+
     Invoke-Control (Wait-Control $window 'OpenSettings')
     $null = Wait-Control $window 'Settings-diagnostics'
     Invoke-Control (Wait-Control $window 'SettingsBack')
@@ -1004,6 +1060,15 @@ try {
     $latency = @($latency | Sort-Object)
     $results.warmStatusMs = [ordered]@{ min = $latency[0]; median = $latency[5]; max = $latency[10] }
 
+    Invoke-Control (Wait-Control $window 'SavePreset')
+    $null = Wait-For 'Preset overwrite selection is active in this popup' {
+        (Wait-Control $window 'SavePreset').Current.Name
+    } { param($name) $name -eq 'Cancel saving a preset' }
+    Invoke-Control (Wait-Control $window 'OpenAppRules')
+    $null = Wait-For 'Per-App disclosure is expanded in this popup' {
+        (Wait-Control $window 'OpenAppRules').Current.Name
+    } { param($name) $name -like '*, expanded' }
+
     $secondary = Start-Process -FilePath $exe -ArgumentList '--settings' -WorkingDirectory $package -PassThru
     try {
         Assert-True ($secondary.WaitForExit(1000 * $TimeoutSeconds)) 'A second shell launch did not forward its Settings activation.'
@@ -1035,6 +1100,13 @@ try {
     $null = Wait-Control $window 'Master'
     $results.ui.hostSurvivesPopupDismissal = !$runtime.HasExited
     Assert-True $results.ui.hostSurvivesPopupDismissal 'Reopening the popup replaced the running display host.'
+    Assert-Equal (Wait-Control $window 'SavePreset').Current.Name 'Save to a preset' 'Reopening clears preset overwrite selection'
+    Assert-True ((Wait-Control $window 'OpenAppRules').Current.Name -like '*, collapsed') 'Reopening collapses Per-App'
+    Invoke-Control (Wait-Control $window 'OpenSettings')
+    $null = Wait-For 'A fresh popup shows the saved wake time' {
+        Get-Text $window 'wake-time'
+    } { param($time) $time -eq '06:45' }
+    $results.ui.popupResetsTransientState = $true
 
     $null = Invoke-Redlight @('quit')
     Assert-True ($runtime.WaitForExit(1000 * $TimeoutSeconds)) 'CLI quit did not terminate the scoped host.'

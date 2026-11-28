@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Shapes;
 
 namespace RedlightShell;
@@ -14,6 +15,7 @@ internal sealed class EmberLevel : StackPanel
     private readonly string title;
     private readonly TextBlock readout;
     private readonly Button reset;
+    private readonly TextBlock? globalSaturation;
     private readonly Slider slider;
     private readonly Grid track;
     private readonly Border band;
@@ -26,6 +28,11 @@ internal sealed class EmberLevel : StackPanel
     private readonly SolidColorBrush mark = new();
     private readonly Action<string, double> changing;
     private readonly Action<string, bool, double> limitChanging;
+    private readonly Action<string, double?>? previewLimit;
+    private Func<double, string?>? valueFormatter;
+    private uint? pointerId;
+    private Thumb? draggedFlag;
+    private double? limitPreviewValue;
     private double low;
     private double high = 100;
     private double dragFrom;
@@ -36,17 +43,21 @@ internal sealed class EmberLevel : StackPanel
     private string? alternateReadout;
 
     public EmberToggle? Toggle { get; }
-    public bool EditingLimit { get; private set; }
+    public bool EditingLimit => draggedFlag is not null;
+
+    public event Action? SliderInteractionStarted;
+    public event Action? SliderInteractionEnded;
 
     public EmberLevel(EmberPalette palette, string channel, string title,
                       Action<string, double> changing, Action<string, bool, double> limitChanging,
-                      Action<string> resetLevel)
+                      Action<string> resetLevel, Action<string, double?>? previewLimit = null)
     {
         this.palette = palette;
         this.channel = channel;
         this.title = title;
         this.changing = changing;
         this.limitChanging = limitChanging;
+        this.previewLimit = previewLimit;
         Spacing = 4;
 
         var header = new Grid { Height = 16, ColumnSpacing = 8 };
@@ -67,11 +78,11 @@ internal sealed class EmberLevel : StackPanel
             Toggle = new EmberToggle(palette, "SaturationEnabled", "Saturation filter", height: 16);
             Toggle.Input.MinHeight = 16;
             EmberControls.Column(header, Toggle, 1);
+            globalSaturation = EmberControls.PopoverLabel("Global", palette.Muted, 11);
+            globalSaturation.Visibility = Visibility.Collapsed;
+            EmberControls.Column(header, globalSaturation, 1);
         }
-        else
-        {
-            EmberControls.Column(header, reset, 1);
-        }
+        EmberControls.Column(header, reset, 1);
         readout = EmberControls.PopoverLabel("", palette.Text, 12, true);
         EmberControls.Column(header, readout, 2);
         Children.Add(header);
@@ -113,6 +124,22 @@ internal sealed class EmberLevel : StackPanel
             track.BorderThickness = new Thickness(2);
         };
         slider.LostFocus += (_, _) => track.BorderThickness = new Thickness(0);
+        slider.AddHandler(PointerPressedEvent, new PointerEventHandler((_, args) =>
+        {
+            if (pointerId is null)
+            {
+                pointerId = args.Pointer.PointerId;
+                SliderInteractionStarted?.Invoke();
+            }
+        }), true);
+        var finished = new PointerEventHandler((_, args) =>
+        {
+            if (pointerId == args.Pointer.PointerId)
+                FinishSlider();
+        });
+        slider.AddHandler(PointerReleasedEvent, finished, true);
+        slider.AddHandler(PointerCanceledEvent, finished, true);
+        slider.AddHandler(PointerCaptureLostEvent, finished, true);
         slider.ValueChanged += (_, args) =>
         {
             if (!updating)
@@ -131,6 +158,7 @@ internal sealed class EmberLevel : StackPanel
         flags.Children.Add(lowFlag.Body);
         flags.Children.Add(highFlag.Body);
         Children.Add(flags);
+        Unloaded += (_, _) => CancelInteraction();
         track.SizeChanged += (_, _) => Repaint();
         flags.SizeChanged += (_, _) => Repaint();
     }
@@ -138,6 +166,10 @@ internal sealed class EmberLevel : StackPanel
     public void Update(double value, bool enabled, bool vivid, bool canReset, double? min,
                        double? max, string? formattedValue, bool keepLocal)
     {
+        if (!enabled || !min.HasValue || !max.HasValue)
+            draggedFlag?.CancelDrag();
+        if (!enabled)
+            FinishSlider();
         updating = true;
         slider.IsEnabled = enabled;
         colorEnabled = vivid;
@@ -164,8 +196,8 @@ internal sealed class EmberLevel : StackPanel
 
     public void Repaint()
     {
-        var value = slider.Value;
-        readout.Text = alternateReadout ?? $"{value:0}%";
+        var value = limitPreviewValue ?? slider.Value;
+        readout.Text = valueFormatter?.Invoke(value) ?? alternateReadout ?? $"{value:0}%";
         readout.Foreground = colorEnabled ? palette.Text : palette.Muted;
         var width = track.ActualWidth;
         if (width >= 16)
@@ -182,16 +214,16 @@ internal sealed class EmberLevel : StackPanel
         paint.Color = palette.HighContrast ? palette.Accent.Color : colorEnabled
             ? channel == "whitepoint" ? palette.WhitepointFill(value) : palette.Accent.Color
             : palette.QuietSlider.Color;
-        mark.Color = palette.Grabber(paint.Color);
+        mark.Color = palette.Grabber(paint.Color, quiet: !colorEnabled);
         fill.BorderThickness = new Thickness(!palette.IsDark && !palette.HighContrast &&
             Math.Min(EmberPalette.Contrast(paint.Color, palette.Surface.Color),
                 EmberPalette.Contrast(paint.Color, palette.Band.Color)) < 1.45 ? 1 : 0);
         if (hasLimits && flags.ActualWidth >= 96)
         {
-            lowFlag.Text.Text = $"{low:0}%";
-            highFlag.Text.Text = $"{high:0}%";
-            lowFlag.Body.Width = FlagWidth(low);
-            highFlag.Body.Width = FlagWidth(high);
+            lowFlag.Text.Text = FormatValue(low);
+            highFlag.Text.Text = FormatValue(high);
+            lowFlag.Body.Width = FlagWidth(lowFlag, low);
+            highFlag.Body.Width = FlagWidth(highFlag, high);
             var left = Position(low, lowFlag.Body.Width);
             var right = Position(high, highFlag.Body.Width);
             const int gap = 3;
@@ -199,17 +231,59 @@ internal sealed class EmberLevel : StackPanel
             {
                 var widthNeeded = lowFlag.Body.Width + highFlag.Body.Width + gap;
                 left = Math.Clamp((left + right + highFlag.Body.Width - widthNeeded) / 2,
-                    0, flags.ActualWidth - widthNeeded);
+                    0, Math.Max(0, flags.ActualWidth - widthNeeded));
                 right = left + lowFlag.Body.Width + gap;
             }
             PlaceFlag(lowFlag, low, left);
             PlaceFlag(highFlag, high, right);
-            AutomationProperties.SetHelpText(lowFlag.Thumb, $"Low limit {low:0}%. Drag or press Enter to edit.");
-            AutomationProperties.SetHelpText(highFlag.Thumb, $"High limit {high:0}%. Drag or press Enter to edit.");
+            AutomationProperties.SetHelpText(lowFlag.Thumb, $"Low limit {lowFlag.Text.Text}. Drag or press Enter to edit.");
+            AutomationProperties.SetHelpText(highFlag.Thumb, $"High limit {highFlag.Text.Text}. Drag or press Enter to edit.");
         }
     }
 
-    private static double FlagWidth(double value) => value < 10 ? 30 : value < 100 ? 37 : 45;
+    public void SetAppRuleContext(string? name, bool hasSaturation)
+    {
+        AutomationProperties.SetName(slider, name is null ? title : $"{title} for {name}");
+        if (Toggle is null || globalSaturation is null)
+            return;
+
+        Toggle.Visibility = name is null ? Visibility.Visible : Visibility.Collapsed;
+        globalSaturation.Visibility = name is not null && !hasSaturation ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(reset, name is null ? $"Reset {title}" : $"Use global saturation for {name}");
+    }
+
+    public void SetValueFormatter(Func<double, string?>? formatter) => valueFormatter = formatter;
+
+    public void CancelInteraction()
+    {
+        draggedFlag?.CancelDrag();
+        FinishSlider();
+    }
+
+    private void FinishSlider()
+    {
+        if (pointerId is null)
+            return;
+        pointerId = null;
+        SliderInteractionEnded?.Invoke();
+    }
+
+    private void Preview(double? value)
+    {
+        limitPreviewValue = value;
+        previewLimit?.Invoke(channel, value);
+        Repaint();
+    }
+
+    private string FormatValue(double value) => valueFormatter?.Invoke(value) ?? $"{value:0}%";
+
+    private double FlagWidth(Flag flag, double value)
+    {
+        if (valueFormatter is null)
+            return value < 10 ? 30 : value < 100 ? 37 : 45;
+        flag.Text.Measure(new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+        return Math.Clamp(Math.Ceiling(flag.Text.DesiredSize.Width) + 12, 30, 64);
+    }
 
     private double LimitX(double value) => 7 + (flags.ActualWidth - 14) * value / 100;
 
@@ -268,26 +342,32 @@ internal sealed class EmberLevel : StackPanel
         AutomationProperties.SetName(thumb, name);
         thumb.DragStarted += (_, _) =>
         {
-            EditingLimit = true;
+            draggedFlag = thumb;
             dragFrom = upper ? high : low;
             dragDistance = 0;
+            Preview(dragFrom);
         };
         thumb.DragDelta += (_, args) =>
         {
             dragDistance += args.HorizontalChange;
             var next = ClampLimit(upper, dragFrom + 100 * dragDistance / Math.Max(1, flags.ActualWidth - 14));
             SetLocalLimit(upper, next);
+            Preview(next);
         };
         thumb.DragCompleted += (_, args) =>
         {
-            EditingLimit = false;
+            if (draggedFlag != thumb)
+                return;
+            draggedFlag = null;
             var next = upper ? high : low;
-            if (args.Canceled)
+            var openEditor = !args.Canceled && Math.Abs(dragDistance) < 2;
+            if (args.Canceled || openEditor)
                 SetLocalLimit(upper, dragFrom);
-            else if (Math.Abs(dragDistance) < 2)
-                EditLimit(thumb, upper);
             else if (next != dragFrom)
                 limitChanging(channel, upper, next);
+            Preview(null);
+            if (openEditor)
+                EditLimit(thumb, upper);
         };
         thumb.KeyDown += (_, args) =>
         {
@@ -317,8 +397,8 @@ internal sealed class EmberLevel : StackPanel
         editor.Minimum = upper ? low : 0;
         editor.Maximum = upper ? 100 : high;
         editor.Value = upper ? high : low;
-        var read = EmberControls.PopoverLabel($"{editor.Value:0}%", palette.Text, 12, true);
-        editor.ValueChanged += (_, args) => read.Text = $"{args.NewValue:0}%";
+        var read = EmberControls.PopoverLabel(FormatValue(editor.Value), palette.Text, 12, true);
+        editor.ValueChanged += (_, args) => read.Text = FormatValue(args.NewValue);
         var apply = EmberControls.Button(palette, "Apply", $"ApplyLimit-{channel}-{direction}");
         var flyout = new Flyout
         {

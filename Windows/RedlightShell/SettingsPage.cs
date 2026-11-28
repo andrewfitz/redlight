@@ -5,7 +5,6 @@ using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
 
 namespace RedlightShell;
 
@@ -20,6 +19,8 @@ internal sealed partial class SettingsPage : StackPanel
     private readonly Dictionary<SettingsDraftKey, object> drafts;
     private readonly string? displayKey;
     private readonly Microsoft.UI.WindowId? owner;
+    private readonly Action<bool, Action> navigate;
+    private readonly Action? settleNavigation;
     private JsonElement status;
     private string section = "";
     private bool openedFromControls;
@@ -38,7 +39,7 @@ internal sealed partial class SettingsPage : StackPanel
 
     public SettingsPage(EmberPalette palette, Func<object, Func<bool>?, Task<string?>> send, Action back,
         Func<Task> reconnect, Dictionary<SettingsDraftKey, object> drafts, string? displayKey = null,
-        Microsoft.UI.WindowId? owner = null)
+        Microsoft.UI.WindowId? owner = null, Action<bool, Action>? navigate = null, Action? settleNavigation = null)
     {
         this.palette = palette;
         this.send = send;
@@ -47,6 +48,8 @@ internal sealed partial class SettingsPage : StackPanel
         this.drafts = drafts;
         this.displayKey = displayKey;
         this.owner = owner;
+        this.navigate = navigate ?? ((_, change) => change());
+        this.settleNavigation = settleNavigation;
         Spacing = 12;
         Render();
     }
@@ -68,15 +71,23 @@ internal sealed partial class SettingsPage : StackPanel
             return;
 
         var goingBack = key.Length == 0;
-        if (!goingBack)
-            returnFocusId = $"Settings-{key}";
+        void Change()
+        {
+            if (!goingBack)
+                returnFocusId = $"Settings-{key}";
 
-        section = key;
-        openedFromControls = direct;
-        message = null;
-        Render(moveFocus: true, navigation: goingBack ? -1 : 1);
-        if (goingBack)
-            returnFocusId = null;
+            section = key;
+            openedFromControls = direct;
+            message = null;
+            Render(moveFocus: true, navigation: goingBack ? -1 : 1);
+            if (goingBack)
+                returnFocusId = null;
+        }
+
+        if (IsLoaded)
+            navigate(!goingBack, Change);
+        else
+            Change();
     }
 
     private void Render(bool moveFocus = false, int navigation = 0)
@@ -206,7 +217,6 @@ internal sealed partial class SettingsPage : StackPanel
                 FindControl(this, focusedId)?.StartBringIntoView();
             else
                 headingRow.StartBringIntoView();
-            SlideIn(navigation);
         }
 
         if (moveFocus || focusedId is not null)
@@ -251,6 +261,7 @@ internal sealed partial class SettingsPage : StackPanel
 
     private void NavigateBack()
     {
+        settleNavigation?.Invoke();
         if (section == "" || openedFromControls)
             back();
         else
@@ -385,28 +396,6 @@ internal sealed partial class SettingsPage : StackPanel
         EmberControls.Column(row, text, 0);
         EmberControls.Column(row, control, 1);
         return row;
-    }
-
-    private void SlideIn(int direction)
-    {
-        if (!new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
-            return;
-
-        var transform = new TranslateTransform();
-        RenderTransform = transform;
-        var storyboard = new Storyboard();
-        var slide = new DoubleAnimation
-        {
-            From = 44 * direction,
-            To = 0,
-            Duration = new Duration(TimeSpan.FromMilliseconds(180)),
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            EnableDependentAnimation = true,
-        };
-        Storyboard.SetTarget(slide, transform);
-        Storyboard.SetTargetProperty(slide, "X");
-        storyboard.Children.Add(slide);
-        storyboard.Begin();
     }
 
     private TextBlock Body(string text)
