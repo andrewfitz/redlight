@@ -450,8 +450,10 @@ function Test-TrayFilteredPixels($Form, $Report) {
 
     function Click-Master($Popup) {
         $button = (Wait-Control $Popup 'Master').Current.BoundingRectangle
-        Assert-True ([RedlightAcceptance.Native]::ClickProcess($Popup.Current.ProcessId,
-            [int]($button.Left+$button.Width/2),[int]($button.Top+$button.Height/2))) 'The popup must receive the physical master-switch click over the topmost fixture.'
+        $clickX = [int]($button.Left+$button.Width/2)
+        $clickY = [int]($button.Top+$button.Height/2)
+        Assert-True ($overlap.Bounds.Contains($clickX,$clickY)) 'The tested switch must overlap the topmost fixture.'
+        Assert-True ([RedlightAcceptance.Native]::ClickProcess($Popup.Current.ProcessId,$clickX,$clickY)) 'The popup must receive the physical master-switch click over the topmost fixture.'
     }
 
     $state = Invoke-Redlight @('off')
