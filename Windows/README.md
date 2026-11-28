@@ -10,6 +10,8 @@ On first launch, turn on a display and choose **Manual → Warm** to see the eff
 
 In **Auto**, choose a location in Settings. You can enter coordinates or ask Windows for device location. Set **Deepest by** or **Clear by** if the schedule should accommodate your sleep times. The Windows host calls the same Swift routines as the Mac app for the sun position, bedtime and wake ramps, and learned settings.
 
+When Saturation is off, press and hold its slider to preview a change on a supported display. Releasing the slider restores the previous output. In Auto, drag either end of a channel’s range to adjust its limits. When the limits meet, drag left or right to reopen the range, or focus the marker and press Enter to edit it.
+
 ### Keyboard shortcuts
 
 Open **Settings → Keyboard shortcuts** to record a binding or apply the suggested shortcuts. Tap your Pause shortcut to pause or resume. Hold it to peek at the original screen until you release it. Hold a Color Temp or White Point adjustment shortcut to repeat it. The on-screen indicator shows the new value.
@@ -69,7 +71,7 @@ Redlight uses the per-display compositor automatically for saturation and invers
 
 ### Tested configurations for 2.0.0
 
-The notification-area packages built from `e11ef2b` ran on Windows 11 Pro 24H2, build 26100.9711. The guest used one Generic Non-PnP Monitor with the Red Hat VirtIO GPU DOD controller, driver 22.7.38.43.
+The notification-area packages built from `63f6140` passed interactive tests on Windows 11 Pro 24H2, build 26100.9711. The guest used one Generic Non-PnP Monitor with the Red Hat VirtIO GPU DOD controller, driver 22.7.38.43.
 
 | Configuration | Observed result |
 | --- | --- |
