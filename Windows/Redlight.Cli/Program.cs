@@ -26,6 +26,9 @@ try
     if (CommandLine.IsEmergencyReset(arguments))
         return CliEmergencyReset.Print(CliEmergencyReset.Run(), json);
 
+    if (arguments is ["diagnostics"] or ["self-test"])
+        return await CliDiagnostics.RunAsync(arguments[0], json);
+
     if (arguments is ["update"] or ["update", "--open"])
         return await CliUpdates.RunAsync(arguments.Length == 2, json);
     if (arguments is ["popover"] or ["show"])
@@ -54,7 +57,7 @@ catch (ArgumentException error)
 {
     return Failed("invalidInput", error.Message, 1);
 }
-catch (Exception error) when (error is IOException or TimeoutException or InvalidOperationException or
+catch (Exception error) when (error is IOException or InvalidDataException or TimeoutException or InvalidOperationException or
     UnauthorizedAccessException or PlatformNotSupportedException or JsonException)
 {
     var code = error is TimeoutException or FileNotFoundException or HostDesktopInUseException ? "unreachable" : "system";

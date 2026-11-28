@@ -47,13 +47,16 @@ public sealed partial class ProductEngine : IDisposable
         RefreshCore();
     }
 
-    public ProductStatus Snapshot()
+    public ProductStatus Snapshot() => Snapshot(refresh: true);
+
+    public ProductStatus Snapshot(bool refresh)
     {
         lock (gate)
         {
             if (disposed)
                 return new() { Running = false };
-            RefreshCore();
+            if (refresh)
+                RefreshCore();
             return SnapshotCore();
         }
     }

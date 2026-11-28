@@ -13,6 +13,7 @@ public static class CommandLine
           color <up|down> [step] | whitepoint <up|down> [step]
           saturation <up|down> [step] | saturation <on|off|toggle>
           reset <color|whitepoint>
+          diagnostics | self-test          Inspect the running host without changing display state
           reset --force                      Emergency reset of active SDR gamma ramps
           preset [save] <day|warm|sunset|night|late>
           adaptive <on|off|toggle>

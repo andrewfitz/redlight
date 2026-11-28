@@ -22,6 +22,8 @@ AssertThrows<ArgumentException>(() => CommandLine.Parse(["saturation", "NaN"]));
 AssertThrows<ArgumentException>(() => CommandLine.Parse(["pause", "1441"]));
 AssertThrows<ArgumentException>(() => CommandLine.Parse(["location", "180", "0"]));
 
+await CliDiagnosticsTests.RunAsync();
+
 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
 var token = deadline.Token;
 using (var stream = new MemoryStream())

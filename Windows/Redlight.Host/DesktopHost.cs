@@ -291,6 +291,7 @@ internal sealed partial class DesktopHost : IDisposable
                 var name = CommandName(command);
                 var reply = name switch
                 {
+                    "diagnostics" => new CommandReply(true, engine.Snapshot(refresh: false)),
                     "hotkeys" => new CommandReply(true, engine.Snapshot()),
                     "setHotkeys" => ChangeHotkeys(command),
                     "setHotkey" => ChangeHotkeys(command, single: true),
@@ -305,7 +306,7 @@ internal sealed partial class DesktopHost : IDisposable
                 byte[] payload = Encode(reply);
                 if (exit)
                     quitting = true;
-                else if (name is not ("status" or "displayList" or "appsList" or "hotkeys"))
+                else if (name is not ("status" or "displayList" or "appsList" or "hotkeys" or "diagnostics"))
                     RequestRefresh();
                 return new(payload, exit ? StopHost : null);
             }

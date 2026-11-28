@@ -31,6 +31,19 @@ Run these examples in PowerShell from the installed or extracted folder. An inst
 
 The CLI, panel, tray, and global shortcuts control a single background host in your desktop session. Preferences live in `%LOCALAPPDATA%\Redlight\State`. To upgrade, run setup from a freshly extracted ZIP. To uninstall, use Windows **Settings → Apps → Installed apps**. Uninstall preserves your preferences.
 
+### Diagnostics and self-test
+
+Run these commands from the same folder as the Redlight copy you’re checking.
+
+```powershell
+.\redlight.exe diagnostics --json
+.\redlight.exe self-test --json
+```
+
+Both commands check Windows and .NET versions, package architecture, the local desktop, and the running host’s protocol and display reports. They also include graphics adapter names and driver versions when Windows exposes them. The report uses display numbers and model names and omits device paths, account identifiers, app rules, and location. Both commands leave display effects and settings alone and work with the host closed. Open Redlight first to include host and display status.
+
+Diagnostics writes the report to standard output and returns exit code 0 when the report was produced, including when a check failed. Self-test returns 0 when the checks pass or 2 if any check fails. The display check requires an active local display source and at least one display with reported color and white point capability. A display can be idle or have some optional features unavailable and still pass. The checks do not exercise rendering or test restoration. Omit `--json` for a human-readable report.
+
 ### Emergency display reset
 
 If an SDR gamma ramp makes the desktop unreadable, press **Windows+R**, enter `"%LOCALAPPDATA%\Programs\Redlight\redlight.exe" reset --force`, and press **Enter**. For a portable copy, use the full path to the extracted `redlight.exe`.

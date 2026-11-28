@@ -166,6 +166,10 @@ static void RulesAndPause(string path)
         clock.Advance(TimeSpan.FromSeconds(2));
         Check(engine.Snapshot().Peeking, "Peek lease renewal did not extend the hold.");
         clock.Advance(TimeSpan.FromSeconds(2));
+        var beforeDiagnostics = output.Effects;
+        var diagnostics = engine.Snapshot(refresh: false);
+        Check(diagnostics.Peeking && ReferenceEquals(beforeDiagnostics, output.Effects),
+            "A diagnostics snapshot applied a display effect after the Peek lease expired.");
         Check(!engine.Snapshot().Peeking, "Peek lease failed to expire without a client.");
         var pause = Send(engine, """{"v":9,"command":{"pauseFor":{"_0":{"minutes":{"_0":2}}}}}""");
         Check(!pause.On && pause.Enabled && pause.PausedUntil == clock.GetUtcNow().AddMinutes(2),
