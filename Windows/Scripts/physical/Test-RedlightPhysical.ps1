@@ -90,4 +90,15 @@ try {
     foreach ($name in $backendVariables) {
         [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], 'Process')
     }
+    $records = foreach ($file in 'inventory.json', 'product.json', 'failure.txt') {
+        $path = Join-Path $run.FullName $file
+        if (Test-Path -LiteralPath $path -PathType Leaf) { $path }
+    }
+    $resultsZip = Join-Path $run.FullName "Redlight-results-$runName.zip"
+    try {
+        Compress-Archive -LiteralPath $records -DestinationPath $resultsZip -ErrorAction Stop
+        Write-Host "Results file: $resultsZip"
+    } catch {
+        Write-Warning "Could not bundle the results. The records are in $($run.FullName)."
+    }
 }
