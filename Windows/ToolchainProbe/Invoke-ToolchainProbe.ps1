@@ -5,19 +5,31 @@ param(
     [string] $Architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant(),
     [ValidateRange(1, 100)]
     [int] $Samples = 5,
-    [string] $BuildDirectory = (Join-Path $PSScriptRoot '../../.build/windows-toolchain-probe')
+    [string] $BuildDirectory = (Join-Path $PSScriptRoot '../../.build/windows-toolchain-probe'),
+    [string] $RuntimeDirectory
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 function Invoke-Captured {
-    param([string] $Program, [string[]] $Arguments)
+    param(
+        [string] $Program,
+        [string[]] $Arguments,
+        [string] $SearchPath,
+        [switch] $AuditModules
+    )
     $start = [System.Diagnostics.ProcessStartInfo]::new($Program)
-    $start.WorkingDirectory = $buildPath
+    $start.WorkingDirectory = Split-Path -Parent $Program
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    $start.RedirectStandardInput = $AuditModules
+    if ($SearchPath) {
+        $start.Environment['PATH'] = $SearchPath
+    } else {
+        $start.WorkingDirectory = $buildPath
+    }
     foreach ($argument in $Arguments) {
         $start.ArgumentList.Add($argument)
     }
@@ -25,17 +37,35 @@ function Invoke-Captured {
     $timer = [System.Diagnostics.Stopwatch]::StartNew()
     $process = [System.Diagnostics.Process]::Start($start)
     try {
-        $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
-        $process.WaitForExit()
+        $firstLine = ''
+        $modulePaths = @()
+        if ($AuditModules) {
+            $firstLine = $process.StandardOutput.ReadLineAsync().WaitAsync(
+                [TimeSpan]::FromSeconds(60)
+            ).GetAwaiter().GetResult()
+            if ($firstLine -and !$process.HasExited) {
+                $modulePaths = @($process.Modules | ForEach-Object FileName)
+            }
+            $process.StandardInput.Close()
+        }
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        if (!$process.WaitForExit(120000)) {
+            throw "Process timed out: $Program"
+        }
         $timer.Stop()
         [pscustomobject]@{
             ExitCode = $process.ExitCode
-            Output = $stdout.GetAwaiter().GetResult().Trim()
+            Output = ($firstLine + "`n" + $stdout.GetAwaiter().GetResult()).Trim()
             ErrorOutput = $stderr.GetAwaiter().GetResult().Trim()
             ElapsedMilliseconds = [Math]::Round($timer.Elapsed.TotalMilliseconds, 3)
+            ModulePaths = $modulePaths
         }
     } finally {
+        if (!$process.HasExited) {
+            $process.Kill()
+            $process.WaitForExit()
+        }
         $process.Dispose()
     }
 }
@@ -68,9 +98,10 @@ function Assert-Probe {
     param(
         [string[]] $Arguments = @(),
         [int] $ExitCode = 0,
-        [string] $Stage = 'query'
+        [string] $Stage = 'query',
+        [switch] $AuditModules
     )
-    $invocation = Invoke-Captured $probePath $Arguments
+    $invocation = Invoke-Captured $probePath $Arguments -SearchPath $systemPath -AuditModules:$AuditModules
     try {
         $status = ConvertFrom-Json -InputObject $invocation.Output -AsHashtable
     } catch {
@@ -79,13 +110,47 @@ function Assert-Probe {
     if ($invocation.ExitCode -ne $ExitCode -or $status.ok -ne ($ExitCode -eq 0) -or $status.stage -ne $Stage -or $invocation.ErrorOutput) {
         throw "Unexpected probe result ($($invocation.ExitCode)): $($invocation.Output)`n$($invocation.ErrorOutput)"
     }
-    [pscustomobject]@{ Status = $status; ElapsedMilliseconds = $invocation.ElapsedMilliseconds }
+    [pscustomobject]@{
+        Status = $status
+        ElapsedMilliseconds = $invocation.ElapsedMilliseconds
+        ModulePaths = $invocation.ModulePaths
+    }
+}
+
+function Find-SwiftRuntime {
+    param([string] $Compiler, [string] $VersionOutput)
+    $version = [regex]::Match($VersionOutput, '(?i)Swift version (\d+\.\d+(?:\.\d+)?)')
+    if ($version.Success) {
+        $directory = (Get-Item -LiteralPath $Compiler).Directory
+        while ($directory) {
+            $candidate = Join-Path $directory.FullName "Runtimes/$($version.Groups[1].Value)/usr/bin"
+            if (Test-Path -LiteralPath (Join-Path $candidate 'swiftCore.dll') -PathType Leaf) {
+                return $candidate
+            }
+            $directory = $directory.Parent
+        }
+    }
+    throw 'Could not find the matching installed Swift runtime. Pass -RuntimeDirectory with the versioned Runtimes/<version>/usr/bin path.'
+}
+
+function Get-FileManifest {
+    param([string] $Directory)
+    Get-ChildItem -LiteralPath $Directory -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
+        [pscustomobject][ordered]@{
+            name = [IO.Path]::GetRelativePath($Directory, $_.FullName)
+            bytes = $_.Length
+            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+        }
+    }
 }
 
 if (!$IsWindows) { throw 'The toolchain probe requires Windows.' }
 $hostArchitecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($hostArchitecture -ne $Architecture.ToLowerInvariant()) {
     throw "Native verification requires $Architecture Windows. This host reports $hostArchitecture."
+}
+if ([System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString() -ne $Architecture) {
+    throw "Use native $Architecture PowerShell to inspect loaded modules."
 }
 $developerTarget = $env:VSCMD_ARG_TGT_ARCH
 if ($developerTarget -eq 'amd64') { $developerTarget = 'x64' }
@@ -105,18 +170,47 @@ $swift = (Get-Command swiftc.exe -CommandType Application | Select-Object -First
 $buildRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BuildDirectory)
 $buildPath = Join-Path $buildRoot "$Architecture-$([Guid]::NewGuid().ToString('N'))"
 $null = New-Item -ItemType Directory -Path $buildPath -Force
-$probePath = Join-Path $buildPath 'Probe.exe'
-$dllPath = Join-Path $buildPath 'RedlightProbe.dll'
+$compiledProbe = Join-Path $buildPath 'Probe.exe'
+$compiledDLL = Join-Path $buildPath 'RedlightProbe.dll'
 $moduleCache = Join-Path $buildPath 'module-cache'
 $swiftVersion = (Invoke-Compiler $swift @('--version')).Output
-$null = Invoke-Compiler $cl @('/nologo', '/W4', '/WX', '/O2', '/MT', '/LD', (Join-Path $PSScriptRoot 'Probe.c'), '/link', "/OUT:$dllPath", 'Kernel32.lib')
-$null = Invoke-Compiler $swift @('-O', '-target', $swiftTarget, '-module-cache-path', $moduleCache, (Join-Path $PSScriptRoot 'Probe.swift'), '-lKernel32', '-o', $probePath)
+$null = Invoke-Compiler $cl @('/nologo', '/W4', '/WX', '/O2', '/MT', '/LD', (Join-Path $PSScriptRoot 'Probe.c'), '/link', "/OUT:$compiledDLL", 'Kernel32.lib')
+$null = Invoke-Compiler $swift @('-O', '-target', $swiftTarget, '-module-cache-path', $moduleCache, (Join-Path $PSScriptRoot 'Probe.swift'), '-lKernel32', '-o', $compiledProbe)
 
-$exeMachine = Get-PeMachine $probePath
-$dllMachine = Get-PeMachine $dllPath
+$exeMachine = Get-PeMachine $compiledProbe
+$dllMachine = Get-PeMachine $compiledDLL
 if ($exeMachine -ne $expectedMachine -or $dllMachine -ne $expectedMachine) {
     throw "PE machine mismatch. Expected $expectedMachine, executable $exeMachine, DLL $dllMachine."
 }
+
+$runtimeRoot = if ($RuntimeDirectory) {
+    (Resolve-Path -LiteralPath $RuntimeDirectory).ProviderPath
+} else {
+    Find-SwiftRuntime $swift $swiftVersion
+}
+$coreMachine = Get-PeMachine (Join-Path $runtimeRoot 'swiftCore.dll')
+if ($coreMachine -ne $expectedMachine) {
+    throw "Swift runtime PE machine mismatch. Expected $expectedMachine, swiftCore.dll $coreMachine."
+}
+$installedRuntimeFiles = @(Get-FileManifest $runtimeRoot)
+# The installed runtime also ships tools such as plutil.exe. Keep DLLs, data
+# and notices in the package, and report the tools and build files separately.
+$excludedExtensions = @('.exe', '.pdb', '.lib', '.exp', '.obj')
+$runtimeFiles = @($installedRuntimeFiles | Where-Object { [IO.Path]::GetExtension($_.name) -notin $excludedExtensions })
+$excludedRuntimeFiles = @($installedRuntimeFiles | Where-Object { [IO.Path]::GetExtension($_.name) -in $excludedExtensions })
+$appDirectory = Join-Path $buildPath 'app'
+$null = New-Item -ItemType Directory -Path $appDirectory
+foreach ($file in $runtimeFiles) {
+    $destination = Join-Path $appDirectory $file.name
+    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+    Copy-Item -LiteralPath (Join-Path $runtimeRoot $file.name) -Destination $destination
+}
+$runtimeZip = Join-Path $buildPath 'swift-runtime.zip'
+[IO.Compression.ZipFile]::CreateFromDirectory($appDirectory, $runtimeZip, [IO.Compression.CompressionLevel]::Optimal, $false)
+Copy-Item -LiteralPath $compiledProbe, $compiledDLL -Destination $appDirectory
+$probePath = Join-Path $appDirectory 'Probe.exe'
+$dllPath = Join-Path $appDirectory 'RedlightProbe.dll'
+$systemPath = "$env:SystemRoot\System32;$env:SystemRoot"
 
 $measurements = @(
     for ($index = 0; $index -lt $Samples; $index++) {
@@ -130,6 +224,30 @@ $measurements = @(
         $success.ElapsedMilliseconds
     }
 )
+
+$audit = Assert-Probe -Arguments @('--audit-runtime') -AuditModules
+if ($audit.Status.localizedMonth -cne 'janvier' -or !$audit.ModulePaths) {
+    throw 'Runtime audit failed to observe French date formatting and the live process modules.'
+}
+$windowsRoot = [IO.Path]::GetFullPath($env:SystemRoot).TrimEnd('\')
+$windowsModuleDirectories = @($windowsRoot, (Join-Path $windowsRoot 'System32'), (Join-Path $windowsRoot 'System32/downlevel'))
+$windowsSideBySide = (Join-Path $windowsRoot 'WinSxS') + '\'
+$appPrefix = [IO.Path]::GetFullPath($appDirectory).TrimEnd('\') + '\'
+$appModules = @($audit.ModulePaths | Where-Object { $_.StartsWith($appPrefix, [StringComparison]::OrdinalIgnoreCase) })
+$systemModules = @($audit.ModulePaths | Where-Object {
+    (Split-Path -Parent $_) -in $windowsModuleDirectories -or
+    $_.StartsWith($windowsSideBySide, [StringComparison]::OrdinalIgnoreCase)
+})
+$unexpectedModules = @($audit.ModulePaths | Where-Object { $_ -notin $appModules -and $_ -notin $systemModules })
+if ($unexpectedModules) {
+    throw "Standalone probe loaded modules outside its folder and Windows: $unexpectedModules"
+}
+$loadedRuntimeNames = @($appModules | ForEach-Object { [IO.Path]::GetRelativePath($appDirectory, $_) })
+$loadedRuntimeFiles = @($runtimeFiles | Where-Object { $_.name -in $loadedRuntimeNames })
+if ('swiftCore.dll' -notin $loadedRuntimeNames -or !($loadedRuntimeFiles.name -match '^Foundation.*\.dll$')) {
+    throw "Missing app-local Swift core or Foundation modules in audit: $loadedRuntimeNames"
+}
+$internationalizationFiles = @($runtimeFiles | Where-Object { $_.name -match '(?i)icu|FoundationInternationalization' })
 
 $invalid = (Assert-Probe -Arguments @('--abi-version', 'invalid') -ExitCode 1 -Stage 'arguments').Status
 $missing = (Assert-Probe -Arguments @('--dll', (Join-Path $buildPath 'missing.dll')) -ExitCode 2 -Stage 'load').Status
@@ -159,4 +277,23 @@ if ($missing.win32Error -ne 126 -or $wrongSymbol.win32Error -ne 127 -or
         unsupportedABI = $wrongAbi
     }
     freshProcessMilliseconds = $measurements
-} | ConvertTo-Json -Depth 6
+    timingScope = 'Minimal app-local probe after staging, Process.Start through exit in a fresh process; Windows boot and filesystem cache uncontrolled'
+    runtime = [ordered]@{
+        sourceDirectory = $runtimeRoot
+        appDirectory = $appDirectory
+        method = 'App-local Swift runtime libraries and data from installed redistributable; child PATH limited to Windows'
+        installedRuntimeBytes = [long](($installedRuntimeFiles | Measure-Object -Property bytes -Sum).Sum ?? 0)
+        excludedRuntimeBytes = [long](($excludedRuntimeFiles | Measure-Object -Property bytes -Sum).Sum ?? 0)
+        excludedRuntimeFiles = $excludedRuntimeFiles
+        uncompressedBytes = [long](($runtimeFiles | Measure-Object -Property bytes -Sum).Sum ?? 0)
+        zipBytes = (Get-Item -LiteralPath $runtimeZip).Length
+        zipPath = $runtimeZip
+        loadedAppLocalBytes = [long](($loadedRuntimeFiles | Measure-Object -Property bytes -Sum).Sum ?? 0)
+        internationalizationPayloadBytes = [long](($internationalizationFiles | Measure-Object -Property bytes -Sum).Sum ?? 0)
+        internationalizationPayloadFiles = $internationalizationFiles
+        localizedMonth = $audit.Status.localizedMonth
+        runtimeFiles = $runtimeFiles
+        loadedAppLocalRuntimeFiles = $loadedRuntimeFiles
+        loadedWindowsModules = @($systemModules | Sort-Object)
+    }
+} | ConvertTo-Json -Depth 8

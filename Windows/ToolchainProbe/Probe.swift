@@ -6,6 +6,14 @@ typealias Query = @convention(c) (
     UnsafeMutablePointer<UInt32>
 ) -> UInt32
 
+#if arch(arm64)
+let compiledMachine: UInt16 = 0xAA64 // IMAGE_FILE_MACHINE_ARM64
+#elseif arch(x86_64)
+let compiledMachine: UInt16 = 0x8664 // IMAGE_FILE_MACHINE_AMD64
+#else
+#error("The toolchain probe supports ARM64 and x64.")
+#endif
+
 struct ProbeStatus: Encodable {
     let ok: Bool
     let stage: String
@@ -15,17 +23,19 @@ struct ProbeStatus: Encodable {
     let processMachine: UInt16?
     let nativeMachine: UInt16?
     let effectiveProcessMachine: UInt16?
+    let localizedMonth: String?
 }
 
 func emit(
     _ stage: String, exitCode: UInt32, abiVersion: UInt32? = nil,
     abiStatus: UInt32? = nil, win32Error: UInt32? = nil,
-    processMachine: UInt16? = nil, nativeMachine: UInt16? = nil
+    processMachine: UInt16? = nil, nativeMachine: UInt16? = nil, localizedMonth: String? = nil
 ) -> UInt32 {
     let result = ProbeStatus(
         ok: exitCode == 0, stage: stage, abiVersion: abiVersion, abiStatus: abiStatus,
         win32Error: win32Error, processMachine: processMachine, nativeMachine: nativeMachine,
-        effectiveProcessMachine: processMachine == 0 ? nativeMachine : processMachine
+        effectiveProcessMachine: abiStatus == 0 ? compiledMachine : processMachine,
+        localizedMonth: localizedMonth
     )
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
@@ -55,8 +65,13 @@ func run() -> UInt32 {
     var arguments = CommandLine.arguments.dropFirst()
     var dllOverride: String?
     var abiVersion: UInt32 = 1
+    var auditRuntime = false
 
     while let option = arguments.popFirst() {
+        if option == "--audit-runtime" {
+            auditRuntime = true
+            continue
+        }
         guard let value = arguments.popFirst() else {
             return emit("arguments", exitCode: 1)
         }
@@ -106,10 +121,24 @@ func run() -> UInt32 {
     var nativeMachine = UInt16.max
     var win32Error = UInt32.max
     let status = query(abiVersion, &processMachine, &nativeMachine, &win32Error)
-    return emit(
+    var localizedMonth: String?
+    if auditRuntime, status == 0 {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "fr_FR")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "MMMM"
+        localizedMonth = formatter.string(from: Date(timeIntervalSince1970: 0))
+    }
+    let exitCode = emit(
         "query", exitCode: status == 0 ? 0 : 4, abiVersion: abiVersion, abiStatus: status,
-        win32Error: win32Error, processMachine: processMachine, nativeMachine: nativeMachine
+        win32Error: win32Error, processMachine: processMachine, nativeMachine: nativeMachine,
+        localizedMonth: localizedMonth
     )
+    if auditRuntime, exitCode == 0 {
+        // Keep the DLL and runtime loaded until the caller finishes inspecting the process.
+        _ = readLine()
+    }
+    return exitCode
 }
 
 ExitProcess(run())
