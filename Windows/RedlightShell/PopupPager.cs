@@ -24,6 +24,7 @@ internal sealed class PopupPager : Grid
     private Visual? movingFooter;
     private Visual? viewport;
     private CompositionClip? previousClip;
+    private CompositionScopedBatch? motionBatch;
 
     internal StackPanel Body { get; } = new();
     internal bool IsCapturing => pendingSwap is not null;
@@ -101,12 +102,12 @@ internal sealed class PopupPager : Grid
         viewportHeight.InsertKeyFrame(0, new Vector2((float)width, (float)oldHeight));
         viewportHeight.InsertKeyFrame(1, bounds.Size, easing);
 
-        var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
-        batch.Completed += (_, _) =>
+        var batch = motionBatch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        batch.Completed += (_, _) => DispatcherQueue.TryEnqueue(() =>
         {
             if (generation == request)
                 Finish();
-        };
+        });
         try
         {
             bounds.StartAnimation("Size", viewportHeight);
@@ -123,6 +124,7 @@ internal sealed class PopupPager : Grid
     {
         bool wasSliding = IsSliding;
         generation++;
+        motionBatch = null;
         overlay.Children.Clear();
         if (viewport is not null)
         {
