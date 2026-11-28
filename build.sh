@@ -148,7 +148,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
     <key>NSHumanReadableCopyright</key>
-    <string>© ${YEAR} Andrew Fitzgerald. All rights reserved.</string>
+    <string>© ${YEAR} Andrew Fitzgerald. PolyForm Shield License 1.0.0.</string>
     <key>CFBundleVersion</key>
     <string>${BUILD_NUMBER}</string>
     <key>CFBundleShortVersionString</key>

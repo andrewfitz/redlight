@@ -26,7 +26,7 @@ screen's true colours (see [Screenshots, recordings and screen sharing](#screens
 
 ## tl;dr
 
-Free open source blue light filter mac app that:
+Free, source-available blue light filter mac app that:
 - goes total red (way past Night Shift limits)
 - white point reduction (dim without flickering)
 - b&w grayscale and saturation control
@@ -523,4 +523,7 @@ metadata, versions, extension entry point, entitlements and code signatures.
 
 ## License
 
-All rights reserved.
+[PolyForm Shield 1.0.0](LICENSE.md). Use Redlight for anything, at home or at work, and change
+it for yourself or to contribute back. What it does not allow is using it, or its code, to
+provide a product that competes with it: selling copies, or shipping a clone or rebrand, paid
+or free.
