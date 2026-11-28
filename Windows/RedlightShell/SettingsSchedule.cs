@@ -118,7 +118,7 @@ internal sealed partial class SettingsPage
                 {
                     var description = summary.FirstOrDefault(text => text?.StartsWith(label, StringComparison.Ordinal) == true)
                         ?? "So far your settings match Auto's own.";
-                    if (LearningChart(Field(learning, property), label, description) is { } chart)
+                    if (LearningChart(Field(learning, property), property, label, description) is { } chart)
                     {
                         parent.Children.Add(chart);
                         chartCount++;
@@ -172,7 +172,7 @@ internal sealed partial class SettingsPage
                 () => new { command = "learn", value = "restore" }));
     }
 
-    private FrameworkElement? LearningChart(JsonElement shape, string label, string description)
+    private FrameworkElement? LearningChart(JsonElement shape, string id, string label, string description)
     {
         var learned = Items(shape, "learned").Select(item => item.GetDouble()).ToArray();
         var plain = Items(shape, "plain").Select(item => item.GetDouble()).ToArray();
@@ -219,10 +219,26 @@ internal sealed partial class SettingsPage
         title.VerticalAlignment = VerticalAlignment.Center;
         EmberControls.Column(row, title, 0);
         EmberControls.Column(row, canvas, 1);
-        AutomationProperties.SetName(row, $"{label} through the day. {description}");
-        AutomationProperties.SetAccessibilityView(row, AccessibilityView.Content);
-        ToolTipService.SetToolTip(row, description);
-        return row;
+        AutomationProperties.SetAccessibilityView(title, AccessibilityView.Raw);
+        var chart = new LearningChartPanel();
+        chart.Children.Add(row);
+        AutomationProperties.SetName(chart, $"{label} through the day. {description}");
+        AutomationProperties.SetAutomationId(chart, $"LearningChart-{id}");
+        ToolTipService.SetToolTip(chart, description);
+        return chart;
+    }
+
+    private sealed class LearningChartPanel : StackPanel
+    {
+        protected override AutomationPeer OnCreateAutomationPeer() => new ChartPeer(this);
+
+        private sealed class ChartPeer(LearningChartPanel owner) : FrameworkElementAutomationPeer(owner)
+        {
+            protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Image;
+            protected override string GetClassNameCore() => nameof(LearningChartPanel);
+            protected override bool IsContentElementCore() => true;
+            protected override bool IsControlElementCore() => true;
+        }
     }
 
     private static readonly string[] LocationFields = ["LocationSource", "Latitude", "Longitude"];
