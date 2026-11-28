@@ -8,8 +8,10 @@ Portable use
 ------------
 Extract the entire ZIP and open RedlightShell.exe. Run .\redlight.exe
 from the same folder to use the command line. Keep the extracted files
-together. To stop the background host and restore its display changes,
-choose Quit from the tray or run .\redlight.exe quit.
+together. Click the sun icon in the Windows notification area to open
+the controls. Click it again, click outside the menu, or press Escape
+to dismiss it. The filter continues to run. To restore the displays
+and stop Redlight, choose Settings > Quit or run .\redlight.exe quit.
 
 Install or upgrade
 ------------------

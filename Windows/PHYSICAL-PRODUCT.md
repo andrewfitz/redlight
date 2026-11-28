@@ -1,6 +1,6 @@
 # Redlight physical AMD64 product check
 
-On a physical AMD or Intel PC with Windows 11 24H2 or newer, extract the qualification ZIP to a local folder. Keep the bundled Redlight product ZIP and its SHA256 sidecar next to the scripts. One monitor is sufficient. Start on the local, unlocked SDR desktop with Night light and other screen filters off. Note the monitor model, connection, HDR and Night light settings before testing. Quit any running Redlight from its tray menu, then double-click `Run-Redlight-Physical-Check.cmd` in the extracted folder. The window stays open to show the result.
+On a physical AMD or Intel PC with Windows 11 24H2 or newer, extract the qualification ZIP to a local folder. Keep the bundled Redlight product ZIP and its SHA256 sidecar next to the scripts. One monitor is sufficient. Start on the local, unlocked SDR desktop with Night light and other screen filters off. Note the monitor model, connection, HDR and Night light settings before testing. If Redlight is running, open its tray icon and select **Settings → Quit**, then double-click `Run-Redlight-Physical-Check.cmd` in the extracted folder. The window stays open to show the result.
 
 To run from a standard-user PowerShell window instead, open it in the extracted folder.
 
@@ -18,7 +18,7 @@ To test the experimental per-display compositor on this machine, run a separate 
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -Backend MonitorCompositor
 ```
 
-The terminal prints the run folder under `%LOCALAPPDATA%\Redlight-Physical-Evidence`. Keep `inventory.json`, `product.json` and `failure.txt` if present. The run retains the extracted package under `package` so a cleanup failure leaves the exact binaries available. After the test has quit, you can omit that subfolder when sharing evidence. Add a text file with the monitor details and what you saw before, during and after the run. If the desktop looks wrong after a failure, keep the evidence, use Redlight's Quit command from its tray icon if present, and restart Windows if the effect remains. Confirm the baseline before retrying.
+The terminal prints the run folder under `%LOCALAPPDATA%\Redlight-Physical-Evidence`. Keep `inventory.json`, `product.json` and `failure.txt` if present. The run retains the extracted package under `package` so a cleanup failure leaves the exact binaries available. After the test has quit, you can omit that subfolder when sharing evidence. Add a text file with the monitor details and what you saw before, during and after the run. If the desktop looks wrong after a failure, keep the evidence, open Redlight from its tray icon and choose **Quit** in Settings, and restart Windows if the effect remains. Confirm the baseline before retrying.
 
 A pass covers the tested portable package, OS, graphics driver, and desktop configuration. Installer and update behavior require separate tests. The swatch samples digital desktop pixels and, where applicable, gamma readback. Mark visible tint and restoration from your own observations. An optical match to macOS requires panel measurements. Physical ARM64, HDR, other display configurations, sleep or hot-plug, exclusive fullscreen, protected video and other capture paths need their own trials.
 

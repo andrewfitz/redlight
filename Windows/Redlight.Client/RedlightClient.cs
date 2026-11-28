@@ -187,5 +187,5 @@ public sealed class HostUnavailableException : IOException
 public sealed class HostDesktopInUseException : IOException
 {
     public HostDesktopInUseException() : base(
-        "Another Redlight profile already owns this desktop. Use Quit from its tray menu or run redlight quit from that profile, then try again.") { }
+        "Another Redlight profile already owns this desktop. Open its tray icon and choose Settings > Quit or run redlight quit from that profile, then try again.") { }
 }
