@@ -22,6 +22,8 @@ $lab = './out/display-lab-x64/Release/redlight-display-lab.exe'
 
 Both commands return the same read-only inventory. The inventory lists active DisplayConfig targets, connector types, source and target identifiers, clone groups, color mode, and DXGI metadata where a single output can be matched by desktop source and adapter LUID. Driver version and some other fields can be unavailable. A device path is the preferred Windows key. The fallback key is session-scoped, and adapter LUIDs, GDI source names and clone groups can change. EDID manufacturer and product IDs are model-level hints and can be shared by identical panels. Windows keys are independent of macOS display IDs.
 
+`system.processArchitecture` reports the compiled executable architecture. `system.nativeArchitecture` reports the native Windows architecture. The two raw machine codes from `IsWow64Process2` appear as `wow64ProcessMachine` and `wow64NativeMachine`, or as `null` if the query fails. A raw process machine code of zero can also occur when Windows on ARM runs an x64 executable.
+
 `unverified` means the output is eligible for an SDR probe based on inventory alone. `noHardwareRamp` is reported for recognized indirect, virtual, Miracast, or non-console outputs. Missing identifiers, unknown connectors, and HDR, wide-color, or unknown color mode block a probe. Clone targets use the same GDI source. Use the source name or display key from inventory as the selector.
 
 ```powershell

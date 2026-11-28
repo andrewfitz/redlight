@@ -51,6 +51,20 @@ const char* architecture(USHORT machine) {
     }
 }
 
+const char* compiled_architecture() {
+#if defined(_M_ARM64EC) || defined(__arm64ec__)
+    return "arm64ec";
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    return "arm64";
+#elif defined(_M_X64) || defined(__x86_64__)
+    return "x64";
+#elif defined(_M_IX86) || defined(__i386__)
+    return "x86";
+#else
+    return "unknown";
+#endif
+}
+
 void system_json(std::ostream& out) {
     auto version = OSVERSIONINFOW{};
     version.dwOSVersionInfoSize = sizeof(version);
@@ -60,8 +74,7 @@ void system_json(std::ostream& out) {
         ? reinterpret_cast<GetVersion>(GetProcAddress(module, "RtlGetVersion")) : nullptr;
     USHORT process_machine = IMAGE_FILE_MACHINE_UNKNOWN;
     USHORT native_machine = IMAGE_FILE_MACHINE_UNKNOWN;
-    IsWow64Process2(GetCurrentProcess(), &process_machine, &native_machine);
-    if (process_machine == IMAGE_FILE_MACHINE_UNKNOWN) process_machine = native_machine;
+    const bool machine_query_ok = IsWow64Process2(GetCurrentProcess(), &process_machine, &native_machine) != FALSE;
     out << "\"system\":{\"osVersion\":";
     if (rtl_get_version && rtl_get_version(&version) == 0) {
         out << "{\"major\":" << version.dwMajorVersion << ",\"minor\":" << version.dwMinorVersion
@@ -69,8 +82,14 @@ void system_json(std::ostream& out) {
     } else {
         out << "null";
     }
-    out << ",\"nativeArchitecture\":\"" << architecture(native_machine)
-        << "\",\"processArchitecture\":\"" << architecture(process_machine) << "\"}";
+    // Prism can return UNKNOWN for x64 on ARM64. The compiler target identifies the process ISA.
+    out << ",\"nativeArchitecture\":\"" << architecture(machine_query_ok ? native_machine : IMAGE_FILE_MACHINE_UNKNOWN)
+        << "\",\"processArchitecture\":" << json_string(compiled_architecture());
+    out << ",\"wow64ProcessMachine\":";
+    optional_number(out, machine_query_ok ? std::optional{process_machine} : std::nullopt);
+    out << ",\"wow64NativeMachine\":";
+    optional_number(out, machine_query_ok ? std::optional{native_machine} : std::nullopt);
+    out << '}';
 }
 
 void dxgi_json(std::ostream& out, const Display& display) {
