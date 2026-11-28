@@ -62,6 +62,17 @@ public static class DesktopPresence
 
     public static ForegroundApplicationInfo? ForegroundApplication() => ApplicationForWindow(ForegroundWindow());
 
+    public static bool HasProcessExited(uint processId)
+    {
+        const uint queryLimitedInformation = 0x1000;
+        const int invalidParameter = 87;
+        const uint stillActive = 259;
+        using var process = Native.OpenProcess(queryLimitedInformation, false, processId);
+        if (process.IsInvalid)
+            return Marshal.GetLastWin32Error() == invalidParameter;
+        return Native.GetExitCodeProcess(process, out var exitCode) && exitCode != stillActive;
+    }
+
     public static IReadOnlyList<ForegroundApplicationInfo> RunningApplications()
     {
         const uint owner = 4; // GW_OWNER

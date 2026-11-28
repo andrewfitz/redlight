@@ -111,7 +111,8 @@ internal static class Native
     [DllImport("user32")] internal static extern bool UnregisterPowerSettingNotification(nint handle);
     [DllImport("wtsapi32", SetLastError = true)] internal static extern bool WTSRegisterSessionNotification(nint window, uint flags);
     [DllImport("wtsapi32")] internal static extern bool WTSUnRegisterSessionNotification(nint window);
-    [DllImport("kernel32")] internal static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint process);
+    [DllImport("kernel32", SetLastError = true)] internal static extern SafeProcessHandle OpenProcess(uint access, bool inherit, uint process);
+    [DllImport("kernel32")] internal static extern bool GetExitCodeProcess(SafeProcessHandle process, out uint exitCode);
     [DllImport("kernel32", CharSet = Unicode, SetLastError = true)] internal static extern bool QueryFullProcessImageName(SafeProcessHandle process, uint flags, StringBuilder name, ref uint size);
     [DllImport("kernel32", CharSet = Unicode, ExactSpelling = true)] internal static extern int GetPackageFamilyName(SafeProcessHandle process, ref uint size, StringBuilder? name);
     [DllImport("user32", CharSet = Unicode)] internal static extern nint SendMessageTimeout(nint window, uint message, nuint wParam, string lParam, uint flags, uint timeout, out nuint result);
