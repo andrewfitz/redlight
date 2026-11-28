@@ -1115,6 +1115,7 @@ try {
         param($s) $s.activePreset -eq 'warm' -and $s.color.set -eq 63 -and $s.whitepoint.set -eq 79
     }
     $day = Wait-Control $window 'Preset-day'
+    $null = Wait-For 'The preset chooser returns to applying presets' { $day.Current.Name } { param($name) $name -eq 'Day' }
     $day.SetFocus()
     Invoke-Control $day
     $null = Wait-For 'Selecting Day retains the focused preset button' { $day.Current } {
