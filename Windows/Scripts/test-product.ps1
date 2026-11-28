@@ -1112,6 +1112,22 @@ try {
     Assert-True (!$learning.learning.enabled) 'The learned Auto switch did not turn off.'
     $learning = Invoke-Redlight @('learn', 'on')
     Assert-True $learning.learning.enabled 'The learned Auto switch did not turn on.'
+    $colorNudge = if ($learning.color.set -gt 50) { '25' } else { '75' }
+    $whiteNudge = if ($learning.whitepoint.set -gt 75) { '60' } else { '90' }
+    $null = Invoke-Redlight @('color', $colorNudge)
+    $null = Invoke-Redlight @('whitepoint', $whiteNudge)
+    $null = Wait-For 'Auto learned both channel adjustments' { (Invoke-Redlight @('status')).learning } {
+        param($model) $model.colorAnchors -gt 0 -and $model.whitepointAnchors -gt 0
+    }
+    Invoke-Control (Wait-Control $window 'OpenSettings')
+    $chartIds = [ordered]@{'Color temp'='LearningChart-colorShape'; 'White point'='LearningChart-whitepointShape'}
+    foreach ($channelName in $chartIds.Keys) {
+        $chart = Wait-Control $window $chartIds[$channelName]
+        Assert-Equal $chart.Current.ControlType.ProgrammaticName 'ControlType.Image' "$channelName learned chart role"
+        Assert-True ($chart.Current.Name -like "$channelName through the day. ?*") "$channelName learned chart summary"
+    }
+    $results.ui.learnedChartsAccessible = $true
+    Invoke-Control (Wait-Control $window 'SettingsBack')
     Invoke-Control (Wait-Control $window 'ModeManual')
     $null = Wait-For 'Window selects Manual mode' { Invoke-Redlight @('status') } { param($s) !$s.adaptive }
     Set-Slider $window 'Slider-color' 63
