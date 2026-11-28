@@ -31,3 +31,9 @@ Run the Windows validation workflow manually with `retain-symbols` enabled to ex
 Run `./Windows/Scripts/tests/test-package-symbols.ps1 -TestDirectory $testDirectory` with the .NET 10 SDK to check that the verifier rejects a same-named portable PDB from a different build.
 
 To exercise argument validation without a signing certificate, run `./Windows/Scripts/tests/test-package-signing.ps1 -TestDirectory $testDirectory`. On Windows, pass `-SignTool $signToolPath` to include the missing-certificate check.
+
+## Automatic updates
+
+Publish the signed product ZIP and its matching `<archive>.zip.psd1` together under the `v<version>` GitHub release. Packaging signs the updater and generates the signed PowerShell data file after closing the archive. The manifest records the final ZIP SHA-256, filename, architecture, and version. Keep the existing `.sha256` alongside these assets for manual verification.
+
+Automatic updates require the same trusted timestamped signing certificate on the installed shell, updater, and release manifest. Certificate rotation therefore requires an intermediate trust migration or a manual installation. Staging verifies the archive before reporting it ready. Installation locks and verifies the cached bytes before extraction, runs the signed installer, and leaves Redlight closed after Quit. The per-user temporary folder holds the staged download and installation workspace.

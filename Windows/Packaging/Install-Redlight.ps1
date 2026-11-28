@@ -2,7 +2,8 @@
 [CmdletBinding(SupportsShouldProcess)]
 param(
     [switch]$Uninstall,
-    [switch]$StartAtLogin
+    [switch]$StartAtLogin,
+    [switch]$AutomaticUpdate
 )
 
 Set-StrictMode -Version Latest
@@ -128,7 +129,8 @@ function Stop-InstalledRedlight {
     if ($runningHosts.Count -gt 0) {
         if (-not (Test-Path -LiteralPath $cliPath)) { throw 'Redlight is running and its CLI is missing.' }
         foreach ($runningHost in $runningHosts) { $null = $runningHost.Handle }
-        $start = [Diagnostics.ProcessStartInfo]::new($cliPath, 'quit')
+        $quit = if (Test-Path -LiteralPath (Join-Path $destination 'Update-Redlight.ps1')) { 'quit --maintenance' } else { 'quit' }
+        $start = [Diagnostics.ProcessStartInfo]::new($cliPath, $quit)
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
         $command = [Diagnostics.Process]::Start($start)
@@ -275,6 +277,9 @@ try {
             $version = (Get-Content -LiteralPath (Join-Path $stage 'VERSION') -Raw).Trim()
 
             if ($currentExists) {
+                if ($AutomaticUpdate -and [version]$version -le [version]([IO.File]::ReadAllText((Join-Path $destination 'VERSION')).Trim())) {
+                    throw 'The installed version has already reached or exceeded this update.'
+                }
                 $restart = Stop-InstalledRedlight
                 if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
                 [IO.Directory]::Move($destination, $backup)
@@ -308,7 +313,7 @@ try {
         }
         finally {
             if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-            if ($restart -and (Test-Path -LiteralPath $hostPath)) { Start-Process -FilePath $hostPath }
+            if ($restart -and !$AutomaticUpdate -and (Test-Path -LiteralPath $hostPath)) { Start-Process -FilePath $hostPath }
         }
         Write-Host "Redlight $version installed to $destination"
     }

@@ -63,6 +63,7 @@ $zipPath = Join-Path $output "$package.zip"
 $rootPath = Join-Path $output $package
 $symbolZip = Join-Path $output "$package-symbols.zip"
 $destinations = @($zipPath, $rootPath, "$zipPath.sha256")
+if ($SignRelease) { $destinations += "$zipPath.psd1" }
 if ($IncludeSymbols) { $destinations += $symbolZip }
 foreach ($destination in $destinations) {
     if (Test-Path -LiteralPath $destination) { throw "Output already exists: $destination" }
@@ -158,25 +159,20 @@ function New-SymbolBundle([string]$ProductArchiveHash) {
     [IO.Compression.ZipFile]::CreateFromDirectory($symbolStage, (Join-Path $work "$package-symbols.zip"))
 }
 
-function Add-ReleaseSignatures {
+function Add-ReleaseSignature([string]$Path) {
     $signingOptions = @('sign', '/s', 'My', '/sha1', $SigningCertificateThumbprint,
         '/fd', 'SHA256', '/tr', $TimestampServer.AbsoluteUri, '/td', 'SHA256')
     if ($SigningCertificateStoreLocation -eq 'LocalMachine') { $signingOptions += '/sm' }
 
-    $productFiles = @(Get-RelativeFiles $stage | Where-Object { $productBinaries.Contains($_) })
-    $productFiles += 'Install-Redlight.ps1'
-    foreach ($file in $productFiles) {
-        $path = Join-Path $stage $file
-        & $signToolPath @signingOptions $path
-        if ($LASTEXITCODE -ne 0) { throw "Signing or timestamping failed for $file (exit $LASTEXITCODE)." }
-        & $signToolPath verify /pa /all /tw $path
-        if ($LASTEXITCODE -ne 0) { throw "Signature or timestamp verification failed for $file (exit $LASTEXITCODE)." }
-        $signature = Get-AuthenticodeSignature -LiteralPath $path
-        if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
-            !$signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $SigningCertificateThumbprint -or
-            !$signature.TimeStamperCertificate) {
-            throw "Expected a trusted embedded signature from $SigningCertificateThumbprint and a trusted timestamp on $file."
-        }
+    & $signToolPath @signingOptions $path
+    if ($LASTEXITCODE -ne 0) { throw "Signing or timestamping failed for $path (exit $LASTEXITCODE)." }
+    & $signToolPath verify /pa /all /tw $path
+    if ($LASTEXITCODE -ne 0) { throw "Signature or timestamp verification failed for $path (exit $LASTEXITCODE)." }
+    $signature = Get-AuthenticodeSignature -LiteralPath $path
+    if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
+        !$signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $SigningCertificateThumbprint -or
+        !$signature.TimeStamperCertificate) {
+        throw "Expected a trusted embedded signature from $SigningCertificateThumbprint and a trusted timestamp on $path."
     }
 }
 
@@ -270,7 +266,14 @@ try {
     Add-PayloadFile (Join-Path $source 'VERSION') 'VERSION'
     [IO.File]::WriteAllText((Join-Path $stage 'ARCHITECTURE'), "$Architecture`n")
 
-    if ($SignRelease) { Add-ReleaseSignatures }
+    if ($SignRelease) {
+        Add-PayloadFile (Join-Path $source 'Windows/Packaging/Update-Redlight.ps1') 'Update-Redlight.ps1'
+        foreach ($file in (Get-RelativeFiles $stage)) {
+            if ($productBinaries.Contains($file) -or $file -in 'Install-Redlight.ps1', 'Update-Redlight.ps1') {
+                Add-ReleaseSignature (Join-Path $stage $file)
+            }
+        }
+    }
 
     $inventory = foreach ($file in (Get-RelativeFiles $stage)) {
         $hash = (Get-FileHash -LiteralPath (Join-Path $stage $file)).Hash.ToLowerInvariant()
@@ -297,10 +300,17 @@ try {
     finally { $archive.Dispose() }
 
     $zipHash = (Get-FileHash -LiteralPath $tempZip).Hash.ToLowerInvariant()
+    if ($SignRelease) {
+        $manifest = Join-Path $work "$package.zip.psd1"
+        $metadata = "@{ Version = '$version'; Architecture = '$Architecture'; FileName = '$package.zip'; SHA256 = '$zipHash' }"
+        [IO.File]::WriteAllText($manifest, "$metadata`r`n", [Text.Encoding]::Unicode)
+        Add-ReleaseSignature $manifest
+    }
     if ($IncludeSymbols) { New-SymbolBundle $zipHash }
     [IO.File]::WriteAllText((Join-Path $work 'archive.sha256'), "$zipHash  $package.zip`n")
     [IO.Directory]::Move($stage, $rootPath)
     [IO.File]::Move($tempZip, $zipPath)
+    if ($SignRelease) { [IO.File]::Move($manifest, "$zipPath.psd1") }
     [IO.File]::Move((Join-Path $work 'archive.sha256'), "$zipPath.sha256")
     if ($IncludeSymbols) {
         [IO.File]::Move((Join-Path $work "$package-symbols.zip"), $symbolZip)
