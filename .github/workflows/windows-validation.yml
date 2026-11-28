@@ -69,13 +69,19 @@ jobs:
           REDLIGHT_VALIDATION_ARCH: ${{ matrix.architecture }}
         run: |
           ./Windows/Scripts/test-windows.ps1 -Architecture $env:REDLIGHT_VALIDATION_ARCH -BuildDirectory (Join-Path $env:RUNNER_TEMP 'redlight-validation')
+      - name: Smoke test the per-user installer
+        env:
+          PRODUCT_ARCHIVE: ${{ steps.validation.outputs.product-archive }}
+        run: |
+          $env:Path = "$env:SystemRoot/System32;$env:SystemRoot"
+          ./Windows/Scripts/test-install.ps1 -Archive $env:PRODUCT_ARCHIVE -Headless
       - name: Upload native Redlight package and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Redlight-win-${{ matrix.architecture }}
           path: |
-            ${{ steps.validation.outputs.product-directory }}/*.zip
-            ${{ steps.validation.outputs.product-directory }}/*.zip.sha256
+            ${{ steps.validation.outputs.product-archive }}
+            ${{ steps.validation.outputs.product-archive }}.sha256
           if-no-files-found: error
           compression-level: 0
 

@@ -323,7 +323,8 @@ try {
 
     $productOutput = Join-Path $buildRoot "Product/$([Guid]::NewGuid().ToString('N'))"
     $version = (Get-Content -LiteralPath (Join-Path $repository 'VERSION') -Raw).Trim()
-    $packageRoot = Join-Path $productOutput "Redlight-$version-win-$Architecture"
+    $packageName = "Redlight-$version-win-$Architecture"
+    $archive = Join-Path $productOutput "$packageName.zip"
     Invoke-Timed 'Publish native WinUI, host, CLI and runtime package' {
         $packageOptions = @{
             Architecture = $Architecture
@@ -334,22 +335,31 @@ try {
         }
         if ($NuGetSource) { $packageOptions.NuGetSource = $NuGetSource }
         & (Join-Path $PSScriptRoot 'package-redlight.ps1') @packageOptions
-        $archive = "$packageRoot.zip"
         $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
         $checksum = (Get-Content -LiteralPath "$archive.sha256" -Raw).Trim()
         if ($checksum -cne "$digest  $(Split-Path -Leaf $archive)") {
             throw "Checksum mismatch for $archive."
         }
     }
-    Invoke-Timed 'Packaged CLI offline JSON contract' {
-        Test-PackagedCli $packageRoot $version
-    }
-    Invoke-Timed 'Packaged Swift runtime and managed automation ABI' {
-        $runtimeFiles = @($probeResult['runtime']['runtimeFiles'] | ForEach-Object { $_['name'] })
-        Test-PackagedAutomation $packageRoot $runtimeFiles
+    $extracted = Join-Path $buildRoot ("ExtractedProduct-" + [Guid]::NewGuid().ToString('N'))
+    try {
+        Invoke-Timed 'Extract published ZIP for runtime validation' {
+            [IO.Compression.ZipFile]::ExtractToDirectory($archive, $extracted)
+        }
+        $packageRoot = Join-Path $extracted $packageName
+        Invoke-Timed 'Packaged CLI offline JSON contract' {
+            Test-PackagedCli $packageRoot $version
+        }
+        Invoke-Timed 'Packaged Swift runtime and managed automation ABI' {
+            $runtimeFiles = @($probeResult['runtime']['runtimeFiles'] | ForEach-Object { $_['name'] })
+            Test-PackagedAutomation $packageRoot $runtimeFiles
+        }
+    } finally {
+        if (Test-Path -LiteralPath $extracted) { Remove-Item -LiteralPath $extracted -Recurse -Force }
     }
     if ($env:GITHUB_OUTPUT) {
         Add-Content -LiteralPath $env:GITHUB_OUTPUT "product-directory=$productOutput"
+        Add-Content -LiteralPath $env:GITHUB_OUTPUT "product-archive=$archive"
     }
 } finally {
     Pop-Location
