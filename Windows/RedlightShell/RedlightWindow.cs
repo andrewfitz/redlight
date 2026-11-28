@@ -43,9 +43,10 @@ internal sealed class RedlightWindow : Window
     private readonly Button retry;
     private readonly Button peek;
     private readonly Button appearance;
+    private readonly FontIcon appearanceGlyph;
     private readonly Button save;
-    private readonly ToggleButton auto;
-    private readonly ToggleButton manualMode;
+    private readonly ModeSegment auto;
+    private readonly ModeSegment manualMode;
     private readonly EmberToggle master;
     private readonly EmberLevel color;
     private readonly EmberLevel whitepoint;
@@ -119,11 +120,17 @@ internal sealed class RedlightWindow : Window
         ToolTipService.SetToolTip(peek, "Peek at unfiltered colors for four seconds");
         peek.Click += async (_, _) => await Send(new { command = "peek", value = Bool(status, "peeking") ? "off" : "on" });
         EmberControls.Column(header, peek, 2);
-        appearance = EmberControls.Button(palette, "☾", "Appearance", "Switch to light appearance");
+        appearance = EmberControls.Button(palette, "", "Appearance", "Switch to light appearance");
+        appearanceGlyph = new FontIcon
+        {
+            FontFamily = new FontFamily("Segoe Fluent Icons"), FontSize = 13, Foreground = palette.Text,
+        };
+        AutomationProperties.SetAccessibilityView(appearanceGlyph, AccessibilityView.Raw);
+        appearance.Content = appearanceGlyph;
         appearance.Click += async (_, _) => await Send(new { command = "appearance", value = palette.IsDark ? "light" : "dark" });
         EmberControls.Column(header, appearance, 3);
         master = new EmberToggle(palette, "Master", "Enable Redlight");
-        WireToggle(master, value => new { command = "master", value });
+        WireToggle(master.Input, value => new { command = "master", value });
         EmberControls.Column(header, master, 4);
         controls.Children.Add(header);
 
@@ -143,8 +150,8 @@ internal sealed class RedlightWindow : Window
         mode.ColumnDefinitions.Add(new ColumnDefinition());
         auto = ModeButton("Auto", "ModeAuto", true);
         manualMode = ModeButton("Manual", "ModeManual", false);
-        EmberControls.Column(mode, auto, 0);
-        EmberControls.Column(mode, manualMode, 1);
+        EmberControls.Column(mode, auto.View, 0);
+        EmberControls.Column(mode, manualMode.View, 1);
         controls.Children.Add(Card(mode));
 
         arc = new SolarArc(palette);
@@ -167,7 +174,7 @@ internal sealed class RedlightWindow : Window
         color = new EmberLevel(palette, "color", "Color temp", QueueLevel, QueueLimit, ResetChannel);
         whitepoint = new EmberLevel(palette, "whitepoint", "White point", QueueLevel, QueueLimit, ResetChannel);
         saturation = new EmberLevel(palette, "saturation", "Saturation", QueueLevel, QueueLimit, ResetChannel);
-        WireToggle(saturation.Toggle!, value => new { command = "saturationEnabled", value });
+        WireToggle(saturation.Toggle!.Input, value => new { command = "saturationEnabled", value });
         unavailable = EmberControls.Label("", palette.Muted, 11);
         unavailable.TextWrapping = TextWrapping.Wrap;
         AutomationProperties.SetAutomationId(unavailable, "SaturationStatus");
@@ -358,18 +365,13 @@ internal sealed class RedlightWindow : Window
         peek.Background = peeking ? palette.Raised : palette.Surface;
         AutomationProperties.SetName(peek, peeking ? "End Peek" : "Peek at unfiltered colors");
         appearance.IsEnabled = connected;
-        appearance.Content = dark ? "☾" : "☀";
+        appearanceGlyph.Glyph = dark ? "\uE708" : "\uE706";
         AutomationProperties.SetName(appearance, dark ? "Switch to light appearance" : "Switch to dark appearance");
-        master.IsEnabled = connected;
-        master.IsChecked = on;
+        master.Input.IsEnabled = connected;
+        master.Input.IsChecked = on;
         master.Repaint();
-        auto.IsEnabled = manualMode.IsEnabled = connected;
-        auto.IsChecked = inAuto;
-        manualMode.IsChecked = !inAuto;
-        auto.Background = inAuto ? palette.Raised : palette.Surface;
-        auto.Foreground = inAuto ? palette.Text : palette.Muted;
-        manualMode.Background = inAuto ? palette.Surface : palette.Raised;
-        manualMode.Foreground = inAuto ? palette.Muted : palette.Text;
+        PaintMode(auto, inAuto);
+        PaintMode(manualMode, !inAuto);
         automatic.Visibility = inAuto ? Visibility.Visible : Visibility.Collapsed;
         manual.Visibility = inAuto ? Visibility.Collapsed : Visibility.Visible;
         save.Visibility = inAuto ? Visibility.Collapsed : Visibility.Visible;
@@ -413,8 +415,8 @@ internal sealed class RedlightWindow : Window
         var desktopWideSaturation = Bool(capabilities, "desktopWideColorTransform") && !Bool(capabilities, "saturation");
         var canSaturate = connected && (Bool(capabilities, "saturation") || desktopWideSaturation);
         var saturationOn = Bool(status, "saturationEnabled");
-        saturation.Toggle!.IsEnabled = canSaturate;
-        saturation.Toggle.IsChecked = saturationOn;
+        saturation.Toggle!.Input.IsEnabled = canSaturate;
+        saturation.Toggle.Input.IsChecked = saturationOn;
         saturation.Toggle.Repaint();
         UpdateLevel(saturation, "saturation", Number(Get(status, "saturation"), "set") ?? 0,
             canSaturate, saturationOn && canSaturate, false, null);
@@ -582,12 +584,10 @@ internal sealed class RedlightWindow : Window
                 () => Bool(item, "inverted"));
             EmberControls.Column(row, invert, 2);
 
-            var toggle = new EmberToggle(palette, $"DisplayEnabled-{number:0}", $"Enable Redlight on {name}")
-            {
-                IsChecked = enabled,
-                IsEnabled = canFilter,
-            };
-            WireToggle(toggle, value => new { command = "display", selector = key, value }, () => enabled);
+            var toggle = new EmberToggle(palette, $"DisplayEnabled-{number:0}", $"Enable Redlight on {name}");
+            toggle.Input.IsChecked = enabled;
+            toggle.Input.IsEnabled = canFilter;
+            WireToggle(toggle.Input, value => new { command = "display", selector = key, value }, () => enabled);
             EmberControls.Column(row, toggle, 3);
 
             if (displays.Children.Count > 0)
@@ -656,16 +656,30 @@ internal sealed class RedlightWindow : Window
         }
     }
 
-    private ToggleButton ModeButton(string label, string id, bool automaticMode)
+    private ModeSegment ModeButton(string label, string id, bool automaticMode)
     {
+        var value = EmberControls.Label(label, palette.Text, 13, true);
+        value.HorizontalAlignment = HorizontalAlignment.Center;
+        AutomationProperties.SetAccessibilityView(value, AccessibilityView.Raw);
+        var tile = new Border
+        {
+            CornerRadius = new CornerRadius(9), Child = value,
+            BorderBrush = palette.Line, IsHitTestVisible = false,
+        };
+        var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         var button = new ToggleButton
         {
-            Content = label,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Opacity = 0.01,
         };
-        EmberControls.Style(button, palette, id, label);
+        EmberControls.Style(button, palette, id, label, transparent);
+        button.GotFocus += (_, _) =>
+        {
+            if (button.FocusState == FocusState.Keyboard)
+                tile.BorderThickness = new Thickness(2);
+        };
+        button.LostFocus += (_, _) => tile.BorderThickness = new Thickness(0);
         button.Checked += async (_, _) =>
         {
             if (!updating && connected && Bool(status, "adaptive") != automaticMode)
@@ -680,7 +694,17 @@ internal sealed class RedlightWindow : Window
                 ApplyStatus();
         };
         ToolTipService.SetToolTip(button, automaticMode ? "Adjust color and white point with the sun" : "Set color and white point manually");
-        return button;
+        var view = new Grid { MinHeight = 28, Children = { tile, button } };
+        return new ModeSegment(button, view, tile, value);
+    }
+
+    private void PaintMode(ModeSegment mode, bool selected)
+    {
+        mode.Button.IsEnabled = connected;
+        mode.Button.IsChecked = selected;
+        mode.Tile.Background = selected ? palette.Raised : palette.Surface;
+        mode.Tile.Opacity = connected ? 1 : 0.65;
+        mode.Label.Foreground = selected ? palette.Text : palette.Muted;
     }
 
     private void WireToggle(ToggleButton toggle, Func<bool, object> command, Func<bool>? fallback = null)
@@ -815,5 +839,6 @@ internal sealed class RedlightWindow : Window
             ? value : null;
     private static string? ErrorMessage(JsonElement reply) => Text(Get(reply, "error"), "message") ?? Text(reply, "error");
 
+    private sealed record ModeSegment(ToggleButton Button, Grid View, Border Tile, TextBlock Label);
     private sealed record LevelCommand(string command, double value, bool slider);
 }

@@ -20,6 +20,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop') {
 }
 $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
 $installed = Join-Path $localAppData 'Programs\Redlight'
+$backup = $installed + '.backup'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $approvalKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Redlight'
@@ -87,7 +88,7 @@ try {
     try { $acquired = $testMutex.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $acquired = $true }
     Assert-True $acquired 'Another Redlight setup or test is running.'
-    foreach ($path in @($installed, ($installed + '.backup'), $shortcut, $uninstallKey)) {
+    foreach ($path in @($installed, $backup, $shortcut, $uninstallKey)) {
         Assert-True (-not (Test-Path -LiteralPath $path)) "Existing test state at $path."
     }
     $installParent = Split-Path -Parent $installed
@@ -155,7 +156,6 @@ try {
     catch { $rejected = $_.Exception.Message -like '*Move this file or folder*' }
     Assert-True ($rejected -and [IO.File]::ReadAllText($unownedFile) -eq 'keep this') 'Setup did not preserve an unowned file.'
     Remove-Item -LiteralPath $unownedFile
-    $backup = $installed + '.backup'
     [IO.Directory]::Move($installed, $backup)
     & $portableSetup
     Assert-True ((Test-Path -LiteralPath $cli) -and -not (Test-Path -LiteralPath $backup)) 'Setup did not recover an interrupted upgrade.'
@@ -194,7 +194,9 @@ catch {
 }
 finally {
     try {
-        if ($ownsInstallation -and (Test-Path -LiteralPath $setup)) { & $setup -Uninstall }
+        if ($ownsInstallation -and ((Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $backup))) {
+            & $portableSetup -Uninstall
+        }
         if ($null -ne (Get-Variable portableCli -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $portableCli)) {
             $null = & $portableCli quit --json
         }

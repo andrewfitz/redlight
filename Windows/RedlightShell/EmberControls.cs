@@ -136,16 +136,6 @@ internal static class EmberControls
         button.MinHeight = 28;
         AutomationProperties.SetAutomationId(button, id);
         AutomationProperties.SetName(button, name);
-        var toggle = button is ToggleButton;
-        var prefix = toggle ? "ToggleButton" : "Button";
-        var states = toggle
-            ? new[] { "PointerOver", "Pressed", "Checked", "CheckedPointerOver", "CheckedPressed" }
-            : new[] { "PointerOver", "Pressed" };
-        foreach (var state in states)
-        {
-            button.Resources.Add($"{prefix}Background{state}", background ?? palette.Raised);
-            button.Resources.Add($"{prefix}Foreground{state}", palette.Text);
-        }
     }
 
     public static void Column(Grid grid, FrameworkElement item, int column)
@@ -158,35 +148,50 @@ internal static class EmberControls
         AutomationProperties.SetHeadingLevel(text, level);
 }
 
-internal sealed class EmberToggle : ToggleButton
+internal sealed class EmberToggle : Grid
 {
     private readonly Border pill;
     private readonly Border knob;
     private readonly EmberPalette palette;
 
+    public ToggleButton Input { get; }
+
     public EmberToggle(EmberPalette palette, string id, string name)
     {
         this.palette = palette;
         var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        EmberControls.Style(this, palette, id, name, transparent);
-        Padding = new Thickness(3, 4, 3, 4);
+        Input = new ToggleButton
+        {
+            Opacity = 0.01, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
+        };
+        EmberControls.Style(Input, palette, id, name, transparent);
+        Input.Padding = new Thickness(0);
+        Input.MinWidth = 36;
         knob = new Border { Width = 12, Height = 12, CornerRadius = new CornerRadius(6), Margin = new Thickness(2) };
-        pill = new Border { Width = 30, Height = 16, CornerRadius = new CornerRadius(8), Child = knob };
-        Content = pill;
-        Checked += (_, _) => Repaint();
-        Unchecked += (_, _) => Repaint();
-        IsEnabledChanged += (_, _) => Repaint();
+        pill = new Border
+        {
+            Width = 30, Height = 16, CornerRadius = new CornerRadius(8), Child = knob,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false,
+        };
+        Children.Add(pill);
+        Children.Add(Input);
+        Input.Checked += (_, _) => Repaint();
+        Input.Unchecked += (_, _) => Repaint();
+        Input.IsEnabledChanged += (_, _) => Repaint();
+        Input.GotFocus += (_, _) => Repaint();
+        Input.LostFocus += (_, _) => Repaint();
         Repaint();
     }
 
     public void Repaint()
     {
-        var on = IsChecked == true;
+        var on = Input.IsChecked == true;
         pill.Background = on ? palette.Accent : palette.Raised;
         knob.Background = on ? palette.AccentInk : palette.Text;
         pill.BorderBrush = palette.Line;
-        pill.BorderThickness = new Thickness(palette.HighContrast ? 1 : 0);
+        pill.BorderThickness = new Thickness(Input.FocusState == FocusState.Keyboard ? 2 : palette.HighContrast ? 1 : 0);
         knob.HorizontalAlignment = on ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-        pill.Opacity = IsEnabled ? 1 : 0.5;
+        pill.Opacity = Input.IsEnabled ? 1 : 0.5;
     }
 }
