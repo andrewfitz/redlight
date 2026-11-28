@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the architecture-specific offline Stage 0A display kits or matrix add-ons."""
+"""Build the architecture-specific offline Stage 0A display kits or diagnostic add-ons."""
 
 import argparse
 import hashlib
@@ -105,23 +105,31 @@ def write_kit(path, files):
             archive.writestr(entry, data)
 
 
-def package(build_root, output, windows=WINDOWS, *, matrix=False):
+def package(build_root, output, windows=WINDOWS, *, matrix=False, gpu=False):
+    if matrix and gpu:
+        raise ValueError("Choose one add-on per invocation")
     if matrix:
         common = {"MATRIX.md": (windows / "MatrixLab" / "README.md").read_bytes()}
-        projects = {"MatrixLab": "redlight-matrix-lab.exe"}
+        projects = (("", "redlight-matrix-lab.exe"),)
         prefix = "redlight-stage0a-matrix"
+    elif gpu:
+        common = read_fixtures(windows / "Fixtures" / "generated")
+        common["GPU.md"] = (windows / "Redlight.Gpu" / "README.md").read_bytes()
+        common["Filter.hlsl"] = (windows / "Redlight.Gpu" / "Filter.hlsl").read_bytes()
+        projects = (("", "redlight-gpu-tests.exe"), ("", "redlight-capture-probe.exe"))
+        prefix = "redlight-stage0a-gpu"
     else:
         common = read_fixtures(windows / "Fixtures" / "generated")
         common["HARDWARE.md"] = (windows / "HARDWARE.md").read_bytes()
-        projects = PROBES
+        projects = PROBES.items()
         prefix = "redlight-stage0a"
 
     kits = {}
     for arch, (build_suffix, machine) in ARCHITECTURES.items():
         files = dict(common)
         files["architecture.txt"] = f"{arch}\n".encode("ascii")
-        for project, executable in projects.items():
-            directory = build_suffix if matrix else f"{project}-{build_suffix}"
+        for project, executable in projects:
+            directory = f"{project}-{build_suffix}" if project else build_suffix
             files[executable] = read_pe(build_root / directory / executable, machine)
         kits[f"{prefix}-{arch}.zip"] = files
 
@@ -138,13 +146,14 @@ def package(build_root, output, windows=WINDOWS, *, matrix=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-root", required=True, type=Path,
-                        help="Parent of the project build directories, or of aarch64 and x86_64 with --matrix")
+                        help="Parent of project build directories, or of aarch64 and x86_64 for add-ons")
     parser.add_argument("--output", required=True, type=Path, help="Directory for both ZIPs")
-    parser.add_argument("--matrix", action="store_true",
-                        help="Build the separate MatrixLab add-ons")
+    add_on = parser.add_mutually_exclusive_group()
+    add_on.add_argument("--matrix", action="store_true", help="Build the separate MatrixLab add-ons")
+    add_on.add_argument("--gpu", action="store_true", help="Build the separate Direct3D diagnostic add-ons")
     args = parser.parse_args()
     try:
-        for path in package(args.build_root, args.output, matrix=args.matrix):
+        for path in package(args.build_root, args.output, matrix=args.matrix, gpu=args.gpu):
             print(path.resolve())
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         parser.exit(1, f"Packaging failed: {error}\n")

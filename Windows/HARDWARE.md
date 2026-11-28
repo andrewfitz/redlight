@@ -105,3 +105,5 @@ python3 Windows/Scripts/package-display-lab.py \
 ```
 
 To build the separate MatrixLab archives, pass `--matrix` and the build root containing the MatrixLab `aarch64` and `x86_64` directories.
+
+For the Direct3D 11 shader and display-capture experiment, use the separate `redlight-stage0a-gpu-x64.zip` or `redlight-stage0a-gpu-arm64.zip`. Follow `GPU.md` in the archive. The fixture harness exercises WARP and the default D3D adapter. The interactive probes measure whether DXGI Desktop Duplication and Windows Graphics Capture can observe a changing test swatch beneath an excluded window. Use `--gpu` with a build root containing the Redlight.Gpu outputs in `aarch64` and `x86_64` to build the archives.
