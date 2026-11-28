@@ -246,6 +246,40 @@ function Wait-Control($Window, [string]$AutomationId) {
     throw "Could not find enabled UI Automation control '$AutomationId'. Observed $($names -join ' | ')"
 }
 
+function Wait-InlinePauseLengths($Window, $Disclosure) {
+    Wait-For 'All pause lengths are visible inside the expanded tray panel' {
+        $panelBounds = $Window.Current.BoundingRectangle
+        $chips = foreach ($duration in @(30, 60, 120, 0)) {
+            $id = [Windows.Automation.PropertyCondition]::new(
+                [Windows.Automation.AutomationElement]::AutomationIdProperty, "PauseFor-$duration")
+            try {
+                $chip = $Window.FindFirst([Windows.Automation.TreeScope]::Descendants, $id)
+                if ($null -ne $chip) {
+                    $info = $chip.Current
+                    $bounds = $info.BoundingRectangle
+                    [pscustomobject]@{
+                        Duration = $duration
+                        Bounds = "$bounds"
+                        Visible = !$info.IsOffscreen -and !$bounds.IsEmpty -and $panelBounds.Contains($bounds)
+                        Enabled = $info.IsEnabled
+                    }
+                }
+            } catch [Windows.Automation.ElementNotAvailableException] {
+                # The disclosure and its children may be between layout passes.
+            }
+        }
+        [pscustomobject]@{
+            Disclosure = $Disclosure.Current.ItemStatus
+            PanelBounds = "$panelBounds"
+            Chips = @($chips)
+        }
+    } {
+        param($layout)
+        $layout.Disclosure -eq 'Expanded' -and $layout.Chips.Count -eq 4 -and
+            @($layout.Chips | Where-Object { !$_.Visible }).Count -eq 0
+    }
+}
+
 function Invoke-Control($Element) {
     $pattern = $null
     if ($Element.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
@@ -857,21 +891,15 @@ try {
     $pauseOptions = Wait-Control $window 'PauseOptions'
     Assert-Equal $pauseOptions.Current.ItemStatus 'Collapsed' 'Pause lengths on open'
     Invoke-Control $pauseOptions
-    foreach ($duration in @(30, 60, 120)) {
-        $chip = Wait-Control $window "PauseFor-$duration"
-        Assert-True (!$chip.Current.IsOffscreen) "The inline pause option for $duration minutes is offscreen."
-    }
-    $sunriseId = [Windows.Automation.PropertyCondition]::new(
-        [Windows.Automation.AutomationElement]::AutomationIdProperty, 'PauseFor-0')
-    $sunrise = $window.FindFirst([Windows.Automation.TreeScope]::Descendants, $sunriseId)
-    Assert-True ($null -ne $sunrise -and !$sunrise.Current.IsOffscreen) 'Until sunrise is missing from the tray panel.'
-    Assert-Equal $sunrise.Current.IsEnabled ([bool]$afterReopen.nextSunrise) 'Until sunrise availability'
-    Assert-Equal $pauseOptions.Current.ItemStatus 'Expanded' 'Pause lengths disclosure'
+    $pauseLayout = Wait-InlinePauseLengths $window $pauseOptions
+    $sunrise = $pauseLayout.Chips | Where-Object Duration -eq 0
+    Assert-Equal $sunrise.Enabled ([bool]$afterReopen.nextSunrise) 'Until sunrise availability'
     Press-TrayEscape $window
     $window = Open-FromTray
     $pauseOptions = Wait-Control $window 'PauseOptions'
     Assert-Equal $pauseOptions.Current.ItemStatus 'Collapsed' 'Pause lengths on reopen'
     Invoke-Control $pauseOptions
+    $null = Wait-InlinePauseLengths $window $pauseOptions
     Invoke-Control (Wait-Control $window 'PauseFor-60')
     $null = Wait-For 'The tray applies the selected pause duration' { Invoke-Redlight @('status') } {
         param($s)
