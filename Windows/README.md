@@ -6,7 +6,7 @@ Redlight runs in the Windows notification area. The panel gives you a switch for
 
 Use Windows 11 version 24H2 (build 26100) or later. Choose the **win-x64** ZIP for an AMD or Intel PC and **win-arm64** for a Windows on Arm PC. Extract the entire archive. Open **Install-Redlight.cmd** to install for the current user, then open **Redlight** from Start. For portable use, open **RedlightShell.exe** inside the extracted folder. Both modes use the same preferences.
 
-On first launch, turn on a display and choose **Manual → Warm** to see the effect. Adjust **Color Temp** and **White Point** independently. **Pause** temporarily removes the tint and dimming, and **Resume** reapplies your settings. **Peek** removes the tint and dimming for four seconds. Click the sun icon to open or close the menu. Clicking elsewhere or pressing Escape also dismisses it. The filter keeps running. The sun icon shows more lines as the tint deepens. **Quit** in Settings stops the host and releases its display effects.
+On first launch, turn on a display and choose **Manual → Warm** to see the effect. Adjust **Color Temp** and **White Point** independently. **Pause** temporarily removes the tint and dimming, and **Resume** reapplies your settings. **Peek** removes the tint and dimming for four seconds. Click the sun icon to open or close the menu. Clicking elsewhere or pressing Escape also dismisses it. The filter keeps running. While the menu is open, the active display filter also covers the menu and its Settings pages. The sun icon shows more lines as the tint deepens. **Quit** in Settings stops the host and releases its display effects.
 
 In **Auto**, choose a location in Settings. You can enter coordinates or ask Windows for device location. Set **Deepest by** or **Clear by** if the schedule should accommodate your sleep times. The Windows host calls the same Swift routines as the Mac app for the sun position, bedtime and wake ramps, and learned settings.
 
@@ -71,7 +71,7 @@ Redlight uses the per-display compositor automatically for saturation and invers
 
 ### Tested configurations for 2.0.0
 
-The notification-area packages built from `63f6140` passed interactive tests on Windows 11 Pro 24H2, build 26100.9711. The guest used one Generic Non-PnP Monitor with the Red Hat VirtIO GPU DOD controller, driver 22.7.38.43.
+The notification-area packages built from `2d97663` passed interactive tests on Windows 11 Pro 24H2, build 26100.9711. The guest used one Generic Non-PnP Monitor with the Red Hat VirtIO GPU DOD controller, driver 22.7.38.43.
 
 | Configuration | Observed result |
 | --- | --- |
