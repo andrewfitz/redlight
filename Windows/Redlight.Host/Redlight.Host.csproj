@@ -13,6 +13,7 @@
     <ProjectReference Include="../Redlight.Engine/Redlight.Engine.csproj" />
     <ProjectReference Include="../Redlight.Automation/Redlight.Automation.csproj" />
     <ProjectReference Include="../Redlight.Output/Redlight.Output.csproj" />
+    <ProjectReference Include="../Redlight.Updates/Redlight.Updates.csproj" />
     <ProjectReference Include="../Redlight.Services/Redlight.Services.csproj" />
   </ItemGroup>
 </Project>

@@ -47,6 +47,7 @@ public static class CommandLine
         {
             "on" or "off" or "toggle" when tail.Length == 0 => Case("master", command),
             "status" or "update" or "quit" when tail.Length == 0 => Case(command),
+            "quit" when tail is ["--maintenance"] => Case("maintenanceQuit"),
             "resume" when tail.Length == 0 => Case("pause", "off"),
             "pause" when tail.Length == 0 => Case("pause", "on"),
             "pause" when tail is ["until", "sunrise"] => Case("pauseFor", Case("untilSunrise")),

@@ -6,6 +6,7 @@ using Redlight.Client;
 using Redlight.Engine;
 using Redlight.Output;
 using Redlight.Services;
+using Redlight.Updates;
 
 namespace Redlight.Host;
 
@@ -31,6 +32,9 @@ internal sealed partial class DesktopHost : IDisposable
     private long foregroundRetryAfter;
     private long checkForegroundProcessAfter;
     private bool quitting;
+    private bool normalQuit;
+    private volatile bool suppressUpdate;
+    private readonly BackgroundUpdates updates;
     private bool locked, disconnected, suspended, displaySleeping;
     private bool outputDesktopAvailable = true;
     private int displayChanged = 1;
@@ -60,6 +64,7 @@ internal sealed partial class DesktopHost : IDisposable
                     if (hotkeys.Load())
                         hotkeys.Register(services);
                     Tick();
+                    updates = new(directory, ProductProfile.IsDefault);
                 }
                 catch
                 {
@@ -88,6 +93,7 @@ internal sealed partial class DesktopHost : IDisposable
             Timeout.Infinite, executeOnlyOnce: true);
         try
         {
+            updates.Start();
             var server = new PipeServer(ProductProfile.PipeName, Receive);
             var listening = server.RunAsync(stop.Token);
             var refreshing = RefreshAsync();
@@ -95,7 +101,10 @@ internal sealed partial class DesktopHost : IDisposable
             {
                 var finished = await Task.WhenAny(listening, refreshing, exitRequested.Task).ConfigureAwait(false);
                 if (finished == exitRequested.Task)
+                {
+                    suppressUpdate = true;
                     StopHost();
+                }
             }
             finally
             {
@@ -230,6 +239,7 @@ internal sealed partial class DesktopHost : IDisposable
             // WM_ENDSESSION must return only after the native output restores the desktop.
             // It cannot wait on the host gate if a shortcut registration is waiting for
             // this same native message thread.
+            suppressUpdate = true;
             StopHost();
             output.Dispose();
             return;
@@ -372,6 +382,9 @@ internal sealed partial class DesktopHost : IDisposable
                     RefreshForeground(locked || disconnected || suspended, changed: false);
                 var reply = name switch
                 {
+                    "checkUpdates" => CheckUpdates(),
+                    "automaticUpdates" => AutomaticUpdates(command),
+                    "maintenanceQuit" => ExecuteDesktopCommand(new { command = "quit" }),
                     "hotkeys" => new CommandReply(true, engine.Snapshot()),
                     "setHotkeys" => ChangeHotkeys(command),
                     "setHotkey" => ChangeHotkeys(command, single: true),
@@ -382,10 +395,13 @@ internal sealed partial class DesktopHost : IDisposable
                     _ => engine.Execute(request)
                 };
 
-                bool exit = name == "quit" && reply.Ok;
+                bool exit = name is ("quit" or "maintenanceQuit") && reply.Ok;
                 byte[] payload = Encode(reply);
                 if (exit)
+                {
                     quitting = true;
+                    normalQuit = name == "quit";
+                }
                 else if (name is not ("status" or "displayList" or "appsList" or "hotkeys"))
                     RequestRefresh();
                 return new(payload, exit ? StopHost : null);
@@ -412,7 +428,19 @@ internal sealed partial class DesktopHost : IDisposable
 
     private byte[] Encode(CommandReply reply) => DesktopStatusResponse.Encode(reply, hotkeys.Bindings,
         services.HotkeyFailures, output.GetReports(), outputSettings.Current, services.TrayError, hotkeys.Error,
-        outputSettings.Error);
+        outputSettings.Error, updates.Snapshot);
+
+    private CommandReply CheckUpdates()
+    {
+        _ = updates.RequestCheck();
+        return new(true, engine.Snapshot());
+    }
+
+    private CommandReply AutomaticUpdates(JsonElement command)
+    {
+        updates.SetAutomatic(command.GetProperty("value").GetBoolean());
+        return new(true, engine.Snapshot());
+    }
 
     private CommandReply ChangeHotkeys(JsonElement command, bool single = false)
     {
@@ -472,7 +500,7 @@ internal sealed partial class DesktopHost : IDisposable
             case DesktopAction.Open: OpenShell("--tray"); return;
             case DesktopAction.TrayToggle: OpenShell("--tray-toggle"); return;
             case DesktopAction.Settings: OpenShell("--settings"); return;
-            case DesktopAction.Quit: quitting = true; StopHost(); return;
+            case DesktopAction.Quit: normalQuit = true; quitting = true; StopHost(); return;
         }
 
         var reply = ExecuteDesktopCommand(ActionCommand(action));
@@ -528,6 +556,17 @@ internal sealed partial class DesktopHost : IDisposable
     }
 
     public void Dispose()
+    {
+        try
+        {
+            DisposeDesktop();
+            if (normalQuit && !suppressUpdate)
+                updates.TryInstallOnQuit();
+        }
+        finally { updates.Dispose(); }
+    }
+
+    private void DisposeDesktop()
     {
         stop.Cancel();
         output.DisplaysChanged -= OnDisplayInventory;

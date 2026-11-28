@@ -103,12 +103,14 @@ internal static class DesktopStatusResponse
     internal static byte[] Encode(CommandReply reply, IReadOnlyList<HotkeyBinding> shortcuts,
         IReadOnlyList<HotkeyRegistrationFailure> shortcutFailures, IReadOnlyList<DisplayOutputReport> outputReports,
         OutputPreferences outputPreferences, string? trayError = null, string? hotkeyError = null,
-        string? outputPreferenceError = null)
+        string? outputPreferenceError = null, Redlight.Updates.WindowsUpdateState? updates = null)
     {
         var options = CommandReply.JsonOptions;
         var envelope = JsonSerializer.SerializeToNode(reply, options)!.AsObject();
         if (envelope["status"] is JsonObject status)
         {
+            if (updates is not null)
+                status["updates"] = JsonSerializer.SerializeToNode(updates, options);
             status["hotkeys"] = JsonSerializer.SerializeToNode(shortcuts, ShortcutJsonOptions);
             status["hotkeyFailures"] = JsonSerializer.SerializeToNode(shortcutFailures, ShortcutJsonOptions);
             status["outputReports"] = JsonSerializer.SerializeToNode(outputReports, options);

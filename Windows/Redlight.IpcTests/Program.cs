@@ -18,6 +18,7 @@ CheckCommand(["apps", "set", "App.exe", "shift", "-5", "+15", "8"],
 CheckCommand(["adaptive", "wake", "07:30"], """{"wake":{"_0":{"at":{"hour":7,"minute":30}}}}""");
 CheckCommand(["limits", "color", "1800k", "3000K"], """{"limitsKelvin":{"min":1800,"max":3000}}""");
 CheckCommand(["peek", "renew"], """{"peek":{"_0":"renew"}}""");
+CheckCommand(["quit", "--maintenance"], """{"maintenanceQuit":{}}""");
 AssertThrows<ArgumentException>(() => CommandLine.Parse(["saturation", "NaN"]));
 AssertThrows<ArgumentException>(() => CommandLine.Parse(["pause", "1441"]));
 AssertThrows<ArgumentException>(() => CommandLine.Parse(["location", "180", "0"]));

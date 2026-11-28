@@ -19,7 +19,10 @@ public sealed record UpdateResult(
     string CurrentVersion,
     string? AvailableVersion,
     Uri? ReleasePage,
-    string Message);
+    string Message)
+{
+    public bool HasUpdateManifest { get; init; }
+}
 
 public sealed class ReleaseChecker : IDisposable
 {
@@ -73,6 +76,7 @@ public sealed class ReleaseChecker : IDisposable
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
 
         Version? newest = null;
+        bool hasManifest = false;
         try
         {
             // Releases are returned in GitHub's order, which is independent of version.
@@ -96,11 +100,14 @@ public sealed class ReleaseChecker : IDisposable
 
                     string assetName = $"Redlight-{version}-win-{assetArchitecture}.zip";
                     string assetUrl = $"{Releases}/download/{tag}/{assetName}";
-                    if (release.Assets?.Any(asset =>
+                    bool HasAsset(string suffix) => release.Assets?.Any(asset =>
                         asset is { State: "uploaded", Size: > 0 } &&
-                        asset.Name == assetName && asset.Download == assetUrl) == true &&
-                        (newest is null || newest < version))
+                        asset.Name == assetName + suffix && asset.Download == assetUrl + suffix) == true;
+                    if (HasAsset("") && (newest is null || newest < version))
+                    {
                         newest = version;
+                        hasManifest = HasAsset(".psd1");
+                    }
                 }
 
                 if (releases.Length < PageSize)
@@ -111,7 +118,7 @@ public sealed class ReleaseChecker : IDisposable
                         _ when newest <= currentVersion => WithoutUpdate(UpdateStatus.UpToDate,
                             $"Redlight {installedVersion} is up to date."),
                         _ => new(UpdateStatus.Available, installedVersion, newest.ToString(), ReleasePageFor(newest),
-                            $"Redlight {newest} is available for Windows {assetArchitecture}.")
+                            $"Redlight {newest} is available for Windows {assetArchitecture}.") { HasUpdateManifest = hasManifest }
                     };
             }
 

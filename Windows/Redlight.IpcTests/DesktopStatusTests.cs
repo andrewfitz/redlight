@@ -35,7 +35,8 @@ internal static class DesktopStatusTests
                 byte[] payload = DesktopStatusResponse.Encode(engine.Execute(request),
                     quitting ? [] : [binding], [new(binding, "Reserved chord")], reports,
                     new(PreferSdrGamma: true), "Tray unavailable", "Shortcut settings unavailable",
-                    "Output settings unavailable");
+                    "Output settings unavailable", new("available", "2.0.0", "2.1.0", null, "Update available",
+                        false, false, "Portable build", false, null));
                 return new(payload, quitting ? () => afterQuit.TrySetResult() : null);
             });
             var listening = server.RunAsync(stop.Token);
@@ -62,6 +63,9 @@ internal static class DesktopStatusTests
                 Require(reply.GetProperty("v").GetInt32() == PipeProtocol.Version && reply.GetProperty("ok").GetBoolean(),
                     $"Invalid {command} envelope");
                 var status = reply.GetProperty("status");
+                var updates = status.GetProperty("updates");
+                Require(updates.GetProperty("availableVersion").GetString() == "2.1.0" &&
+                    !updates.GetProperty("canInstallOnQuit").GetBoolean(), "Update state was lost");
                 var shortcuts = status.GetProperty("hotkeys");
                 Require(shortcuts.GetArrayLength() == expectedShortcuts, "Shortcut array was lost");
                 if (expectedShortcuts != 0)

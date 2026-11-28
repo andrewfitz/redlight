@@ -102,6 +102,18 @@ catch (InvalidOperationException exception) when (exception.Message.Contains("ve
 {
 }
 
+var assetName = "Redlight-2.10.0-win-x64.zip";
+var withManifest = await Check(Architecture.X64, new
+{
+    tag_name = "v2.10.0", html_url = releases + "/tag/v2.10.0", draft = false, prerelease = false,
+    assets = new[] { assetName, assetName + ".psd1" }.Select(name => new
+    {
+        name, size = 1024, state = "uploaded", browser_download_url = $"{releases}/download/v2.10.0/{name}"
+    })
+});
+Assert(!x64.HasUpdateManifest && withManifest.HasUpdateManifest, "Only the exact release sidecar allows staging.");
+await BackgroundUpdateTests.Run(withManifest);
+
 if (args is ["--live"])
 {
     using var checker = new ReleaseChecker();
