@@ -1,0 +1,1276 @@
+{
+  "byteOrder" : "little-endian",
+  "bytesPerSample" : 2,
+  "calibration" : "identity",
+  "channels" : [
+    "red",
+    "green",
+    "blue"
+  ],
+  "patches" : [
+    {
+      "inputRGB8" : [
+        0,
+        0,
+        0
+      ],
+      "name" : "black"
+    },
+    {
+      "inputRGB8" : [
+        8,
+        8,
+        8
+      ],
+      "name" : "gray-8"
+    },
+    {
+      "inputRGB8" : [
+        16,
+        16,
+        16
+      ],
+      "name" : "gray-16"
+    },
+    {
+      "inputRGB8" : [
+        32,
+        32,
+        32
+      ],
+      "name" : "gray-32"
+    },
+    {
+      "inputRGB8" : [
+        64,
+        64,
+        64
+      ],
+      "name" : "gray-64"
+    },
+    {
+      "inputRGB8" : [
+        128,
+        128,
+        128
+      ],
+      "name" : "gray-128"
+    },
+    {
+      "inputRGB8" : [
+        192,
+        192,
+        192
+      ],
+      "name" : "gray-192"
+    },
+    {
+      "inputRGB8" : [
+        255,
+        255,
+        255
+      ],
+      "name" : "white"
+    },
+    {
+      "inputRGB8" : [
+        255,
+        0,
+        0
+      ],
+      "name" : "red"
+    },
+    {
+      "inputRGB8" : [
+        0,
+        255,
+        0
+      ],
+      "name" : "green"
+    },
+    {
+      "inputRGB8" : [
+        0,
+        0,
+        255
+      ],
+      "name" : "blue"
+    },
+    {
+      "inputRGB8" : [
+        4,
+        4,
+        4
+      ],
+      "name" : "gray-4"
+    }
+  ],
+  "ramps" : [
+    {
+      "file" : "identity.ramp",
+      "intensity" : 1,
+      "invert" : false,
+      "name" : "identity",
+      "patchTargets" : [
+        {
+          "name" : "black",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-8",
+          "outputRGB16" : [
+            2056,
+            2056,
+            2056
+          ]
+        },
+        {
+          "name" : "gray-16",
+          "outputRGB16" : [
+            4112,
+            4112,
+            4112
+          ]
+        },
+        {
+          "name" : "gray-32",
+          "outputRGB16" : [
+            8224,
+            8224,
+            8224
+          ]
+        },
+        {
+          "name" : "gray-64",
+          "outputRGB16" : [
+            16448,
+            16448,
+            16448
+          ]
+        },
+        {
+          "name" : "gray-128",
+          "outputRGB16" : [
+            32896,
+            32896,
+            32896
+          ]
+        },
+        {
+          "name" : "gray-192",
+          "outputRGB16" : [
+            49344,
+            49344,
+            49344
+          ]
+        },
+        {
+          "name" : "white",
+          "outputRGB16" : [
+            65535,
+            65535,
+            65535
+          ]
+        },
+        {
+          "name" : "red",
+          "outputRGB16" : [
+            65535,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "green",
+          "outputRGB16" : [
+            0,
+            65535,
+            0
+          ]
+        },
+        {
+          "name" : "blue",
+          "outputRGB16" : [
+            0,
+            0,
+            65535
+          ]
+        },
+        {
+          "name" : "gray-4",
+          "outputRGB16" : [
+            1028,
+            1028,
+            1028
+          ]
+        }
+      ],
+      "source" : "GammaTableComposer",
+      "whitepoint" : 1
+    },
+    {
+      "file" : "day.ramp",
+      "intensity" : 1,
+      "invert" : false,
+      "name" : "day",
+      "patchTargets" : [
+        {
+          "name" : "black",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-8",
+          "outputRGB16" : [
+            2056,
+            2056,
+            2056
+          ]
+        },
+        {
+          "name" : "gray-16",
+          "outputRGB16" : [
+            4112,
+            4112,
+            4112
+          ]
+        },
+        {
+          "name" : "gray-32",
+          "outputRGB16" : [
+            8224,
+            8224,
+            8224
+          ]
+        },
+        {
+          "name" : "gray-64",
+          "outputRGB16" : [
+            16448,
+            16448,
+            16448
+          ]
+        },
+        {
+          "name" : "gray-128",
+          "outputRGB16" : [
+            32896,
+            32896,
+            32896
+          ]
+        },
+        {
+          "name" : "gray-192",
+          "outputRGB16" : [
+            49344,
+            49344,
+            49344
+          ]
+        },
+        {
+          "name" : "white",
+          "outputRGB16" : [
+            65535,
+            65535,
+            65535
+          ]
+        },
+        {
+          "name" : "red",
+          "outputRGB16" : [
+            65535,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "green",
+          "outputRGB16" : [
+            0,
+            65535,
+            0
+          ]
+        },
+        {
+          "name" : "blue",
+          "outputRGB16" : [
+            0,
+            0,
+            65535
+          ]
+        },
+        {
+          "name" : "gray-4",
+          "outputRGB16" : [
+            1028,
+            1028,
+            1028
+          ]
+        }
+      ],
+      "source" : "GammaTableComposer",
+      "whitepoint" : 1
+    },
+    {
+      "file" : "warm.ramp",
+      "intensity" : 0.699999988079071,
+      "invert" : false,
+      "name" : "warm",
+      "patchTargets" : [
+        {
+          "name" : "black",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-8",
+          "outputRGB16" : [
+            2037,
+            1426,
+            815
+          ]
+        },
+        {
+          "name" : "gray-16",
+          "outputRGB16" : [
+            4037,
+            2826,
+            1615
+          ]
+        },
+        {
+          "name" : "gray-32",
+          "outputRGB16" : [
+            7934,
+            5554,
+            3174
+          ]
+        },
+        {
+          "name" : "gray-64",
+          "outputRGB16" : [
+            15365,
+            10755,
+            6146
+          ]
+        },
+        {
+          "name" : "gray-128",
+          "outputRGB16" : [
+            29186,
+            20430,
+            11674
+          ]
+        },
+        {
+          "name" : "gray-192",
+          "outputRGB16" : [
+            42394,
+            29676,
+            16958
+          ]
+        },
+        {
+          "name" : "white",
+          "outputRGB16" : [
+            55705,
+            38993,
+            22282
+          ]
+        },
+        {
+          "name" : "red",
+          "outputRGB16" : [
+            55705,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "green",
+          "outputRGB16" : [
+            0,
+            38993,
+            0
+          ]
+        },
+        {
+          "name" : "blue",
+          "outputRGB16" : [
+            0,
+            0,
+            22282
+          ]
+        },
+        {
+          "name" : "gray-4",
+          "outputRGB16" : [
+            1023,
+            716,
+            409
+          ]
+        }
+      ],
+      "source" : "GammaTableComposer",
+      "whitepoint" : 0.8500000238418579
+    },
+    {
+      "file" : "sunset.ramp",
+      "intensity" : 0.5,
+      "invert" : false,
+      "name" : "sunset",
+      "patchTargets" : [
+        {
+          "name" : "black",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-8",
+          "outputRGB16" : [
+            2011,
+            1006,
+            0
+          ]
+        },
+        {
+          "name" : "gray-16",
+          "outputRGB16" : [
+            3936,
+            1968,
+            0
+          ]
+        },
+        {
+          "name" : "gray-32",
+          "outputRGB16" : [
+            7542,
+            3771,
+            0
+          ]
+        },
+        {
+          "name" : "gray-64",
+          "outputRGB16" : [
+            13903,
+            6951,
+            0
+          ]
+        },
+        {
+          "name" : "gray-128",
+          "outputRGB16" : [
+            24176,
+            12088,
+            0
+          ]
+        },
+        {
+          "name" : "gray-192",
+          "outputRGB16" : [
+            33012,
+            16506,
+            0
+          ]
+        },
+        {
+          "name" : "white",
+          "outputRGB16" : [
+            42434,
+            21217,
+            0
+          ]
+        },
+        {
+          "name" : "red",
+          "outputRGB16" : [
+            42434,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "green",
+          "outputRGB16" : [
+            0,
+            21217,
+            0
+          ]
+        },
+        {
+          "name" : "blue",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-4",
+          "outputRGB16" : [
+            1017,
+            508,
+            0
+          ]
+        }
+      ],
+      "source" : "GammaTableComposer",
+      "whitepoint" : 0.6474999785423279
+    },
+    {
+      "file" : "night.ramp",
+      "intensity" : 0.25,
+      "invert" : false,
+      "name" : "night",
+      "patchTargets" : [
+        {
+          "name" : "black",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-8",
+          "outputRGB16" : [
+            1986,
+            497,
+            0
+          ]
+        },
+        {
+          "name" : "gray-16",
+          "outputRGB16" : [
+            3838,
+            960,
+            0
+          ]
+        },
+        {
+          "name" : "gray-32",
+          "outputRGB16" : [
+            7165,
+            1791,
+            0
+          ]
+        },
+        {
+          "name" : "gray-64",
+          "outputRGB16" : [
+            12495,
+            3124,
+            0
+          ]
+        },
+        {
+          "name" : "gray-128",
+          "outputRGB16" : [
+            19353,
+            4838,
+            0
+          ]
+        },
+        {
+          "name" : "gray-192",
+          "outputRGB16" : [
+            23977,
+            5994,
+            0
+          ]
+        },
+        {
+          "name" : "white",
+          "outputRGB16" : [
+            29655,
+            7414,
+            0
+          ]
+        },
+        {
+          "name" : "red",
+          "outputRGB16" : [
+            29655,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "green",
+          "outputRGB16" : [
+            0,
+            7414,
+            0
+          ]
+        },
+        {
+          "name" : "blue",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-4",
+          "outputRGB16" : [
+            1010,
+            253,
+            0
+          ]
+        }
+      ],
+      "source" : "GammaTableComposer",
+      "whitepoint" : 0.45249998569488525
+    },
+    {
+      "file" : "late.ramp",
+      "intensity" : 0,
+      "invert" : false,
+      "name" : "late",
+      "patchTargets" : [
+        {
+          "name" : "black",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-8",
+          "outputRGB16" : [
+            1967,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-16",
+          "outputRGB16" : [
+            3763,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-32",
+          "outputRGB16" : [
+            6875,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-64",
+          "outputRGB16" : [
+            11412,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-128",
+          "outputRGB16" : [
+            15642,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-192",
+          "outputRGB16" : [
+            17027,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "white",
+          "outputRGB16" : [
+            19824,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "red",
+          "outputRGB16" : [
+            19824,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "green",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "blue",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-4",
+          "outputRGB16" : [
+            1006,
+            0,
+            0
+          ]
+        }
+      ],
+      "source" : "GammaTableComposer",
+      "whitepoint" : 0.30250000953674316
+    },
+    {
+      "file" : "pure-red.ramp",
+      "intensity" : 0,
+      "invert" : false,
+      "name" : "pure-red",
+      "patchTargets" : [
+        {
+          "name" : "black",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-8",
+          "outputRGB16" : [
+            2056,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-16",
+          "outputRGB16" : [
+            4112,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-32",
+          "outputRGB16" : [
+            8224,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-64",
+          "outputRGB16" : [
+            16448,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-128",
+          "outputRGB16" : [
+            32896,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-192",
+          "outputRGB16" : [
+            49344,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "white",
+          "outputRGB16" : [
+            65535,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "red",
+          "outputRGB16" : [
+            65535,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "green",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "blue",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-4",
+          "outputRGB16" : [
+            1028,
+            0,
+            0
+          ]
+        }
+      ],
+      "source" : "GammaTableComposer",
+      "whitepoint" : 1
+    },
+    {
+      "file" : "minimum-white-point.ramp",
+      "intensity" : 1,
+      "invert" : false,
+      "name" : "minimum-white-point",
+      "patchTargets" : [
+        {
+          "name" : "black",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-8",
+          "outputRGB16" : [
+            1961,
+            1961,
+            1961
+          ]
+        },
+        {
+          "name" : "gray-16",
+          "outputRGB16" : [
+            3737,
+            3737,
+            3737
+          ]
+        },
+        {
+          "name" : "gray-32",
+          "outputRGB16" : [
+            6773,
+            6773,
+            6773
+          ]
+        },
+        {
+          "name" : "gray-64",
+          "outputRGB16" : [
+            11033,
+            11033,
+            11033
+          ]
+        },
+        {
+          "name" : "gray-128",
+          "outputRGB16" : [
+            14344,
+            14344,
+            14344
+          ]
+        },
+        {
+          "name" : "gray-192",
+          "outputRGB16" : [
+            14595,
+            14595,
+            14595
+          ]
+        },
+        {
+          "name" : "white",
+          "outputRGB16" : [
+            16384,
+            16384,
+            16384
+          ]
+        },
+        {
+          "name" : "red",
+          "outputRGB16" : [
+            16384,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "green",
+          "outputRGB16" : [
+            0,
+            16384,
+            0
+          ]
+        },
+        {
+          "name" : "blue",
+          "outputRGB16" : [
+            0,
+            0,
+            16384
+          ]
+        },
+        {
+          "name" : "gray-4",
+          "outputRGB16" : [
+            1004,
+            1004,
+            1004
+          ]
+        }
+      ],
+      "source" : "GammaTableComposer",
+      "whitepoint" : 0.25
+    },
+    {
+      "file" : "invert.ramp",
+      "intensity" : 1,
+      "invert" : true,
+      "name" : "invert",
+      "patchTargets" : [
+        {
+          "name" : "black",
+          "outputRGB16" : [
+            65535,
+            65535,
+            65535
+          ]
+        },
+        {
+          "name" : "gray-8",
+          "outputRGB16" : [
+            63479,
+            63479,
+            63479
+          ]
+        },
+        {
+          "name" : "gray-16",
+          "outputRGB16" : [
+            61423,
+            61423,
+            61423
+          ]
+        },
+        {
+          "name" : "gray-32",
+          "outputRGB16" : [
+            57311,
+            57311,
+            57311
+          ]
+        },
+        {
+          "name" : "gray-64",
+          "outputRGB16" : [
+            49087,
+            49087,
+            49087
+          ]
+        },
+        {
+          "name" : "gray-128",
+          "outputRGB16" : [
+            32639,
+            32639,
+            32639
+          ]
+        },
+        {
+          "name" : "gray-192",
+          "outputRGB16" : [
+            16191,
+            16191,
+            16191
+          ]
+        },
+        {
+          "name" : "white",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "red",
+          "outputRGB16" : [
+            0,
+            65535,
+            65535
+          ]
+        },
+        {
+          "name" : "green",
+          "outputRGB16" : [
+            65535,
+            0,
+            65535
+          ]
+        },
+        {
+          "name" : "blue",
+          "outputRGB16" : [
+            65535,
+            65535,
+            0
+          ]
+        },
+        {
+          "name" : "gray-4",
+          "outputRGB16" : [
+            64507,
+            64507,
+            64507
+          ]
+        }
+      ],
+      "source" : "GammaTableComposer",
+      "whitepoint" : 1
+    },
+    {
+      "file" : "invert-late.ramp",
+      "intensity" : 0,
+      "invert" : true,
+      "name" : "invert-late",
+      "patchTargets" : [
+        {
+          "name" : "black",
+          "outputRGB16" : [
+            19824,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-8",
+          "outputRGB16" : [
+            19246,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-16",
+          "outputRGB16" : [
+            18749,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-32",
+          "outputRGB16" : [
+            17966,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-64",
+          "outputRGB16" : [
+            17006,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-128",
+          "outputRGB16" : [
+            15609,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-192",
+          "outputRGB16" : [
+            11300,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "white",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "red",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "green",
+          "outputRGB16" : [
+            19824,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "blue",
+          "outputRGB16" : [
+            19824,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-4",
+          "outputRGB16" : [
+            19524,
+            0,
+            0
+          ]
+        }
+      ],
+      "source" : "GammaTableComposer",
+      "whitepoint" : 0.30250000953674316
+    },
+    {
+      "file" : "extreme.ramp",
+      "invert" : false,
+      "name" : "extreme",
+      "patchTargets" : [
+        {
+          "name" : "black",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-8",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-16",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-32",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-64",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "gray-128",
+          "outputRGB16" : [
+            65535,
+            65535,
+            65535
+          ]
+        },
+        {
+          "name" : "gray-192",
+          "outputRGB16" : [
+            65535,
+            65535,
+            65535
+          ]
+        },
+        {
+          "name" : "white",
+          "outputRGB16" : [
+            65535,
+            65535,
+            65535
+          ]
+        },
+        {
+          "name" : "red",
+          "outputRGB16" : [
+            65535,
+            0,
+            0
+          ]
+        },
+        {
+          "name" : "green",
+          "outputRGB16" : [
+            0,
+            65535,
+            0
+          ]
+        },
+        {
+          "name" : "blue",
+          "outputRGB16" : [
+            0,
+            0,
+            65535
+          ]
+        },
+        {
+          "name" : "gray-4",
+          "outputRGB16" : [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "source" : "synthetic step"
+    }
+  ],
+  "samplesPerChannel" : 256,
+  "schemaVersion" : 1
+}
