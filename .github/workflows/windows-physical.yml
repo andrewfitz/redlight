@@ -1,0 +1,235 @@
+name: Windows physical qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_id:
+        description: Numeric Redlight-win-x64 artifact ID from Windows validation for this revision
+        type: string
+        required: true
+      backend:
+        description: Redlight backend to exercise
+        type: choice
+        options: [Default, MonitorCompositor]
+        default: Default
+      desktop_ready:
+        description: Operator confirms dedicated physical AMD64 Windows 11, local unlocked SDR desktop and idle input
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  provenance:
+    name: Verify the build artifact
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      id: ${{ steps.artifact.outputs.id }}
+      digest: ${{ steps.artifact.outputs.digest }}
+      run-id: ${{ steps.artifact.outputs.run-id }}
+    steps:
+      - name: Verify opt-in, source revision and artifact identity
+        id: artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRUSTED_BRANCH: ${{ vars.REDLIGHT_PHYSICAL_BRANCH || github.event.repository.default_branch }}
+          DESKTOP_READY: ${{ inputs.desktop_ready }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+        shell: bash
+        run: |
+          if [[ "$DESKTOP_READY" != true || "$GITHUB_REF" != "refs/heads/$TRUSTED_BRANCH" ]]; then
+            echo "::error::Dispatch from the trusted branch with operator confirmation."
+            exit 1
+          fi
+          if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Supply the numeric Redlight-win-x64 artifact ID."
+            exit 1
+          fi
+          artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID")
+          jq -e --arg id "$ARTIFACT_ID" --arg sha "$GITHUB_SHA" '
+            (.id | tostring) == $id and .name == "Redlight-win-x64" and .expired == false
+            and (.digest | test("^sha256:[0-9a-f]{64}$")) and .workflow_run.head_sha == $sha
+          ' <<<"$artifact" >/dev/null
+          run_id=$(jq -er '.workflow_run.id' <<<"$artifact")
+          workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/windows-validation.yml" --jq .id)
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" |
+            jq -e --argjson workflow "$workflow_id" --arg repo "$GITHUB_REPOSITORY" \
+              --arg branch "$TRUSTED_BRANCH" --arg sha "$GITHUB_SHA" '
+                .workflow_id == $workflow and .head_repository.full_name == $repo
+                and .head_branch == $branch and .head_sha == $sha and .conclusion == "success"
+                and (.event == "push" or .event == "workflow_dispatch")
+              ' >/dev/null
+          {
+            echo "id=$ARTIFACT_ID"
+            echo "digest=$(jq -r '.digest' <<<"$artifact")"
+            echo "run-id=$run_id"
+          } >> "$GITHUB_OUTPUT"
+
+  qualify:
+    name: AMD64 physical desktop (${{ inputs.backend }})
+    needs: provenance
+    environment: windows-physical
+    runs-on: [self-hosted, Windows, X64, '${{ vars.REDLIGHT_PHYSICAL_RUNNER_LABEL || ''redlight-physical'' }}']
+    concurrency:
+      group: windows-physical-desktop
+      cancel-in-progress: false
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    defaults:
+      run:
+        shell: powershell
+    env:
+      BACKEND: ${{ inputs.backend }}
+      VALIDATION_RUN: ${{ needs.provenance.outputs.run-id }}
+      ARTIFACT_ID: ${{ needs.provenance.outputs.id }}
+      ARTIFACT_DIGEST: ${{ needs.provenance.outputs.digest }}
+    steps:
+      - name: Record archive provenance
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP ('redlight-physical-' + [Guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path "$stage/evidence" | Out-Null
+          "PHYSICAL_STAGE=$stage" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          [ordered]@{
+              revision = $env:GITHUB_SHA
+              validationRunId = $env:VALIDATION_RUN
+              actionsArtifactId = $env:ARTIFACT_ID
+              actionsArtifactDigest = $env:ARTIFACT_DIGEST
+              backend = $env:BACKEND
+              architecture = 'x64'
+              qualification = 'Portable package on the designated physical Windows 11 AMD64 local SDR desktop'
+              operatorConfirmedDesktop = $true
+          } | ConvertTo-Json | Set-Content -LiteralPath "$stage/evidence/provenance.json" -Encoding UTF8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download the verified immutable artifact
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.provenance.outputs.id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.provenance.outputs.run-id }}
+          path: ${{ env.PHYSICAL_STAGE }}/artifact
+          digest-mismatch: error
+      - name: Run the physical product harness from the unlocked local console
+        id: harness
+        shell: powershell -NoProfile -STA -ExecutionPolicy Bypass -Command ". '{0}'"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $os = Get-CimInstance Win32_OperatingSystem
+          $processors = @(Get-CimInstance Win32_Processor)
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -or !$processors.Count -or
+              @($processors | Where-Object Architecture -ne 9).Count -or
+              $os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 26100) {
+              throw 'A native AMD64 Windows 11 24H2 or newer client is required.'
+          }
+          $computer = Get-CimInstance Win32_ComputerSystem
+          if ("$($computer.Manufacturer) $($computer.Model)" -match 'Virtual|VMware|VBox|QEMU|KVM|HVM|Parallels|Xen|Bochs|Amazon EC2|Google Compute Engine') {
+              throw 'This runner reports a virtual machine model. Use the designated physical PC.'
+          }
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          using System.Text;
+
+          public static class RedlightConsole {
+              [DllImport("kernel32.dll")]
+              public static extern uint WTSGetActiveConsoleSessionId();
+              [DllImport("user32.dll")]
+              private static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
+              [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+              private static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder name, uint length, out uint needed);
+              [DllImport("user32.dll")]
+              private static extern bool CloseDesktop(IntPtr handle);
+
+              public static bool IsDefaultInputDesktop() {
+                  IntPtr desktop = OpenInputDesktop(0, false, 1); // DESKTOP_READOBJECTS
+                  if (desktop == IntPtr.Zero) return false;
+                  try {
+                      var name = new StringBuilder(256);
+                      uint needed;
+                      return GetUserObjectInformation(desktop, 2, name, 512, out needed) && name.ToString() == "Default";
+                  } finally {
+                      CloseDesktop(desktop);
+                  }
+              }
+          }
+          '@
+          $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+          if (!$session -or ![Environment]::UserInteractive -or
+              $session -ne [RedlightConsole]::WTSGetActiveConsoleSessionId() -or
+              ![RedlightConsole]::IsDefaultInputDesktop()) {
+              throw 'Start the runner from the unlocked local console. A service, locked desktop or remote session cannot qualify.'
+          }
+          $stage = $env:PHYSICAL_STAGE
+          $archives = @(Get-ChildItem -LiteralPath "$stage/artifact" -File -Filter 'Redlight-*-win-x64.zip')
+          if ($archives.Count -ne 1) { throw 'Expected exactly one x64 portable archive.' }
+          $archive = $archives[0]
+          $localEvidence = Join-Path $env:LOCALAPPDATA "Redlight-Physical-Evidence/ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $localEvidence | Out-Null
+          $summary = [ordered]@{
+              package = $archive.Name
+              sha256 = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
+              osBuild = [int]$os.BuildNumber
+              passed = $false
+          }
+          try {
+              $parameters = @{ ProductZip = $archive.FullName; Backend = $env:BACKEND; EvidenceRoot = $localEvidence }
+              & ./Windows/Scripts/physical/Test-RedlightPhysical.ps1 @parameters *> "$localEvidence/console.txt"
+              $summary.passed = $true
+          } catch {
+              ($_ | Format-List * -Force | Out-String) |
+                  Set-Content -LiteralPath "$localEvidence/workflow-failure.txt" -Encoding UTF8
+              throw 'Physical harness failed. Review the private evidence on the test PC.'
+          } finally {
+              $report = @(Get-ChildItem -Path "$localEvidence/*/product.json" -File -ErrorAction SilentlyContinue)
+              if ($report.Count -eq 1) {
+                  $product = Get-Content -LiteralPath $report[0].FullName -Raw | ConvertFrom-Json
+                  $summary.passed = $summary.passed -and ($product.passed -eq $true)
+                  $summary.capture = [ordered]@{
+                      baseline = [int[]]$product.capture.baseline
+                      active = [int[]]$product.capture.active
+                      afterQuit = [int[]]$product.capture.afterQuit
+                      gammaChanged = $product.capture.gammaChanged -eq $true
+                  }
+                  $summary.displayIsolation = if ($product.displayIsolation.state -cin @('passed', 'skipped', 'failed')) {
+                      $product.displayIsolation.state
+                  } else { 'unreported' }
+              } else {
+                  $summary.passed = $false
+              }
+              $summary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$stage/evidence/qualification.json" -Encoding UTF8
+          }
+          if (!$summary.passed) { throw 'Physical harness did not produce a passing report.' }
+      - name: Attach sanitized qualification evidence
+        if: always() && env.PHYSICAL_STAGE != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Redlight-physical-x64-${{ inputs.backend }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.PHYSICAL_STAGE }}/evidence/provenance.json
+            ${{ env.PHYSICAL_STAGE }}/evidence/qualification.json
+          if-no-files-found: error
+      - name: Summarize qualification scope
+        if: always()
+        env:
+          QUALIFICATION_STATUS: ${{ job.status }}
+          HARNESS_OUTCOME: ${{ steps.harness.outcome }}
+        run: |
+          @"
+          ### Physical run status — $env:QUALIFICATION_STATUS
+
+          - Revision **$env:GITHUB_SHA**
+          - Windows validation run **$env:VALIDATION_RUN**
+          - Artifact ID **$env:ARTIFACT_ID**
+          - Backend requested **$env:BACKEND**
+          - Harness step **$env:HARNESS_OUTCOME**
+
+          Scope is the portable x64 archive and the automated digital desktop checks on this physical Windows 11 AMD64 SDR configuration. See qualification.json for the swatch and isolation summary and the local product.json for full results. Optical appearance, installer, updates, ARM64, HDR and the additional scenarios in Windows/PHYSICAL-PRODUCT.md require separate evidence.
+          "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
