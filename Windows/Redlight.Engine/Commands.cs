@@ -23,6 +23,15 @@ public sealed partial class ProductEngine
                 var (command, args) = ParseRequest(request);
                 if (command is "status" or "displayList" or "appsList")
                     return new(true, SnapshotCore());
+                if (command == "saturationPreview")
+                {
+                    if (args.Value.ValueKind == JsonValueKind.Null)
+                        saturationPreview = null;
+                    else if (!settings.SaturationEnabled && output.Capabilities.Saturation)
+                        saturationPreview = new(clock.GetTimestamp(), Whole(Percent(args.Value)));
+                    RefreshCore();
+                    return new(true);
+                }
                 if (command == "limitPreview")
                 {
                     if (args.Value.ValueKind is JsonValueKind.Null)
@@ -59,6 +68,8 @@ public sealed partial class ProductEngine
                         RefreshCore();
                     return new(false, SnapshotCore(), new("system", settingsError!));
                 }
+                if (saturationPreview is { } drag)
+                    saturationPreview = command == "saturation" ? drag with { Value = candidate.Saturation } : null;
                 if (plannedSample is { } learnedSample)
                     sample = learnedSample;
                 if (plannedLearning is { } learnedStatus)

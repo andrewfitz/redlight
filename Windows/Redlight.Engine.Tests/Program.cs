@@ -9,6 +9,7 @@ try
     ManualSmokeSequence(Path.Combine(root, "native-manual-sequence"));
     RulesAndPause(Path.Combine(root, "rules"));
     PopupRuleSliders(Path.Combine(root, "rule-sliders"));
+    SaturationDragPreview(Path.Combine(root, "saturation-preview"));
     AutoAndSunrise(Path.Combine(root, "auto"));
     LearnedAutomation(Path.Combine(root, "learning"));
     DwellPersistence(Path.Combine(root, "dwell"));
@@ -58,6 +59,34 @@ static DisplayDescriptor[] Displays() =>
     },
     new("mobile", "Wide Companion")
 ];
+
+static void SaturationDragPreview(string path)
+{
+    var output = new TestOutput();
+    var clock = new ManualClock();
+    using var engine = new ProductEngine(path, output, clock: clock);
+    engine.SetDisplays(Displays());
+    Send(engine, """{"command":"master","value":true}""");
+    clock.Advance(TimeSpan.FromSeconds(3));
+    var before = Send(engine, """{"command":"saturation","value":24}""");
+    Check(!before.SaturationEnabled && output.Effects[0].Saturation == 100, "Disabled Saturation must be neutral.");
+    Check(TryPreview(engine, """{"command":"saturationPreview","value":24}""") && output.Effects[0].Saturation == 24 &&
+        engine.Snapshot().Saturation == new LevelStatus(24, 100), "Holding the slider must preview without enabling the switch.");
+    Send(engine, """{"command":"saturation","value":48}""");
+    Check(output.Effects[0].Saturation == 48, "The temporary output must follow the stored global slider value.");
+    Check(TryPreview(engine, """{"command":"saturationPreview","value":null}""") && output.Effects[0].Saturation == 100,
+        "Releasing the slider must restore the neutral output.");
+    TryPreview(engine, """{"command":"saturationPreview","value":10}""");
+    clock.Advance(TimeSpan.FromSeconds(2));
+    engine.Refresh();
+    Check(output.Effects[0].Saturation == 100 && engine.Snapshot().Saturation.Set == 48,
+        "Losing the shell must release only the temporary preview.");
+    engine.SetForegroundApp(new("editor.exe", "Editor"));
+    Send(engine, """{"command":"appsSet","bundleID":"editor.exe","rule":{"hold":{"color":70,"whitepoint":80,"saturation":58}}}""");
+    clock.Advance(TimeSpan.FromSeconds(2));
+    TryPreview(engine, """{"command":"saturationPreview","value":0}""");
+    Check(output.Effects[0].Saturation == 58, "An app saturation override takes priority over the global preview.");
+}
 
 static void PopupRuleSliders(string path)
 {

@@ -17,6 +17,7 @@ public sealed partial class ProductEngine : IDisposable
     private PeekLease? peek;
     private PeekLease? shortcutPeek;
     private LimitPreview? limitPreview;
+    private SaturationPreview? saturationPreview;
     private LoginStatus? login;
     private string? outputError;
     private string? settingsError;
@@ -33,6 +34,7 @@ public sealed partial class ProductEngine : IDisposable
 
     private static readonly TimeSpan LimitPreviewDuration = TimeSpan.FromSeconds(2);
     private sealed record LimitPreview(long Timestamp, LearningChannel Channel, int Value);
+    private sealed record SaturationPreview(long Timestamp, int Value);
     private sealed record PeekLease(long Timestamp, bool WasPaused);
     private sealed record Fade(long Timestamp, TimeSpan Duration, DisplayEffect[] From);
     private readonly record struct Levels(int Color, int Whitepoint, int Saturation);
@@ -105,6 +107,7 @@ public sealed partial class ProductEngine : IDisposable
             ObjectDisposedException.ThrowIf(disposed, this);
             if (foreground == app)
                 return;
+            saturationPreview = null;
             foreground = app;
             InvalidateAuto();
             RefreshCore(.4);
@@ -189,6 +192,9 @@ public sealed partial class ProductEngine : IDisposable
         if (limitPreview is { } preview &&
             (clock.GetElapsedTime(preview.Timestamp, timestamp) >= LimitPreviewDuration || !settings.Adaptive))
             limitPreview = null;
+        if (saturationPreview is { } saturation && (settings.SaturationEnabled ||
+            clock.GetElapsedTime(saturation.Timestamp, timestamp) >= LimitPreviewDuration))
+            saturationPreview = null;
         if (LeaseExpired(peek, timestamp))
         {
             peek = null;
@@ -241,6 +247,12 @@ public sealed partial class ProductEngine : IDisposable
                     : null;
         }
         var rendered = Render(timestamp);
+        if (saturationPreview is { } drag && !hideTint && ActiveRule?.Saturation is null)
+        {
+            // Preview only this channel. A color or white-point fade continues underneath.
+            rendered = rendered.Select(effect => effect.Enabled && Preference(effect.Key).Enabled &&
+                Preference(effect.Key).SaturationOverride is null ? effect with { Saturation = drag.Value } : effect).ToArray();
+        }
         if (!forceApply && outputError == null && lastApplied.SequenceEqual(rendered))
             return;
         try

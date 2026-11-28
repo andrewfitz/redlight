@@ -20,6 +20,8 @@ public sealed partial class ProductEngine
                 Earlier(TimeSpan.FromSeconds(4) - clock.GetElapsedTime(lease.Timestamp, timestamp));
             if (limitPreview is { } preview)
                 Earlier(LimitPreviewDuration - clock.GetElapsedTime(preview.Timestamp, timestamp));
+            if (saturationPreview is { } saturation)
+                Earlier(LimitPreviewDuration - clock.GetElapsedTime(saturation.Timestamp, timestamp));
             if (shortcutPeek is { } shortcutLease)
                 Earlier(TimeSpan.FromSeconds(4) - clock.GetElapsedTime(shortcutLease.Timestamp, timestamp));
 
