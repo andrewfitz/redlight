@@ -17,7 +17,8 @@ param(
     [string] $Architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant(),
     [string] $BuildDirectory,
     [string] $SwiftRuntimeDirectory,
-    [string] $NuGetSource
+    [string] $NuGetSource,
+    [switch] $IncludeSymbols
 )
 
 Set-StrictMode -Version Latest
@@ -317,6 +318,7 @@ try {
     $automationOutput = Join-Path $buildRoot 'Automation'
     Invoke-Timed 'Production Swift automation build and policy tests' {
         $automationOptions = @{ Architecture = $Architecture; OutputDirectory = $automationOutput; Test = $true }
+        if ($IncludeSymbols) { $automationOptions.IncludeSymbols = $true }
         & (Join-Path $PSScriptRoot 'build-automation.ps1') @automationOptions
         Assert-NativeExecutable (Join-Path $automationOutput 'RedlightAutomation.dll')
     }
@@ -325,6 +327,7 @@ try {
     $version = (Get-Content -LiteralPath (Join-Path $repository 'VERSION') -Raw).Trim()
     $packageName = "Redlight-$version-win-$Architecture"
     $archive = Join-Path $productOutput "$packageName.zip"
+    $symbolArchive = Join-Path $productOutput "$packageName-symbols.zip"
     Invoke-Timed 'Publish native WinUI, host, CLI and runtime package' {
         $packageOptions = @{
             Architecture = $Architecture
@@ -334,6 +337,7 @@ try {
             Dotnet = $dotnetExecutable
         }
         if ($NuGetSource) { $packageOptions.NuGetSource = $NuGetSource }
+        if ($IncludeSymbols) { $packageOptions.IncludeSymbols = $true }
         & (Join-Path $PSScriptRoot 'package-redlight.ps1') @packageOptions
         $digest = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
         $checksum = (Get-Content -LiteralPath "$archive.sha256" -Raw).Trim()
@@ -347,6 +351,33 @@ try {
             [IO.Compression.ZipFile]::ExtractToDirectory($archive, $extracted)
         }
         $packageRoot = Join-Path $extracted $packageName
+        Invoke-Timed 'Verify package and symbol archive contents' {
+            if (Get-ChildItem -LiteralPath $packageRoot -File -Recurse -Filter '*.pdb') {
+                throw 'The product ZIP contains a PDB.'
+            }
+            if ($IncludeSymbols) {
+                $symbolRoot = Join-Path $extracted 'symbols'
+                [IO.Compression.ZipFile]::ExtractToDirectory($symbolArchive, $symbolRoot)
+                $manifest = Get-Content -LiteralPath (Join-Path $symbolRoot 'symbols.json') -Raw | ConvertFrom-Json
+                $digest = (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
+                if ($manifest.productArchiveSha256 -cne $digest -or $manifest.architecture -cne $Architecture) {
+                    throw 'The symbol manifest names a different product build.'
+                }
+                $expected = @(Get-ChildItem -LiteralPath $packageRoot -File -Recurse -Filter 'Redlight*.dll')
+                if ($manifest.modules.Count -ne $expected.Count) {
+                    throw 'The symbol manifest does not cover every product DLL.'
+                }
+                foreach ($entry in $manifest.modules) {
+                    $module = Join-Path $packageRoot $entry.module
+                    $pdb = Join-Path $symbolRoot $entry.pdb
+                    if ((Get-FileHash -LiteralPath $module).Hash.ToLowerInvariant() -cne $entry.moduleSha256 -or
+                        (Get-FileHash -LiteralPath $pdb).Hash.ToLowerInvariant() -cne $entry.pdbSha256 -or
+                        [PackageSymbols]::Match($module, $pdb, ($entry.pdbFormat -eq 'native')) -cne $entry.pdbId) {
+                        throw "The symbol manifest does not match $($entry.module)."
+                    }
+                }
+            }
+        }
         Invoke-Timed 'Packaged CLI offline JSON contract' {
             Test-PackagedCli $packageRoot $version
         }
@@ -360,6 +391,7 @@ try {
     if ($env:GITHUB_OUTPUT) {
         Add-Content -LiteralPath $env:GITHUB_OUTPUT "product-directory=$productOutput"
         Add-Content -LiteralPath $env:GITHUB_OUTPUT "product-archive=$archive"
+        if ($IncludeSymbols) { Add-Content -LiteralPath $env:GITHUB_OUTPUT "symbol-archive=$symbolArchive" }
     }
 } finally {
     Pop-Location

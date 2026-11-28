@@ -2,6 +2,11 @@ name: Windows validation
 
 on:
   workflow_dispatch:
+    inputs:
+      retain-symbols:
+        description: Build and retain matching crash symbols for this validation run
+        type: boolean
+        default: false
   pull_request:
     paths:
       - '.github/workflows/windows-validation.yml'
@@ -67,8 +72,9 @@ jobs:
         id: validation
         env:
           REDLIGHT_VALIDATION_ARCH: ${{ matrix.architecture }}
+          REDLIGHT_RETAIN_SYMBOLS: ${{ inputs.retain-symbols }}
         run: |
-          ./Windows/Scripts/test-windows.ps1 -Architecture $env:REDLIGHT_VALIDATION_ARCH -BuildDirectory (Join-Path $env:RUNNER_TEMP 'redlight-validation')
+          ./Windows/Scripts/test-windows.ps1 -Architecture $env:REDLIGHT_VALIDATION_ARCH -BuildDirectory (Join-Path $env:RUNNER_TEMP 'redlight-validation') -IncludeSymbols:($env:REDLIGHT_RETAIN_SYMBOLS -eq 'true')
       - name: Smoke test the per-user installer
         env:
           PRODUCT_ARCHIVE: ${{ steps.validation.outputs.product-archive }}
@@ -84,6 +90,15 @@ jobs:
             ${{ steps.validation.outputs.product-archive }}.sha256
           if-no-files-found: error
           compression-level: 0
+      - name: Retain crash symbols separately
+        if: ${{ inputs.retain-symbols }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Redlight-win-${{ matrix.architecture }}-symbols
+          path: ${{ steps.validation.outputs.symbol-archive }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
 
   stream-deck:
     name: Stream Deck ${{ matrix.architecture }} on ${{ matrix.image }}

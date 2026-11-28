@@ -20,4 +20,12 @@ The packaging script signs the staged Redlight executables, assemblies, Swift au
 
 Before distribution, extract each build on a clean supported Windows installation. Verify signatures against stock Windows trust, run the installer smoke tests, and retain the resulting archive and SHA-256 sidecar with the revision and version. Use `signtool verify /pa /all /tw` on the first-party files and require exit code `0`.
 
+## Crash symbols
+
+For each release architecture, build the Swift automation DLL with `build-automation.ps1 -IncludeSymbols`. Keep the generated `RedlightAutomation.pdb` alongside that DLL. Pass `-IncludeSymbols` to the signing invocation above. Packaging builds portable PDBs for the managed Redlight assemblies and verifies each PDB's identity against its final staged DLL after signing. The .NET app host executables and vendor dependencies use their respective upstream symbols.
+
+Keep `Redlight-<version>-win-<architecture>-symbols.zip` with the exact product ZIP in release storage. The symbol ZIP contains the product-owned PDBs and a `symbols.json` manifest with the matching product ZIP's SHA-256, PDB identifiers, and SHA-256 hashes for each module and PDB. The product ZIP contains no PDBs. A later rebuild generates its own module and symbol identities, so use the manifest to select symbols for a crash from a distributed build.
+
+Run the Windows validation workflow manually with `retain-symbols` enabled to exercise this path for x64 and ARM64. That run retains a separate symbol artifact per architecture for up to 90 days with the matching unsigned validation archives. For local validation, pass `-IncludeSymbols` to `test-windows.ps1`.
+
 To exercise argument validation without a signing certificate, run `./Windows/Scripts/tests/test-package-signing.ps1 -TestDirectory $testDirectory`. On Windows, pass `-SignTool $signToolPath` to include the missing-certificate check.

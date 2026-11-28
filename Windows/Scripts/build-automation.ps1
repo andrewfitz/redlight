@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string] $OutputDirectory,
     [ValidateSet('arm64', 'x64')][string] $Architecture = [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString().ToLowerInvariant(),
-    [switch] $Test
+    [switch] $Test,
+    [switch] $IncludeSymbols
 )
 
 Set-StrictMode -Version Latest
@@ -49,7 +50,15 @@ if ($IsWindows) {
     $compilerOptions = @('-swift-version', '6', '-D', 'REDLIGHT_AUTOMATION', '-emit-library',
         '-module-name', 'RedlightAutomation', '-O', '-target', $target, '-use-ld=lld',
         '-module-cache-path', $moduleCache)
+    if ($IncludeSymbols) {
+        $pdb = Join-Path $output 'RedlightAutomation.pdb'
+        $compilerOptions += @('-g', '-debug-info-format=codeview', '-Xlinker', '/DEBUG:FULL',
+            '-Xlinker', "/PDB:$pdb", '-Xlinker', '/PDBALTPATH:%_PDB%')
+    }
     swiftc @compilerOptions @linkExports @policy $adapter -o $dll
+    if ($IncludeSymbols -and !(Test-Path -LiteralPath $pdb -PathType Leaf)) {
+        throw "The Swift linker did not produce $pdb."
+    }
     $exportTable = dumpbin.exe /exports $dll
     foreach ($entry in $exports) {
         if (!($exportTable | Select-String -SimpleMatch $entry)) {
@@ -58,6 +67,7 @@ if ($IsWindows) {
     }
     Get-Item -LiteralPath $dll
 } else {
+    if ($IncludeSymbols) { throw 'Swift automation PDBs require a native Windows build.' }
     $Test = $true
 }
 

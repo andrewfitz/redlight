@@ -12,6 +12,7 @@ param(
     [string]$SwiftRuntimeDirectory,
     [string]$Dotnet = 'dotnet',
     [string]$NuGetSource,
+    [switch]$IncludeSymbols,
     [switch]$SignRelease,
     [ValidatePattern('\A[0-9A-Fa-f]{40}\z')]
     [string]$SigningCertificateThumbprint,
@@ -60,7 +61,10 @@ $output = [IO.Path]::GetFullPath($OutputDirectory)
 $package = "Redlight-$version-win-$Architecture"
 $zipPath = Join-Path $output "$package.zip"
 $rootPath = Join-Path $output $package
-foreach ($destination in @($zipPath, $rootPath, "$zipPath.sha256")) {
+$symbolZip = Join-Path $output "$package-symbols.zip"
+$destinations = @($zipPath, $rootPath, "$zipPath.sha256")
+if ($IncludeSymbols) { $destinations += $symbolZip }
+foreach ($destination in $destinations) {
     if (Test-Path -LiteralPath $destination) { throw "Output already exists: $destination" }
 }
 $automation = Get-Item -LiteralPath $AutomationLibrary
@@ -68,9 +72,11 @@ $swiftRuntime = (Resolve-Path -LiteralPath $SwiftRuntimeDirectory).Path
 [void][IO.Directory]::CreateDirectory($output)
 $work = Join-Path $output ('.build-' + [Guid]::NewGuid().ToString('N'))
 $stage = Join-Path $work 'stage'
+$symbolStage = Join-Path $work 'symbols'
 [void][IO.Directory]::CreateDirectory($stage)
 $stagedPaths = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
 $productBinaries = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$managedSymbols = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
 
 function Assert-PeMachine([string]$Path) {
     $file = [IO.File]::OpenRead($Path)
@@ -107,6 +113,49 @@ function Get-RelativeFiles([string]$Root) {
     })
     [Array]::Sort($files, [StringComparer]::Ordinal)
     $files
+}
+
+function New-SymbolBundle([string]$ProductArchiveHash) {
+    if (-not ('PackageSymbols' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'PackageSymbols.cs')
+    }
+    $entries = foreach ($module in (Get-RelativeFiles $stage)) {
+        if (!$productBinaries.Contains($module) -or [IO.Path]::GetExtension($module) -ne '.dll') { continue }
+        $native = $module -eq 'RedlightAutomation.dll'
+        $symbol = [IO.Path]::ChangeExtension($module, '.pdb')
+        $pdbSource = if ($native) {
+            [IO.Path]::ChangeExtension($automation.FullName, '.pdb')
+        } elseif ($managedSymbols.ContainsKey($symbol)) {
+            $managedSymbols[$symbol]
+        } else {
+            throw "Missing published portable PDB for $module."
+        }
+        $pdbPath = Join-Path $symbolStage $symbol
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($pdbPath))
+        [IO.File]::Copy($pdbSource, $pdbPath)
+        $modulePath = Join-Path $stage $module
+        $id = [PackageSymbols]::Match($modulePath, $pdbPath, $native)
+        [ordered]@{
+            module = $module
+            pdb = $symbol
+            pdbFormat = if ($native) { 'native' } else { 'portable' }
+            pdbId = $id
+            moduleSha256 = (Get-FileHash -LiteralPath $modulePath).Hash.ToLowerInvariant()
+            pdbSha256 = (Get-FileHash -LiteralPath $pdbPath).Hash.ToLowerInvariant()
+        }
+    }
+    $manifest = [ordered]@{
+        schemaVersion = 1
+        version = $version
+        architecture = $Architecture
+        signed = [bool]$SignRelease
+        productArchive = "$package.zip"
+        productArchiveSha256 = $ProductArchiveHash
+        modules = @($entries)
+    }
+    if ($env:GITHUB_SHA) { $manifest['sourceRevision'] = $env:GITHUB_SHA }
+    [IO.File]::WriteAllText((Join-Path $symbolStage 'symbols.json'), (($manifest | ConvertTo-Json -Depth 4) + "`n"))
+    [IO.Compression.ZipFile]::CreateFromDirectory($symbolStage, (Join-Path $work "$package-symbols.zip"))
 }
 
 function Add-ReleaseSignatures {
@@ -173,13 +222,26 @@ try {
         $projectDirectory = Join-Path $source "Windows/$project"
         $projectPath = Join-Path $projectDirectory "$project.csproj"
         $projectOutput = Join-Path $work $project
+        $debugType = if ($IncludeSymbols) { 'portable' } else { 'None' }
         $options = @('publish', $projectPath, '-c', 'Release', '-r', $rid, '--self-contained', 'true',
             '--artifacts-path', $artifacts, '-o', $projectOutput,
-            "-p:Version=$version", "-p:Platform=$platform", '-p:DebugType=None')
+            "-p:Version=$version", "-p:Platform=$platform", "-p:DebugType=$debugType")
+        if ($IncludeSymbols) { $options += '-p:CopyOutputSymbolsToPublishDirectory=true' }
         if ($NuGetSource) { $options += @('--source', $NuGetSource, '-p:NuGetAudit=false') }
         & $Dotnet @options
         if ($LASTEXITCODE -ne 0) { throw "Publish failed for $project (exit $LASTEXITCODE)." }
         foreach ($file in (Get-RelativeFiles $projectOutput)) {
+            if ([IO.Path]::GetExtension($file) -eq '.pdb') {
+                if ($IncludeSymbols -and $file -match '(?:^|/)redlight[^/]*\.pdb$') {
+                    $pdb = Join-Path $projectOutput $file
+                    if ($managedSymbols.ContainsKey($file) -and
+                        (Get-FileHash -LiteralPath $managedSymbols[$file]).Hash -ne (Get-FileHash -LiteralPath $pdb).Hash) {
+                        throw "Conflicting portable PDB outputs for $file."
+                    }
+                    $managedSymbols[$file] = $pdb
+                }
+                continue
+            }
             Add-PayloadFile (Join-Path $projectOutput $file) $file
             # Product assemblies and app hosts use Redlight names. Runtime and NuGet files retain vendor signatures.
             if ($file -match '(?:^|/)redlight[^/]*\.(exe|dll)$') { [void]$productBinaries.Add($file) }
@@ -235,10 +297,15 @@ try {
     finally { $archive.Dispose() }
 
     $zipHash = (Get-FileHash -LiteralPath $tempZip).Hash.ToLowerInvariant()
+    if ($IncludeSymbols) { New-SymbolBundle $zipHash }
     [IO.File]::WriteAllText((Join-Path $work 'archive.sha256'), "$zipHash  $package.zip`n")
     [IO.Directory]::Move($stage, $rootPath)
     [IO.File]::Move($tempZip, $zipPath)
     [IO.File]::Move((Join-Path $work 'archive.sha256'), "$zipPath.sha256")
+    if ($IncludeSymbols) {
+        [IO.File]::Move((Join-Path $work "$package-symbols.zip"), $symbolZip)
+        Write-Host "Retained matching crash symbols at $symbolZip"
+    }
     $buildType = if ($SignRelease) { 'signed release' } else { 'unsigned development' }
     Write-Host "Packaged $buildType build at $zipPath"
 }
