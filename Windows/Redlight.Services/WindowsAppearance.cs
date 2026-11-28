@@ -1,4 +1,5 @@
 using Microsoft.Win32;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
 namespace Redlight.Services;
@@ -16,6 +17,19 @@ public static class WindowsAppearance
         {
             using var settings = Registry.CurrentUser.OpenSubKey(Personalize);
             return settings?.GetValue(AppsTheme) is int and 0;
+        }
+    }
+
+    internal static uint TaskbarForeground
+    {
+        get
+        {
+            var contrast = new Native.HighContrast { Size = (uint)Marshal.SizeOf<Native.HighContrast>() };
+            if (Native.SystemParametersInfo(0x0042, contrast.Size, ref contrast, 0) && (contrast.Flags & 1) != 0)
+                return Native.GetSysColor(18); // COLOR_BTNTEXT
+
+            using var settings = Registry.CurrentUser.OpenSubKey(Personalize);
+            return settings?.GetValue(SystemTheme) is int and 1 ? 0x000000u : 0xffffffu;
         }
     }
 

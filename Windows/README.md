@@ -6,7 +6,7 @@ Redlight runs in the Windows notification area. The panel gives you a switch for
 
 Use Windows 11 version 24H2 (build 26100) or later. Choose the **win-x64** ZIP for an AMD or Intel PC and **win-arm64** for a Windows on Arm PC. Extract the entire archive. Open **Install-Redlight.cmd** to install for the current user, then open **Redlight** from Start. For portable use, open **RedlightShell.exe** inside the extracted folder. Both modes use the same preferences.
 
-On first launch, turn on a display and choose **Manual → Warm** to see the effect. Adjust **Color Temp** and **White Point** independently. **Pause** temporarily removes the tint and dimming, and **Resume** reapplies your settings. **Peek** removes the tint and dimming for four seconds. Close the panel to keep the filter running. Click the tray icon to open it again. **Quit** in the tray menu stops the host and releases its display effects.
+On first launch, turn on a display and choose **Manual → Warm** to see the effect. Adjust **Color Temp** and **White Point** independently. **Pause** temporarily removes the tint and dimming, and **Resume** reapplies your settings. **Peek** removes the tint and dimming for four seconds. Close the panel to keep the filter running. Click the tray icon to open or close the panel. The icon shows more lines as the tint deepens. **Quit** in Settings stops the host and releases its display effects.
 
 In **Auto**, choose a location in Settings. You can enter coordinates or ask Windows for device location. Set **Deepest by** or **Clear by** if the schedule should accommodate your sleep times. The Windows host calls the same Swift routines as the Mac app for the sun position, bedtime and wake ramps, and learned settings.
 

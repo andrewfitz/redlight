@@ -49,12 +49,16 @@ public sealed partial class ProductEngine
         }
     }
 
-    public (bool Paused, string StatusLine) TrayStatus()
+    public (bool ShowsTint, bool Inverted, int TargetColor, string StatusLine) TrayStatus()
     {
         lock (gate)
         {
             var active = Enabled ? ActiveRule : null;
-            return (Paused, StatusLine(active is null ? null : foreground?.Name, active));
+            // Like the status item on Mac, keep counting the tint through its fade-out
+            // and show the effective color target, including the current app's rule.
+            var visible = Render(clock.GetTimestamp());
+            return (visible.Any(effect => effect.Enabled), visible.Any(effect => effect.Inverted),
+                GetLevels().Target.Color, StatusLine(active is null ? null : foreground?.Name, active));
         }
     }
 

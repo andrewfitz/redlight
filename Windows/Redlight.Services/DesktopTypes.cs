@@ -4,7 +4,8 @@ public enum DesktopAction
 {
     Open, Settings, TogglePause, Quit,
     Toggle, Warmer, Cooler, Dimmer, Brighter, ToggleAppearance, ToggleAdaptive,
-    PresetDay, PresetWarm, PresetSunset, PresetNight, PresetLate
+    PresetDay, PresetWarm, PresetSunset, PresetNight, PresetLate,
+    TrayToggle
 }
 
 public enum DesktopChange

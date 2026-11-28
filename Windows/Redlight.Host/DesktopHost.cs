@@ -32,7 +32,7 @@ internal sealed partial class DesktopHost : IDisposable
     private bool outputDesktopAvailable = true;
     private int displayChanged = 1;
     private int foregroundChanged = 1;
-    private (bool Paused, string StatusLine)? lastTrayStatus;
+    private (TrayLevel Level, string StatusLine)? lastTrayStatus;
 
     public DesktopHost(string directory)
     {
@@ -50,7 +50,8 @@ internal sealed partial class DesktopHost : IDisposable
                 try
                 {
                     services = new(QueueAction, OnDesktopChange, iconPath: Path.Combine(AppContext.BaseDirectory, "Redlight.ico"),
-                        onShortcut: QueueShortcut);
+                        onShortcut: QueueShortcut, onTrayWindowCreated: ShellActivation.IdentifyTrayWindow,
+                        onTrayWindowDestroyed: ShellActivation.ForgetTrayWindow);
                     output.DisplaysChanged += OnDisplayInventory;
                     hotkeys = new(directory);
                     if (hotkeys.Load())
@@ -191,10 +192,11 @@ internal sealed partial class DesktopHost : IDisposable
         }
 
         engine.Refresh();
-        var trayStatus = engine.TrayStatus();
+        var (showsTint, inverted, targetColor, statusLine) = engine.TrayStatus();
+        var trayStatus = (Level: TrayGlyph.Level(showsTint, inverted, targetColor), StatusLine: statusLine);
         if (lastTrayStatus != trayStatus)
         {
-            services.UpdateTray(trayStatus.Paused, trayStatus.StatusLine);
+            services.UpdateTray(trayStatus.Level, trayStatus.StatusLine);
             lastTrayStatus = trayStatus;
         }
 
@@ -386,6 +388,7 @@ internal sealed partial class DesktopHost : IDisposable
         switch (action)
         {
             case DesktopAction.Open: OpenShell("--tray"); return;
+            case DesktopAction.TrayToggle: OpenShell("--tray-toggle"); return;
             case DesktopAction.Settings: OpenShell("--settings"); return;
             case DesktopAction.Quit: quitting = true; StopHost(); return;
         }

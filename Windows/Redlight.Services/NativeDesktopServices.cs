@@ -8,14 +8,12 @@ namespace Redlight.Services;
 
 /// <summary>Windows desktop integrations for the current interactive user session.</summary>
 [SupportedOSPlatform("windows")]
-public sealed class NativeDesktopServices : IDisposable
+public sealed partial class NativeDesktopServices : IDisposable
 {
-    private const uint TrayCallback = 0x8001;
     private const uint RunWork = 0x8002;
     private const uint Close = 0x0010;
     private const uint Timer = 0x0113;
     private const uint Hotkey = 0x0312;
-    private const uint NotifyAdd = 0, NotifyModify = 1, NotifyDelete = 2, NotifyFocus = 3, NotifyVersion = 4;
     private const uint NoRepeat = 0x4000;
     private const nuint MaintenanceTimer = 1, GestureTimer = 2, RecordingTimer = 3, HudHideTimer = 4, HudAnnounceTimer = 5;
     private static readonly Guid SessionDisplayStatus = new("2b84c20e-ad23-4ddf-93db-05ffbd7efca5");
@@ -30,28 +28,24 @@ public sealed class NativeDesktopServices : IDisposable
     private int nextHotkey;
     private bool watchingShortcuts, recording;
     private long recordingUntil, hudHideAt, hudAnnounceAt;
-    private readonly bool enableTray;
-    private readonly string? iconPath;
     private readonly Native.WindowProcedure windowProcedure;
     private readonly Native.EventProcedure foregroundProcedure;
     private readonly ConcurrentQueue<Action> work = new();
     private readonly TaskCompletionSource<bool> opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Thread thread;
     private readonly Dictionary<int, HotkeyBinding> registered = new();
-    private nint window, icon, foregroundHook, powerNotification, lastForeground;
-    private bool ownsIcon, trayAdded, trayV4, wtsRegistered, paused, maintenanceTimer;
-    private uint taskbarCreated;
+    private nint window, foregroundHook, powerNotification, lastForeground;
+    private bool wtsRegistered, maintenanceTimer;
     private int disposed;
-    private string tooltip = "Redlight";
     private bool? displaysAwake;
-    private string? trayError;
     private IReadOnlyList<HotkeyRegistrationFailure> hotkeyFailures = [];
 
     public IReadOnlyList<HotkeyRegistrationFailure> HotkeyFailures => Volatile.Read(ref hotkeyFailures);
 
     /// <summary>Callbacks execute on the native message thread. Queue application commands to their owner.</summary>
     public NativeDesktopServices(Action<DesktopAction> onAction, Action<DesktopChange> onChange,
-        string? iconPath = null, bool enableTray = true, Action<ShortcutEvent>? onShortcut = null)
+        string? iconPath = null, bool enableTray = true, Action<ShortcutEvent>? onShortcut = null,
+        Action<nint, uint>? onTrayWindowCreated = null, Action<nint>? onTrayWindowDestroyed = null)
     {
         this.onAction = onAction ?? throw new ArgumentNullException(nameof(onAction));
         this.onChange = onChange ?? throw new ArgumentNullException(nameof(onChange));
@@ -64,41 +58,13 @@ public sealed class NativeDesktopServices : IDisposable
             () => ShortcutKeyboard.IsDown(0x1b), ShortcutKeyboard.Repeat);
         this.iconPath = iconPath;
         this.enableTray = enableTray;
+        this.onTrayWindowCreated = onTrayWindowCreated;
+        this.onTrayWindowDestroyed = onTrayWindowDestroyed;
         windowProcedure = HandleMessage;
         foregroundProcedure = (_, _, handle, _, _, _, _) => ReportForeground(handle);
         thread = new Thread(Run) { IsBackground = true, Name = "Redlight Windows desktop events" };
         thread.Start();
         opened.Task.GetAwaiter().GetResult();
-    }
-
-    /// <summary>The most recent tray registration error. The service retries when Explorer returns.</summary>
-    public string? TrayError => Volatile.Read(ref trayError);
-
-    public void UpdateTray(bool paused, string? status = null)
-    {
-        if (!enableTray)
-            return;
-
-        string caption = string.IsNullOrWhiteSpace(status)
-            ? (paused ? "Redlight (paused)" : "Redlight")
-            : $"Redlight — {status}";
-        if (caption.Length > 127)
-        {
-            int limit = char.IsHighSurrogate(caption[126]) ? 126 : 127;
-            caption = caption[..limit];
-        }
-
-        // Never block the engine writer while Windows has the native menu open.
-        Post(() =>
-        {
-            this.paused = paused;
-            if (tooltip == caption)
-                return;
-            tooltip = caption;
-            var data = TrayData();
-            if (!trayAdded || !Native.Shell_NotifyIcon(NotifyModify, ref data))
-                InstallTray();
-        });
     }
 
     public IReadOnlyList<HotkeyRegistrationFailure> ConfigureHotkeys(IReadOnlyList<HotkeyBinding> bindings)
@@ -271,7 +237,7 @@ public sealed class NativeDesktopServices : IDisposable
 
     private static string? Validate(HotkeyBinding binding)
     {
-        if (!Enum.IsDefined(binding.Action) || binding.Action is DesktopAction.Open or DesktopAction.Settings or DesktopAction.Quit)
+        if (!Enum.IsDefined(binding.Action) || binding.Action is DesktopAction.Open or DesktopAction.Settings or DesktopAction.Quit or DesktopAction.TrayToggle)
             return "This action cannot be assigned a global shortcut.";
         if ((binding.Modifiers & ~AllModifiers) != 0 ||
             (binding.Modifiers & (HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Windows)) == 0
@@ -324,13 +290,7 @@ public sealed class NativeDesktopServices : IDisposable
 
             if (enableTray)
             {
-                if (iconPath is not null)
-                {
-                    icon = Native.LoadImage(0, iconPath, 1, 0, 0, 0x50); // LR_LOADFROMFILE | LR_DEFAULTSIZE
-                    ownsIcon = icon != 0;
-                }
-                if (icon == 0)
-                    icon = Native.LoadIcon(0, 32512); // IDI_APPLICATION
+                onTrayWindowCreated?.Invoke(window, TrayNotification.IconId);
                 InstallTray();
             }
 
@@ -362,11 +322,8 @@ public sealed class NativeDesktopServices : IDisposable
                 CancelShortcuts();
                 hud.Dispose();
                 Native.KillTimer(window, RecordingTimer);
-                if (trayAdded)
-                {
-                    var data = TrayData();
-                    Native.Shell_NotifyIcon(NotifyDelete, ref data);
-                }
+                if (enableTray)
+                    RemoveTray();
                 foreach (int id in registered.Keys)
                     Native.UnregisterHotKey(window, id);
                 if (wtsRegistered)
@@ -380,8 +337,6 @@ public sealed class NativeDesktopServices : IDisposable
                 Native.DestroyWindow(window);
                 window = 0;
             }
-            if (ownsIcon)
-                Native.DestroyIcon(icon);
             if (classRegistered)
                 Native.UnregisterClass(windowClass, instance);
         }
@@ -401,7 +356,6 @@ public sealed class NativeDesktopServices : IDisposable
             switch (message)
             {
                 case Close:
-                    Native.EndMenu();
                     Native.PostQuitMessage(0);
                     return 0;
                 case RunWork:
@@ -443,7 +397,8 @@ public sealed class NativeDesktopServices : IDisposable
                     UpdateMaintenanceTimer();
                     return 0;
                 case TrayCallback:
-                    HandleTrayEvent(wParam, lParam);
+                    if (trayAdded && TrayNotification.IsActivation(trayV4, wParam, lParam))
+                        onAction(DesktopAction.TrayToggle);
                     return 0;
                 case Hotkey:
                     uint encoded = (uint)lParam;
@@ -461,8 +416,17 @@ public sealed class NativeDesktopServices : IDisposable
                     CancelShortcuts();
                     onChange(DesktopChange.SessionEnding);
                     return 0;
+                case 0x0015: // WM_SYSCOLORCHANGE
+                case 0x001a: // WM_SETTINGCHANGE
+                case 0x02e0: // WM_DPICHANGED
+                case 0x031a: // WM_THEMECHANGED
+                    if (enableTray && UpdateTrayIcon())
+                        PublishTray();
+                    break;
                 case 0x007e: // WM_DISPLAYCHANGE
                 case 0x0219 when wParam == 7: // DBT_DEVNODES_CHANGED
+                    if (enableTray && UpdateTrayIcon())
+                        PublishTray();
                     onChange(DesktopChange.DisplayChanged);
                     return 0;
                 case 0x0218: // WM_POWERBROADCAST
@@ -536,24 +500,6 @@ public sealed class NativeDesktopServices : IDisposable
         }
     }
 
-    private Native.NotifyIcon TrayData() => new()
-    {
-        Size = (uint)Marshal.SizeOf<Native.NotifyIcon>(),
-        Window = window, Id = 1, Flags = 1 | 2 | 4 | 0x80, Callback = TrayCallback,
-        Icon = icon, Tooltip = tooltip, Info = "", Title = "", Version = 4
-    };
-
-    private void InstallTray()
-    {
-        var data = TrayData();
-        trayAdded = Native.Shell_NotifyIcon(NotifyAdd, ref data);
-        if (!trayAdded)
-            trayAdded = Native.Shell_NotifyIcon(NotifyModify, ref data);
-        trayV4 = trayAdded && Native.Shell_NotifyIcon(NotifyVersion, ref data);
-        Volatile.Write(ref trayError, trayAdded ? null : "Explorer is unavailable or refused the Redlight notification icon.");
-        UpdateMaintenanceTimer();
-    }
-
     private void UpdateMaintenanceTimer()
     {
         bool needed = (enableTray && !trayAdded) || !wtsRegistered || foregroundHook == 0;
@@ -565,64 +511,6 @@ public sealed class NativeDesktopServices : IDisposable
         {
             Native.KillTimer(window, MaintenanceTimer);
             maintenanceTimer = false;
-        }
-    }
-
-    private void HandleTrayEvent(nuint wParam, nint lParam)
-    {
-        switch ((uint)lParam & 0xffff)
-        {
-            case 0x400 when trayV4: // NIN_SELECT
-            case 0x401 when trayV4: // NIN_KEYSELECT
-            case 0x202 when !trayV4: // WM_LBUTTONUP
-                onAction(DesktopAction.Open);
-                break;
-            case 0x7b when trayV4: // WM_CONTEXTMENU
-                var point = new Native.Point { X = unchecked((short)wParam), Y = unchecked((short)(wParam >> 16)) };
-                if (point.X == -1 && point.Y == -1)
-                    Native.GetCursorPos(out point);
-                ShowMenu(point);
-                break;
-            case 0x205 when !trayV4: // WM_RBUTTONUP
-                if (Native.GetCursorPos(out var cursor))
-                    ShowMenu(cursor);
-                break;
-        }
-    }
-
-    private void ShowMenu(Native.Point position)
-    {
-        nint menu = Native.CreatePopupMenu();
-        if (menu == 0)
-            return;
-
-        uint selected;
-        try
-        {
-            Native.AppendMenu(menu, 0, 1, "Open Redlight");
-            Native.AppendMenu(menu, 0, 2, paused ? "Resume Redlight" : "Pause for 30 minutes");
-            Native.AppendMenu(menu, 0, 3, "Settings");
-            Native.AppendMenu(menu, 0x0800, 0, null); // MF_SEPARATOR
-            Native.AppendMenu(menu, 0, 4, "Quit Redlight");
-            Native.SetForegroundWindow(window);
-            selected = Native.TrackPopupMenu(menu, 0x0102, position.X, position.Y, 0, window, 0);
-            Native.PostMessage(window, 0, 0, 0); // Let the next click dismiss the popup reliably.
-        }
-        finally
-        {
-            Native.DestroyMenu(menu);
-        }
-
-        switch (selected)
-        {
-            case 1: onAction(DesktopAction.Open); break;
-            case 2: onAction(DesktopAction.TogglePause); break;
-            case 3: onAction(DesktopAction.Settings); break;
-            case 4: onAction(DesktopAction.Quit); break;
-            default:
-                var data = TrayData();
-                Native.Shell_NotifyIcon(NotifyFocus, ref data);
-                break;
         }
     }
 

@@ -142,6 +142,8 @@ static void RulesAndPause(string path)
         var hold = engine.Snapshot();
         Check(hold.ActiveApp?.BundleID == "notepad.exe" && hold.Color == new LevelStatus(100, 28)
             && hold.Saturation == new LevelStatus(0, 25), "Hold failed to resolve by executable name.");
+        Check(engine.TrayStatus() is { ShowsTint: true, Inverted: true, TargetColor: 28 },
+            "The tray must show the Hold's effective color target while tint is visible.");
         Check(hold.ActiveApp!.Rule.TryGetProperty("hold", out _), "Rule must serialize as a Mac v9 enum.");
         var shortcut = Send(engine, """{"command":"shortcutStep","channel":"color","value":-5}""");
         Check(shortcut.Color == new LevelStatus(100, 23), "Foreground shortcut must edit the Hold, not the global slider.");
@@ -152,6 +154,8 @@ static void RulesAndPause(string path)
         engine.Refresh();
         Check(engine.Snapshot().On && !output.Effects[0].Enabled && output.Effects[0].Inverted,
             "App Pause must conceal tint but preserve master selection and inversion.");
+        Check(engine.TrayStatus() is { ShowsTint: false, Inverted: true },
+            "After an app Pause completes, only inversion must remain in the tray state.");
         engine.SetForegroundApp(null);
         var peek = Send(engine, """{"command":"peek","value":"on"}""");
         Check(peek.Peeking && peek.On, "Peek must preserve master status.");

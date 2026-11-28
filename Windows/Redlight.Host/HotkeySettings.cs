@@ -121,7 +121,7 @@ internal sealed class HotkeySettings(string directory)
 
     private static void ValidateAction(DesktopAction action)
     {
-        if (!Enum.IsDefined(action) || action is DesktopAction.Open or DesktopAction.Settings or DesktopAction.Quit)
+        if (!Enum.IsDefined(action) || action is DesktopAction.Open or DesktopAction.Settings or DesktopAction.Quit or DesktopAction.TrayToggle)
             throw new ArgumentException("That action does not support a keyboard shortcut.");
     }
 }

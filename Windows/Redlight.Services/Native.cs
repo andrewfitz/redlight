@@ -76,18 +76,31 @@ internal static class Native
     [DllImport("user32", CharSet = Unicode)] internal static extern nint LoadImage(nint instance, string name, uint type, int width, int height, uint flags);
     [DllImport("user32", CharSet = Unicode)] internal static extern nint LoadIcon(nint instance, nint name);
     [DllImport("user32")] internal static extern bool DestroyIcon(nint icon);
-    [DllImport("user32")] internal static extern bool EndMenu();
-    [DllImport("user32")] internal static extern nint CreatePopupMenu();
-    [DllImport("user32", CharSet = Unicode)] internal static extern bool AppendMenu(nint menu, uint flags, nuint id, string? text);
-    [DllImport("user32")] internal static extern uint TrackPopupMenu(nint menu, uint flags, int x, int y, int reserved, nint window, nint rect);
-    [DllImport("user32")] internal static extern bool DestroyMenu(nint menu);
-    [DllImport("user32")] internal static extern bool SetForegroundWindow(nint window);
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct HighContrast
+    {
+        internal uint Size, Flags;
+        internal nint DefaultScheme;
+    }
+
+    [DllImport("user32", CharSet = Unicode)] internal static extern nint FindWindow(string className, string? name);
+    [DllImport("user32")] internal static extern uint GetDpiForWindow(nint window);
+    [DllImport("user32")] internal static extern int GetSystemMetricsForDpi(int index, uint dpi);
+    [DllImport("user32")] internal static extern uint GetSysColor(int index);
+    [DllImport("user32", CharSet = Unicode)] internal static extern bool SystemParametersInfo(uint action, uint parameter, ref HighContrast value, uint flags);
+    [DllImport("user32")] internal static extern nint CreateIconFromResourceEx(byte[] bits, uint size,
+        bool icon, uint version, int width, int height, uint flags);
     [DllImport("user32")] internal static extern bool GetCursorPos(out Point point);
     [DllImport("user32", SetLastError = true)] internal static extern bool RegisterHotKey(nint window, int id, uint modifiers, uint key);
     [DllImport("user32")] internal static extern bool UnregisterHotKey(nint window, int id);
     [DllImport("user32")] internal static extern nint SetWinEventHook(uint min, uint max, nint module, EventProcedure callback, uint process, uint thread, uint flags);
     [DllImport("user32")] internal static extern bool UnhookWinEvent(nint hook);
     [DllImport("user32")] internal static extern nint GetForegroundWindow();
+    [DllImport("user32")] internal static extern bool EnumWindows(ChildWindowProcedure callback, nint data);
+    [DllImport("user32")] internal static extern bool IsWindowVisible(nint window);
+    [DllImport("user32")] internal static extern nint GetWindow(nint window, uint command);
+    [DllImport("user32", CharSet = CharSet.Unicode)] internal static extern int GetWindowTextLength(nint window);
+    [DllImport("dwmapi")] internal static extern int DwmGetWindowAttribute(nint window, int attribute, out int value, int size);
     [DllImport("user32", CharSet = Unicode)] internal static extern int GetClassName(nint window, StringBuilder name, int size);
     [DllImport("user32")] internal static extern bool EnumChildWindows(nint window, ChildWindowProcedure callback, nint data);
     [DllImport("user32")] internal static extern uint GetWindowThreadProcessId(nint window, out uint processId);
