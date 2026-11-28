@@ -255,8 +255,23 @@ internal sealed class RedlightWindow : Window
         finally { connection.Release(); }
     }
 
-    private async Task<bool> Send(object command, string? writing = null)
+    private async Task<string?> SendSettingsCommand(object command)
     {
+        string? failure = null;
+        return await Send(command, settingsError: message => failure = message)
+            ? null : failure ?? "Redlight could not apply this change.";
+    }
+
+    private async Task<bool> Send(object command, string? writing = null, Action<string>? settingsError = null)
+    {
+        void ReportFailure(string message)
+        {
+            if (settingsError is null)
+                ShowError(message);
+            else
+                settingsError(message);
+        }
+
         try
         {
             await connection.WaitAsync(lifetime.Token);
@@ -265,7 +280,7 @@ internal sealed class RedlightWindow : Window
                 var reply = await client.SendAsync(command, startIfMissing: false, cancellationToken: lifetime.Token);
                 if (!Bool(reply, "ok"))
                 {
-                    ShowError(ErrorMessage(reply) ?? "Redlight could not complete the adjustment.");
+                    ReportFailure(ErrorMessage(reply) ?? "Redlight could not complete the adjustment.");
                     return false;
                 }
                 var next = Get(reply, "status");
@@ -274,7 +289,7 @@ internal sealed class RedlightWindow : Window
                 if (writing is not null)
                     inFlight.Remove(writing);
                 if (next.ValueKind == JsonValueKind.Object)
-                    Accept(next);
+                    Accept(next, preserveSettingsDrafts: settingsError is null);
                 ShowError(null);
                 return true;
             }
@@ -284,7 +299,7 @@ internal sealed class RedlightWindow : Window
         catch (Exception ex)
         {
             Disconnect("The Redlight engine is unavailable.");
-            ShowError(ex.Message);
+            ReportFailure(ex.Message);
             return false;
         }
         finally
@@ -296,7 +311,7 @@ internal sealed class RedlightWindow : Window
         }
     }
 
-    private void Accept(JsonElement next)
+    private void Accept(JsonElement next, bool preserveSettingsDrafts = true)
     {
         if (lifetime.IsCancellationRequested)
             return;
@@ -309,7 +324,7 @@ internal sealed class RedlightWindow : Window
         connected = true;
         retry.Visibility = Visibility.Collapsed;
         lastSolarMinute = minute;
-        ApplyStatus();
+        ApplyStatus(preserveSettingsDrafts);
     }
 
     private void Disconnect(string reason)
@@ -331,7 +346,9 @@ internal sealed class RedlightWindow : Window
         error.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void ApplyStatus()
+    private void ApplyStatus() => ApplyStatus(preserveSettingsDrafts: true);
+
+    private void ApplyStatus(bool preserveSettingsDrafts)
     {
         updating = true;
         var on = Bool(status, "enabled") || Bool(status, "on");
@@ -424,7 +441,7 @@ internal sealed class RedlightWindow : Window
             !canSaturate ? "Unavailable with the current display output." : "";
         unavailable.Visibility = connected && unavailable.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        settings?.Update(connected ? status : default);
+        settings?.Update(connected ? status : default, preserveSettingsDrafts);
         updating = false;
     }
 
@@ -766,7 +783,8 @@ internal sealed class RedlightWindow : Window
         if (scroll.Content is not StackPanel page || settings is not null)
             return;
         controlsReturnFocus = returnFocus;
-        settings = new SettingsPage(palette, command => Send(command), CloseSettings, displayKey, AppWindow.Id);
+        ShowError(null);
+        settings = new SettingsPage(palette, SendSettingsCommand, CloseSettings, displayKey, AppWindow.Id);
         if (section is not null)
             settings.ShowSection(section, direct: true);
         if (connected)

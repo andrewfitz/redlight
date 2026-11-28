@@ -16,7 +16,9 @@ param(
 
     [string]$EvidencePath,
 
-    [switch]$ExerciseSystemAppearance
+    [switch]$ExerciseSystemAppearance,
+
+    [switch]$CollectDiagnostics
 )
 
 $ErrorActionPreference = 'Stop'
@@ -327,6 +329,10 @@ try {
     }
     Assert-True (!$tinted.outputError) "Output returned an error: $($tinted.outputError)"
     $results.activeOutput = $tinted.outputReports
+    if ($CollectDiagnostics) {
+        $results.diagnostics = Invoke-Redlight @('diagnostics')
+        $results.selfTest = Invoke-Redlight @('self-test')
+    }
     $primaryOutput = $tinted.outputReports | Where-Object { $_.key -eq $display.key }
     $gammaActive = [RedlightAcceptance.Native]::PrimaryGamma()
     $results.capture.gammaReadable = $null -ne $gammaBaseline -and $null -ne $gammaActive
@@ -495,6 +501,44 @@ try {
     }
 
     $null = Invoke-Redlight @('location', '41.88', '-87.63')
+    $null = Invoke-Redlight @('adaptive', 'bedtime', '23:15')
+    Invoke-Control (Wait-Control $window 'OpenSettings')
+    $null = Wait-For 'Settings show the saved bedtime' {
+        try { (Wait-Control $window 'bedtime-time').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
+        catch [Windows.Automation.ElementNotAvailableException] {}
+    } { param($time) $time -eq '23:15' }
+    (Wait-Control $window 'bedtime-time').SetFocus()
+    Set-Text $window 'bedtime-time' '22:47'
+    $null = Invoke-Redlight @('adaptive', 'wake', '06:44')
+    $null = Wait-For 'External refresh preserves the bedtime draft and focus' {
+        try {
+            $wake = (Wait-Control $window 'wake-time').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+            $draft = Wait-Control $window 'bedtime-time'
+            [pscustomobject]@{
+                Wake = $wake
+                Bedtime = $draft.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+                Focused = $draft.Current.HasKeyboardFocus
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] {}
+    } { param($form) $form.Wake -eq '06:44' -and $form.Bedtime -eq '22:47' -and $form.Focused }
+    Invoke-Control (Wait-Control $window 'bedtime-set')
+    $null = Wait-For 'Settings save the preserved draft' { Invoke-Redlight @('status') } { param($s) $s.bedtime -eq '22:47' }
+    $results.ui.settingsRetainsDraftAndFocus = $true
+    Invoke-Control (Wait-Control $window 'Settings-rules')
+    Set-Text $window 'RuleAppId' 'redlight-invalid-rule.exe'
+    Set-Text $window 'RuleAppName' ('x' * 1025)
+    Invoke-Control (Wait-Control $window 'SaveRule')
+    $errorMessage = 'An app name must be 1024 characters or fewer and contain no control characters.'
+    $errorLabel = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::NameProperty, $errorMessage)
+    $null = Wait-For 'Settings shows the exact engine error' {
+        $banner = Wait-Control $window 'SettingsError'
+        $banner.Current.Name -eq $errorMessage -or
+            $null -ne $banner.FindFirst([Windows.Automation.TreeScope]::Descendants, $errorLabel)
+    } { param($shown) $shown }
+    $results.ui.settingsShowsEngineError = $true
+    Invoke-Control (Wait-Control $window 'SettingsBack')
+    Invoke-Control (Wait-Control $window 'SettingsBack')
     $null = Invoke-Redlight @('adaptive', 'bedtime', '23:15')
     $null = Invoke-Redlight @('adaptive', 'wake', '06:45')
     Invoke-Control (Wait-Control $window 'ModeAuto')

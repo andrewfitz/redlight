@@ -20,7 +20,7 @@ internal sealed partial class SettingsPage
         var editor = Card("Add or edit a rule");
         var identity = Input("App identity", "RuleAppId", placeholder: "Executable path, name or package ID");
         var displayName = Input("Display name (optional)", "RuleAppName");
-        var kind = Choice("When the app is active", "RuleKind", ["Pause Redlight", "Hold levels", "Shift levels"], 0);
+        var kind = Choice("When the app is active", "RuleKind", ["Pause Redlight", "Hold levels", "Shift levels"], 0, draft: true);
         var levels = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
         var color = Input("Color (%)", "RuleColor", "50");
         var whitepoint = Input("White point (%)", "RuleWhitePoint", "75");

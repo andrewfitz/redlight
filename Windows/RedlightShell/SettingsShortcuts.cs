@@ -92,7 +92,8 @@ internal sealed partial class SettingsPage
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
             };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(editor, $"Hotkey-{id}");
+            AutomationProperties.SetAutomationId(editor, $"Hotkey-{id}");
+            expanders[id] = editor;
             if (!string.IsNullOrWhiteSpace(reason))
                 options.Children.Add(Body(reason));
 

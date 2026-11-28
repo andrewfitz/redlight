@@ -90,7 +90,7 @@ internal sealed partial class SettingsPage
         if (!Connected)
             return;
 
-        var mode = Choice("Location source", "LocationSource", ["Automatic", "Coordinates"], manual ? 1 : 0);
+        var mode = Choice("Location source", "LocationSource", ["Automatic", "Coordinates"], manual ? 1 : 0, draft: true);
         panel.Children.Add(mode);
         var coordinates = new StackPanel { Spacing = 8, Visibility = manual ? Visibility.Visible : Visibility.Collapsed };
         var latitude = Input("Latitude (−90 to 90)", "Latitude", CoordinateText("latitude"));
@@ -135,7 +135,8 @@ internal sealed partial class SettingsPage
         windows.Children.Add(Link("Open Windows location permissions", "WindowsLocationPrivacy", "ms-settings:privacy-location"));
         mode.SelectionChanged += (_, _) =>
         {
-            Report(null);
+            if (!restoringChoices)
+                Report(null);
             coordinates.Visibility = mode.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
             automatic.Visibility = mode.SelectedIndex == 0 && (manual || usesWindowsLocation)
                 ? Visibility.Visible : Visibility.Collapsed;

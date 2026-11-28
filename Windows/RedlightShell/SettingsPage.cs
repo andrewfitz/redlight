@@ -3,13 +3,15 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 
 namespace RedlightShell;
 
 internal sealed partial class SettingsPage : StackPanel
 {
     private readonly EmberPalette palette;
-    private readonly Func<object, Task<bool>> send;
+    private readonly Func<object, Task<string?>> send;
     private readonly Action back;
     private readonly string? displayKey;
     private readonly Microsoft.UI.WindowId? owner;
@@ -17,12 +19,17 @@ internal sealed partial class SettingsPage : StackPanel
     private string section = "";
     private bool openedFromControls;
     private string? lastView;
+    private string? renderedSection;
+    private readonly Dictionary<string, (TextBox Field, string Initial)> inputs = [];
+    private readonly Dictionary<string, (ComboBox Field, int Initial)> choices = [];
+    private readonly Dictionary<string, Expander> expanders = [];
+    private bool restoringChoices;
     private string? message;
     private InfoBar? error;
     private TextBlock? foregroundLabel;
     private Button? useForeground;
 
-    public SettingsPage(EmberPalette palette, Func<object, Task<bool>> send, Action back, string? displayKey = null,
+    public SettingsPage(EmberPalette palette, Func<object, Task<string?>> send, Action back, string? displayKey = null,
         Microsoft.UI.WindowId? owner = null)
     {
         this.palette = palette;
@@ -42,10 +49,10 @@ internal sealed partial class SettingsPage : StackPanel
         Render();
     }
 
-    public void Update(JsonElement snapshot)
+    public void Update(JsonElement snapshot, bool preserveDrafts = true)
     {
         status = snapshot.ValueKind == JsonValueKind.Object ? snapshot : default;
-        Render();
+        Render(preserveDrafts: preserveDrafts);
         UpdateForeground();
     }
 
@@ -60,7 +67,7 @@ internal sealed partial class SettingsPage : StackPanel
         Render(moveFocus: true);
     }
 
-    private void Render(bool moveFocus = false)
+    private void Render(bool moveFocus = false, bool preserveDrafts = true)
     {
         var display = displayKey is null ? default
             : Items(status, "displays").FirstOrDefault(item => Value(item, "key") == displayKey);
@@ -71,7 +78,7 @@ internal sealed partial class SettingsPage : StackPanel
             : section switch
             {
                 "location" => Fingerprint(status, "latitude", "longitude", "locationSource", "deviceLocationEnabled"),
-                "rules" => string.Join("\n", Items(status, "appRules").Select(item => Fingerprint(item, "bundleID", "rule")))
+                "rules" => string.Join("\n", Items(status, "appRules").Select(item => Fingerprint(item, "bundleID", "name", "rule")))
                     + Fingerprint(status, "capabilities"),
                 "presets" => Fingerprint(status, "presets", "activePreset"),
                 "shortcuts" => Fingerprint(status, "hotkeys", "hotkeyFailures", "hotkeyError"),
@@ -85,8 +92,28 @@ internal sealed partial class SettingsPage : StackPanel
         if (lastView == key)
             return;
 
+        var sameSection = renderedSection == section;
+        var focusedId = sameSection ? FocusedControlId() : null;
+        (int Start, int Length)? textSelection = focusedId is not null && inputs.TryGetValue(focusedId, out var focusedInput)
+            ? (focusedInput.Field.SelectionStart, focusedInput.Field.SelectionLength) : null;
+        var drafts = sameSection && preserveDrafts
+            ? inputs.Where(item => item.Value.Field.Text != item.Value.Initial)
+                .ToDictionary(item => item.Key, item => item.Value.Field.Text)
+            : new Dictionary<string, string>();
+        var selectedChoices = sameSection && preserveDrafts
+            ? choices.Where(item => item.Value.Field.SelectedIndex >= 0 &&
+                item.Value.Field.SelectedIndex != item.Value.Initial)
+                .ToDictionary(item => item.Key, item => item.Value.Field.SelectedIndex)
+            : new Dictionary<string, int>();
+        var expanded = sameSection
+            ? expanders.Where(item => item.Value.IsExpanded).Select(item => item.Key).ToArray()
+            : [];
         lastView = key;
+        renderedSection = section;
         Children.Clear();
+        inputs.Clear();
+        choices.Clear();
+        expanders.Clear();
         foregroundLabel = null;
         useForeground = null;
 
@@ -140,8 +167,59 @@ internal sealed partial class SettingsPage : StackPanel
             }
         }
 
-        if (moveFocus)
-            DispatcherQueue.TryEnqueue(() => backButton.Focus(FocusState.Programmatic));
+        restoringChoices = true;
+        try
+        {
+            foreach (var (id, index) in selectedChoices)
+                if (choices.TryGetValue(id, out var choice) && index < choice.Field.Items.Count)
+                    choice.Field.SelectedIndex = index;
+        }
+        finally { restoringChoices = false; }
+        foreach (var (id, text) in drafts)
+            if (inputs.TryGetValue(id, out var input))
+                input.Field.Text = text;
+        foreach (var id in expanded)
+            if (expanders.TryGetValue(id, out var expander))
+                expander.IsExpanded = true;
+
+        if (moveFocus || focusedId is not null)
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (lastView != key || !IsLoaded)
+                    return;
+                var target = focusedId is null ? null : FindControl(this, focusedId);
+                if (target?.Focus(FocusState.Programmatic) != true)
+                    backButton.Focus(FocusState.Programmatic);
+                else if (target is TextBox field && textSelection is { } selection &&
+                    selection.Start <= field.Text.Length)
+                    field.Select(selection.Start, Math.Min(selection.Length, field.Text.Length - selection.Start));
+            });
+        }
+    }
+
+    private string? FocusedControlId()
+    {
+        var focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
+        string? id = null;
+        for (var element = focused; element is not null; element = VisualTreeHelper.GetParent(element))
+        {
+            if (element == this)
+                return id;
+            if (id is null && element is Control control && AutomationProperties.GetAutomationId(control) is { Length: > 0 } automationId)
+                id = automationId;
+        }
+        return null;
+    }
+
+    private static Control? FindControl(DependencyObject parent, string automationId)
+    {
+        if (parent is Control control && AutomationProperties.GetAutomationId(control) == automationId)
+            return control;
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+            if (FindControl(VisualTreeHelper.GetChild(parent, index), automationId) is { } child)
+                return child;
+        return null;
     }
 
     private void NavigateBack()
@@ -290,10 +368,11 @@ internal sealed partial class SettingsPage : StackPanel
         var input = new TextBox { Header = label, Text = value, PlaceholderText = placeholder };
         AutomationProperties.SetName(input, label);
         AutomationProperties.SetAutomationId(input, id);
+        inputs[id] = (input, value);
         return input;
     }
 
-    private ComboBox Choice(string label, string id, IReadOnlyList<string> values, int selected)
+    private ComboBox Choice(string label, string id, IReadOnlyList<string> values, int selected, bool draft = false)
     {
         var choice = new ComboBox
         {
@@ -304,16 +383,19 @@ internal sealed partial class SettingsPage : StackPanel
         };
         AutomationProperties.SetName(choice, label);
         AutomationProperties.SetAutomationId(choice, id);
+        if (draft)
+            choices[id] = (choice, selected);
         return choice;
     }
 
     private async Task<bool> Execute(object command)
     {
         Report(null);
-        var saved = await send(command);
-        if (!saved)
-            Report("Redlight could not apply this change.");
-        return saved;
+        var requestedSection = section;
+        var failure = await send(command);
+        if (requestedSection == section && failure is not null)
+            Report(failure);
+        return failure is null;
     }
 
     private void Report(string? text)
