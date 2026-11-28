@@ -94,6 +94,13 @@ Replace the example executable path with the path to the packaged shell. The bui
 
 The interactive suite opens the popup by clicking the Redlight icon in Explorer. Pin Redlight in **Taskbar settings → Other system tray icons**, then add `-RequireTrayToggle` to require coverage of a second click while the popup is open. Add `-TrayScreenshotDirectory D:\RedlightBuild\tray` to capture the same controls in light and dark appearance with the filter off.
 
+To compare the menu with the Mac reference, capture one display in Manual with the factory Night preset, Saturation disabled, the Windows taskbar at the bottom, and the tint excluded from the capture. Crop to the popup bounds including its arrow. Generate the matching Mac reference with the popover snapshot tests. On a machine with Python 3.10+ and ImageMagick 7, run this for each appearance. The check compares the menu height, seven control rows, and sixteen surface colors in logical points.
+
+```sh
+python3 Windows/Scripts/compare-tray-snapshots.py one-display-light.png windows-night-light.png
+python3 Windows/Scripts/compare-tray-snapshots.py one-display-dark.png windows-night-dark.png
+```
+
 To test the installer, sign in to a disposable Windows account with no Redlight installation and run the following against the ZIP. The test exercises installation, upgrade, unrelated-file preservation, and uninstall.
 
 ```powershell
