@@ -25,9 +25,20 @@ public sealed partial class ProductEngine
                     return new(true, SnapshotCore());
                 if (command == "limitPreview")
                 {
-                    limitPreview = args.Value.ValueKind is JsonValueKind.Null
-                        ? null
-                        : new(clock.GetTimestamp(), Channel(args.Get("channel")), Whole(Number(args.Value)));
+                    if (args.Value.ValueKind is JsonValueKind.Null)
+                    {
+                        if (limitPreview is null)
+                            return new(true);
+                        limitPreview = null;
+                    }
+                    else
+                    {
+                        var channel = Channel(args.Get("channel"));
+                        var value = Whole(Number(args.Value));
+                        if (!settings.Adaptive)
+                            return new(true);
+                        limitPreview = new(clock.GetTimestamp(), channel, value);
+                    }
                     fade = null;
                     RefreshCore();
                     return new(true);

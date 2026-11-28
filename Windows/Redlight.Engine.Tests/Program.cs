@@ -275,7 +275,11 @@ static void AutoAndSunrise(string path)
     var output = new TestOutput();
     using var engine = new ProductEngine(path, output, auto, clock);
     engine.SetDisplays(Displays());
-    Send(engine, """{"command":"master","value":true}""");
+    Check(Send(engine, """{"command":"master","value":true}""").Fading, "Master on did not start a fade.");
+    Check(TryPreview(engine, """{"command":"limitPreview","channel":"color","value":null}""") &&
+        engine.Snapshot().Fading, "Clearing a finished drag must not interrupt a different fade.");
+    Check(TryPreview(engine, """{"command":"limitPreview","channel":"color","value":5}""") &&
+        engine.Snapshot().Fading, "A late preview tick in Manual must not interrupt a fade.");
     Send(engine, """{"command":"location","value":"device","latitude":35,"longitude":-110}""");
     var automatic = Send(engine, """{"command":"adaptive","value":true}""");
     Check(automatic.Adaptive && automatic.LocationSource == "auto" && automatic.Color.Set == 42
