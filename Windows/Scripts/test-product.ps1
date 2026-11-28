@@ -16,6 +16,10 @@ param(
 
     [string]$EvidencePath,
 
+    [string]$TrayScreenshotDirectory,
+
+    [switch]$RequireTrayToggle,
+
     [switch]$ExerciseSystemAppearance,
 
     [switch]$ExerciseDisplayIsolation,
@@ -102,8 +106,121 @@ function Start-Redlight {
 function Get-ShellWindow($Process) {
     $Process.Refresh()
     if ($Process.HasExited) { throw "RedlightShell exited with code $($Process.ExitCode)." }
-    if ($Process.MainWindowHandle -eq [IntPtr]::Zero) { return }
-    [Windows.Automation.AutomationElement]::FromHandle($Process.MainWindowHandle)
+    $handle = [RedlightAcceptance.Native]::VisibleWindow($Process.Id, 'Redlight')
+    if ($handle -ne [IntPtr]::Zero) {
+        [Windows.Automation.AutomationElement]::FromHandle($handle)
+    }
+}
+
+function Find-TrayButton([string]$Pattern) {
+    foreach ($explorer in @(Get-Process -Name explorer | Where-Object SessionId -eq $session)) {
+        $condition = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ProcessIdProperty, $explorer.Id)
+        $surfaces = [Windows.Automation.AutomationElement]::RootElement.FindAll(
+            [Windows.Automation.TreeScope]::Children, $condition)
+        $buttons = [Windows.Automation.PropertyCondition]::new(
+            [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+        foreach ($surface in $surfaces) {
+            try {
+                if ($surface.Current.IsOffscreen) { continue }
+                foreach ($button in $surface.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons)) {
+                    $info = $button.Current
+                    if ($info.IsOffscreen -or "$($info.AutomationId)|$($info.Name)" -notmatch $Pattern) { continue }
+                    $bounds = $info.BoundingRectangle
+                    if (!$bounds.IsEmpty -and $bounds.Width -gt 0 -and $bounds.Height -gt 0) {
+                        return [pscustomobject]@{ pid = $explorer.Id; name = $info.Name; id = $info.AutomationId; bounds = $bounds }
+                    }
+                }
+            } catch [Windows.Automation.ElementNotAvailableException] {
+                # Explorer can replace taskbar elements when its overflow changes.
+            }
+        }
+    }
+}
+
+function Click-TrayButton($Button) {
+    $x = [int]($Button.bounds.Left + $Button.bounds.Width / 2)
+    $y = [int]($Button.bounds.Top + $Button.bounds.Height / 2)
+    Assert-True ([RedlightAcceptance.Native]::ClickProcess($Button.pid, $x, $y)) "Explorer does not own the click point ($x, $y) for '$($Button.name)'."
+}
+
+function Get-RedlightIcon {
+    Find-TrayButton '\|Redlight(?:\b|$)'
+}
+
+function Open-FromTray {
+    $icon = Get-RedlightIcon
+    if (!$icon) {
+        $overflow = Wait-For 'Explorer notification overflow button' {
+            Find-TrayButton '^SystemTray(?:\.Overflow|Overflow)|HiddenIcons|\|Show hidden icons$'
+        } { param($button) $null -ne $button }
+        Click-TrayButton $overflow
+        $icon = Wait-For 'Redlight notification icon in Explorer overflow' {
+            Get-RedlightIcon
+        } { param($button) $null -ne $button }
+    }
+    Click-TrayButton $icon
+    $script:trayAnchor = $icon.bounds
+    $script:trayIcon = $icon.name
+    Wait-For 'Redlight popup opens from the Explorer notification icon' {
+        Get-ShellWindow $shell
+    } { param($w) $null -ne $w }
+}
+
+function Wait-TrayHidden([string]$Label) {
+    $null = Wait-For $Label { Get-ShellWindow $shell } { param($w) $null -eq $w }
+}
+
+function Press-TrayEscape($Window) {
+    $handle = [IntPtr]::new($Window.Current.NativeWindowHandle)
+    $null = Wait-For 'Redlight popup has keyboard focus' {
+        [RedlightAcceptance.Native]::GetForegroundWindow()
+    } { param($foreground) $foreground -eq $handle }
+    [RedlightAcceptance.Native]::PressEscape()
+    Wait-TrayHidden 'Escape dismisses the Redlight popup without exiting'
+}
+
+function Test-TrayGeometry($Window, $Anchor) {
+    $handle = [IntPtr]::new($Window.Current.NativeWindowHandle)
+    $style = [RedlightAcceptance.Native]::WindowStyle($handle, -16)
+    $extendedStyle = [RedlightAcceptance.Native]::WindowStyle($handle, -20)
+    Assert-True (($style -band 0x00C00000) -eq 0) 'The tray popup has a native caption or frame.'
+    Assert-True (($extendedStyle -band 0x00040080) -eq 0x80) 'The tray popup must be a tool window without a taskbar button.'
+    $bounds = $Window.Current.BoundingRectangle
+    $center = [Drawing.Point]::new([int]($Anchor.Left + $Anchor.Width / 2), [int]($Anchor.Top + $Anchor.Height / 2))
+    $work = [Windows.Forms.Screen]::FromPoint($center).WorkingArea
+    $scale = [RedlightAcceptance.Native]::GetDpiForWindow($handle) / 96.0
+    $gapX = [Math]::Max(0, [Math]::Max($Anchor.Left - $bounds.Right, $bounds.Left - $Anchor.Right))
+    $gapY = [Math]::Max(0, [Math]::Max($Anchor.Top - $bounds.Bottom, $bounds.Top - $Anchor.Bottom))
+    Assert-True ($bounds.Left -ge $work.Left -and $bounds.Top -ge $work.Top -and
+        $bounds.Right -le $work.Right -and $bounds.Bottom -le $work.Bottom) "Popup is outside the icon's monitor work area. Popup $bounds, work area $work."
+    Assert-True ($gapX -le 32 * $scale -and $gapY -le 32 * $scale) "Popup is too far from the clicked icon. Icon $Anchor, popup $bounds."
+    Assert-True ($bounds.Width / $scale -ge 280 -and $bounds.Width / $scale -le 330) "Unexpected tray popup width $($bounds.Width) at scale $scale."
+    $settings = Wait-Control $Window 'OpenSettings'
+    $settingsBounds = $settings.Current.BoundingRectangle
+    Assert-True (!$settings.Current.IsOffscreen -and $bounds.Contains($settingsBounds)) 'The tray popup clips the Settings control.'
+    return [ordered]@{
+        icon = "$Anchor"
+        popup = "$bounds"
+        workArea = "$work"
+        widthDip = [Math]::Round($bounds.Width / $scale, 2)
+        heightDip = [Math]::Round($bounds.Height / $scale, 2)
+        windowStyle = '0x{0:X8}' -f $style
+        extendedStyle = '0x{0:X8}' -f $extendedStyle
+    }
+}
+
+function Save-TrayScreenshot($Window, [string]$Path) {
+    $bounds = $Window.Current.BoundingRectangle
+    $bitmap = [Drawing.Bitmap]::new([int]$bounds.Width, [int]$bounds.Height)
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    try {
+        $graphics.CopyFromScreen([int]$bounds.X, [int]$bounds.Y, 0, 0, $bitmap.Size)
+        $bitmap.Save($Path, [Drawing.Imaging.ImageFormat]::Png)
+    } finally {
+        $graphics.Dispose()
+        $bitmap.Dispose()
+    }
 }
 
 function Wait-Control($Window, [string]$AutomationId) {
@@ -171,7 +288,7 @@ function New-Swatch($Screen, [string]$Title) {
     $form.AutoScaleMode = [Windows.Forms.AutoScaleMode]::None
     $form.BackColor = [Drawing.Color]::White
     $form.StartPosition = [Windows.Forms.FormStartPosition]::Manual
-    $form.Bounds = [Drawing.Rectangle]::new($area.Right - 140, $area.Bottom - 140, 96, 96)
+    $form.Bounds = [Drawing.Rectangle]::new($area.Left + 44, $area.Top + 44, 96, 96)
     return $form
 }
 
@@ -248,6 +365,15 @@ function Restore-Appearance {
     }
 }
 
+function Remember-Appearance($Status) {
+    $script:restoreAppearance = $Status.appearance
+    $originalTheme.Clear()
+    foreach ($name in $themeNames) {
+        $value = Get-ItemPropertyValue -LiteralPath $themePath -Name $name -ErrorAction SilentlyContinue
+        if ($null -ne $value) { $originalTheme[$name] = $value }
+    }
+}
+
 $exe = (Resolve-Path -LiteralPath $Executable).ProviderPath
 $package = Split-Path $exe
 $cli = Join-Path $package 'redlight.exe'
@@ -293,6 +419,8 @@ try {
     # Keep the interactive fixture awake even when the VM runner is otherwise idle.
     $previousExecutionState = [RedlightAcceptance.Native]::KeepDisplayAwake()
     Assert-True ($previousExecutionState -ne 0) 'Windows refused the interactive display wake request.'
+    $previousDpiContext = [RedlightAcceptance.Native]::SetThreadDpiAwarenessContext([IntPtr]::new(-4))
+    Assert-True ($previousDpiContext -ne [IntPtr]::Zero) 'The test could not enter Per-Monitor V2 DPI awareness.'
     $cold = [Diagnostics.Stopwatch]::StartNew()
     $shell = Start-Redlight
     $window = Wait-For 'Redlight window' { Get-ShellWindow $shell } { param($w) $null -ne $w }
@@ -332,8 +460,6 @@ try {
     $null = Invoke-Redlight @('off')
     $null = Invoke-Redlight @('display', 'all', 'on')
 
-    $previousDpiContext = [RedlightAcceptance.Native]::SetThreadDpiAwarenessContext([IntPtr]::new(-4))
-    Assert-True ($previousDpiContext -ne [IntPtr]::Zero) 'The swatch could not enter Per-Monitor V2 DPI awareness.'
     $primaryScreen = [Windows.Forms.Screen]::PrimaryScreen
     $swatch = New-Swatch $primaryScreen 'Redlight output test swatch'
     $swatch.Tag = 0
@@ -598,6 +724,81 @@ try {
     }
     $swatch.Hide()
 
+    Wait-TrayHidden 'The popup remains dismissed after testing display output'
+    $swatch.Show()
+    $window = Open-FromTray
+    $results.tray = [ordered]@{ icon = $trayIcon }
+    $icon = Get-RedlightIcon
+    if ($icon) {
+        Click-TrayButton $icon
+        Wait-TrayHidden 'Clicking the notification icon again dismisses the popup'
+        $results.tray.repeatIconClick = 'passed'
+    } else {
+        Assert-True (!$RequireTrayToggle) 'Explorer closed its notification overflow after activation. Pin Redlight to the notification area for repeat-click coverage.'
+        $results.tray.repeatIconClick = 'Explorer hid the overflow after activation'
+        Press-TrayEscape $window
+    }
+    $window = Open-FromTray
+    $null = Wait-Control $window 'Master'
+    $results.tray.geometry = Test-TrayGeometry $window $trayAnchor
+    $swatchClicks = [int]$swatch.Tag
+    Assert-True ([RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)) 'The popup covers the outside-click fixture.'
+    Wait-TrayHidden 'Clicking the desktop swatch dismisses the popup'
+    $null = Wait-For 'Outside click reaches the swatch' {
+        [Windows.Forms.Application]::DoEvents()
+        [int]$swatch.Tag
+    } { param($count) $count -gt $swatchClicks }
+    $results.tray.outsideClick = $true
+    $swatch.Hide()
+
+    $null = Invoke-Redlight @('color', '55')
+    $null = Invoke-Redlight @('whitepoint', '85')
+    $null = Invoke-Redlight @('on')
+    $beforeDismiss = Wait-For 'The filter settles while the popup is hidden' { Invoke-Redlight @('status') } {
+        param($s) $s.on -and !$s.fading -and !$s.outputError
+    }
+    $window = Open-FromTray
+    Press-TrayEscape $window
+    $results.tray.escape = $true
+    $window = Open-FromTray
+    $null = Wait-For 'The reopened popup reflects its live filter' {
+        $power = Wait-Control $window 'Master'
+        $power.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq
+            [Windows.Automation.ToggleState]::On
+    } { param($checked) $checked }
+    $afterReopen = Invoke-Redlight @('status')
+    Assert-True ($afterReopen.on -and !$runtime.HasExited) 'Dismissing and reopening the popup interrupted the live filter.'
+    Assert-Equal $afterReopen.color.set $beforeDismiss.color.set 'Color retained on popup reopen'
+    Assert-Equal $afterReopen.whitepoint.set $beforeDismiss.whitepoint.set 'White point retained on popup reopen'
+    $results.tray.filterSurvivesDismissal = $true
+    Invoke-Control (Wait-Control $window 'OpenSettings')
+    $null = Wait-Control $window 'Settings-diagnostics'
+    Invoke-Control (Wait-Control $window 'SettingsBack')
+    $null = Wait-Control $window 'OpenSettings'
+    $results.tray.settingsNavigation = $true
+    $null = Invoke-Redlight @('off')
+
+    if ($TrayScreenshotDirectory) {
+        $directory = [IO.Directory]::CreateDirectory($TrayScreenshotDirectory).FullName
+        Remember-Appearance $initial
+        $results.tray.screenshots = [ordered]@{}
+        foreach ($theme in @('light', 'dark')) {
+            $null = Invoke-Redlight @('appearance', $theme)
+            $opposite = if ($theme -eq 'light') { 'dark' } else { 'light' }
+            $null = Wait-For "The popup renders $theme appearance with neutral output" {
+                $state = Invoke-Redlight @('status')
+                $appearance = Wait-Control $window 'Appearance'
+                $state.appearance -eq $theme -and !$state.on -and !$state.fading -and
+                    $appearance.Current.Name -eq "Switch to $opposite appearance"
+            } { param($ready) $ready }
+            $path = Join-Path $directory "tray-$theme.png"
+            Save-TrayScreenshot $window $path
+            $results.tray.screenshots[$theme] = $path
+        }
+        Restore-Appearance
+        $restoreAppearance = $null
+    }
+
     $invalid = Invoke-Redlight @('color', '101') 1
     Assert-Equal $invalid.v 9 'CLI error protocol'
     Assert-True (!$invalid.ok -and $invalid.error.code) 'CLI should return a structured error.'
@@ -709,11 +910,7 @@ try {
     Assert-Equal $warm.whitepoint.set 79 'Saved Warm preset whitepoint'
     $null = Invoke-Redlight @('apps', 'set', 'redlight-acceptance.exe', 'hold', '42', '82')
     if ($ExerciseSystemAppearance) {
-        $restoreAppearance = $initial.appearance
-        foreach ($name in $themeNames) {
-            $value = Get-ItemPropertyValue -LiteralPath $themePath -Name $name -ErrorAction SilentlyContinue
-            if ($null -ne $value) { $originalTheme[$name] = $value }
-        }
+        Remember-Appearance $initial
         $newAppearance = if ($restoreAppearance -eq 'dark') { 'light' } else { 'dark' }
         Invoke-Control (Wait-Control $window 'Appearance')
         $null = Wait-For 'Appearance button changes system appearance' { Invoke-Redlight @('status') } {
@@ -768,16 +965,13 @@ try {
     Assert-Equal ((Invoke-Redlight @('status')).wake) '06:45' 'Reconnect did not commit the wake draft'
     $results.ui.settingsRetainsDraftOnReconnect = $true
 
-    Assert-True ($shell.CloseMainWindow()) 'Could not request close on the open Redlight window.'
-    Assert-True ($shell.WaitForExit(1000 * $TimeoutSeconds)) 'The shell did not close.'
+    Press-TrayEscape $window
     $resident = Invoke-Redlight @('status')
-    Assert-True ($resident.running -and !$runtime.HasExited) 'Closing the shell also stopped the display host.'
-    $shell.Dispose()
-    $shell = Start-Redlight
-    $window = Wait-For 'Redlight window reopens from the package' { Get-ShellWindow $shell } { param($w) $null -ne $w }
+    Assert-True ($resident.running -and !$runtime.HasExited -and !$shell.HasExited) 'Dismissing the popup stopped a resident process.'
+    $window = Open-FromTray
     $null = Wait-Control $window 'Master'
-    $results.ui.hostSurvivesShellClose = !$runtime.HasExited
-    Assert-True $results.ui.hostSurvivesShellClose 'Reopening the shell replaced the running display host.'
+    $results.ui.hostSurvivesPopupDismissal = !$runtime.HasExited
+    Assert-True $results.ui.hostSurvivesPopupDismissal 'Reopening the popup replaced the running display host.'
 
     $null = Invoke-Redlight @('quit')
     Assert-True ($runtime.WaitForExit(1000 * $TimeoutSeconds)) 'CLI quit did not terminate the scoped host.'
@@ -825,6 +1019,9 @@ try {
         }
     }
     if ($env:REDLIGHT_WINDOWS_MONITOR_COMPOSITOR -eq '1') {
+        Assert-True ([RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)) 'The compositor capture swatch is not exposed for input.'
+        Wait-TrayHidden 'Popup dismisses when the capture swatch is clicked'
+        $window = Open-FromTray
         Invoke-Control (Wait-Control $window 'OpenSettings')
         Invoke-Control (Wait-Control $window 'Settings-diagnostics')
         $null = Wait-Control $window 'UseMonitorCompositor'
@@ -941,7 +1138,7 @@ try {
                 }
             } finally {
                 $null = Invoke-Redlight @('quit')
-                if (!$child -and $shell -and !$shell.HasExited) { [void]$shell.CloseMainWindow() }
+                if (!$child -and $shell -and !$shell.HasExited) { $shell.Kill() }
             }
             if ($shell) { Assert-True ($shell.WaitForExit(1000 * $TimeoutSeconds)) 'Scoped shell did not exit.' }
             if ($child) { Assert-True ($child.WaitForExit(1000 * $TimeoutSeconds)) 'Scoped host did not exit.' }

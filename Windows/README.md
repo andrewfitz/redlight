@@ -92,6 +92,8 @@ powershell.exe -NoProfile -STA -File Windows/Scripts/test-product.ps1 -Executabl
 
 Replace the example executable path with the path to the packaged shell. The build script writes each run’s package under `Product/<run-id>` within the build directory. For an x64 package running under emulation, pass `-Architecture x64 -HostArchitecture ARM64`. Use the [physical display procedure](HARDWARE.md) to qualify a GPU and monitor. The [HDR profile lab](MhcLab/README.md) documents how to validate an MHC2 profile on a measured display. The [Mac reference fixtures](Fixtures/README.md), [original feasibility results](../planning/windows/2026-11-27-bootstrap-results.md), and [staged port plan](../planning/windows/2026-11-27-windows-native-port-plan.md) cover the engineering background.
 
+The interactive suite opens the popup by clicking the Redlight icon in Explorer. Pin Redlight in **Taskbar settings → Other system tray icons**, then add `-RequireTrayToggle` to require coverage of a second click while the popup is open. Add `-TrayScreenshotDirectory D:\RedlightBuild\tray` to capture the same controls in light and dark appearance with the filter off.
+
 To test the installer, sign in to a disposable Windows account with no Redlight installation and run the following against the ZIP. The test exercises installation, upgrade, unrelated-file preservation, and uninstall.
 
 ```powershell

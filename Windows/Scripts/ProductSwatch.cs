@@ -162,6 +162,29 @@ namespace RedlightAcceptance
         [DllImport("user32.dll")]
         private static extern IntPtr WindowFromPoint(Point point);
 
+        private delegate bool WindowCallback(IntPtr window, IntPtr data);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(WindowCallback callback, IntPtr data);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+        public static extern uint WindowStyle(IntPtr window, int index);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetDpiForWindow(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extraInfo);
+
         [DllImport("user32.dll")]
         private static extern bool GetCursorPos(out Point point);
 
@@ -170,6 +193,40 @@ namespace RedlightAcceptance
 
         [DllImport("user32.dll")]
         private static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extraInfo);
+
+        public static IntPtr VisibleWindow(uint processId, string title)
+        {
+            IntPtr found = IntPtr.Zero;
+            var caption = new StringBuilder(256);
+            EnumWindows((window, data) =>
+            {
+                uint process;
+                GetWindowThreadProcessId(window, out process);
+                if (process != processId || !IsWindowVisible(window)) return true;
+                GetWindowText(window, caption, caption.Capacity);
+                if (caption.ToString() != title) return true;
+                found = window;
+                return false;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        public static bool ClickProcess(uint processId, int x, int y)
+        {
+            uint process;
+            GetWindowThreadProcessId(WindowFromPoint(new Point { X = x, Y = y }), out process);
+            if (process != processId || !SetCursorPos(x, y)) return false;
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+            return true;
+        }
+
+        public static void PressEscape()
+        {
+            const byte Escape = 0x1b;
+            keybd_event(Escape, 0, 0, UIntPtr.Zero);
+            keybd_event(Escape, 0, 2, UIntPtr.Zero);
+        }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wParam,
