@@ -323,6 +323,10 @@ public sealed partial class ProductEngine : IDisposable
             ?? new AppStatus(foreground.BundleID, foreground.Name, JsonSerializer.SerializeToElement<object?>(null));
         var activeApp = Enabled && currentRule != null ? currentApp : null;
         var statusLine = StatusLine(activeApp?.Name, currentRule);
+        var colorAutoIsDefault = settings.Limits.Color == Settings.FactoryLimits.Color && settings.ColorOffset == 0
+            && settings.PendingColor == null && (learningStatus?.ColorAnchors ?? 0) == 0;
+        var whitepointAutoIsDefault = settings.Limits.Whitepoint == Settings.FactoryLimits.Whitepoint && settings.WhitepointOffset == 0
+            && settings.PendingWhitepoint == null && (learningStatus?.WhitepointAnchors ?? 0) == 0;
         return new()
         {
             On = Enabled && !Paused,
@@ -339,12 +343,10 @@ public sealed partial class ProductEngine : IDisposable
             }).ToArray(),
             Color = new(set.Color, target.Color),
             Whitepoint = new(set.Whitepoint, target.Whitepoint),
-            ColorIsDefault = settings.Limits.Color == Settings.FactoryLimits.Color && settings.ColorOffset == 0
-                && settings.PendingColor == null && (learningStatus?.ColorAnchors ?? 0) == 0
-                && (settings.Adaptive || settings.Color == 100),
-            WhitepointIsDefault = settings.Limits.Whitepoint == Settings.FactoryLimits.Whitepoint && settings.WhitepointOffset == 0
-                && settings.PendingWhitepoint == null && (learningStatus?.WhitepointAnchors ?? 0) == 0
-                && (settings.Adaptive || settings.Whitepoint == 100),
+            ColorIsDefault = colorAutoIsDefault && (settings.Adaptive || settings.Color == 100),
+            WhitepointIsDefault = whitepointAutoIsDefault && (settings.Adaptive || settings.Whitepoint == 100),
+            ColorAutoSettingsAreDefault = colorAutoIsDefault,
+            WhitepointAutoSettingsAreDefault = whitepointAutoIsDefault,
             Saturation = new(set.Saturation, target.Saturation),
             ColorKelvin = scale is null ? null : new(scale[set.Color], scale[target.Color]),
             Kelvins = scale?.ToArray(),

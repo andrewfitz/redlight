@@ -123,6 +123,15 @@ static void ManualSmokeSequence(string path)
         "Native manual smoke sequence did not reach its steady state.");
     Check(output.Effects.Single() == new DisplayEffect(key, true, 55, 85, 100, false),
         "Stable manual status did not match the last frame given to the output adapter.");
+
+    var night = Send(engine, """{"command":"preset","value":"night"}""");
+    Check(night.ActivePreset == "night" && night.Whitepoint.Set == 27 &&
+        !night.WhitepointIsDefault && night.WhitepointAutoSettingsAreDefault &&
+        night.Limits.Whitepoint == new BandStatus(50, 100),
+        "Night must keep its own Manual white point without changing factory Auto limits.");
+    var custom = Send(engine, """{"command":"limits","channel":"whitepoint","min":0,"max":100}""");
+    Check(custom.ActivePreset == "night" && !custom.WhitepointAutoSettingsAreDefault,
+        "A selected Manual preset must still report changes to the saved Auto settings.");
 }
 
 static void RulesAndPause(string path)

@@ -54,6 +54,8 @@ public sealed record ProductStatus
     public LevelStatus Whitepoint { get; init; } = new(100, 100);
     public bool ColorIsDefault { get; init; } = true;
     public bool WhitepointIsDefault { get; init; } = true;
+    public bool ColorAutoSettingsAreDefault { get; init; } = true;
+    public bool WhitepointAutoSettingsAreDefault { get; init; } = true;
     public LevelStatus Saturation { get; init; } = new(0, 100);
     public KelvinStatus? ColorKelvin { get; init; }
     public IReadOnlyList<double?>? Kelvins { get; init; }

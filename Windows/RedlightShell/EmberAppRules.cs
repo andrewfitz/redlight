@@ -56,7 +56,7 @@ internal sealed class EmberAppRules : UserControl
         toggle.Click += async (_, _) => await Toggle();
 
         var heading = Line(6, Star, GridLength.Auto, GridLength.Auto);
-        EmberControls.Column(heading, EmberControls.Label("Per-App", palette.Text, 13, true), 0);
+        EmberControls.Column(heading, EmberControls.PopoverLabel("Per-App", palette.Text), 0);
         summary = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
         EmberControls.Column(heading, summary, 1);
         chevron = Symbol("\uE70D", 9, palette.Muted);
@@ -205,7 +205,7 @@ internal sealed class EmberAppRules : UserControl
     {
         if (saved.Length == 0)
         {
-            summary.Children.Add(EmberControls.Label("None", palette.Muted, 12));
+            summary.Children.Add(EmberControls.PopoverLabel("None", palette.Muted));
             return;
         }
 

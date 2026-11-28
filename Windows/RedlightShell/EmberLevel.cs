@@ -53,7 +53,7 @@ internal sealed class EmberLevel : StackPanel
         header.ColumnDefinitions.Add(new ColumnDefinition());
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        EmberControls.Column(header, EmberControls.Label(title, palette.Muted, 12), 0);
+        EmberControls.Column(header, EmberControls.PopoverLabel(title, palette.Muted, 12), 0);
         reset = EmberControls.Button(palette, "↺", $"Reset-{channel}", $"Reset {title}");
         reset.Width = 18;
         reset.MinWidth = 18;
@@ -72,7 +72,7 @@ internal sealed class EmberLevel : StackPanel
         {
             EmberControls.Column(header, reset, 1);
         }
-        readout = EmberControls.Label("", palette.Text, 12, true);
+        readout = EmberControls.PopoverLabel("", palette.Text, 12, true);
         EmberControls.Column(header, readout, 2);
         Children.Add(header);
 
@@ -230,7 +230,7 @@ internal sealed class EmberLevel : StackPanel
     {
         var bound = upper ? "high" : "low";
         var name = $"{title} {bound} limit";
-        var text = EmberControls.Label("", palette.Muted, 11);
+        var text = EmberControls.PopoverLabel("", palette.Muted, 11);
         text.HorizontalAlignment = HorizontalAlignment.Center;
         var body = new Grid { Width = 37, Height = 22 };
         var plate = new Border
@@ -317,7 +317,7 @@ internal sealed class EmberLevel : StackPanel
         editor.Minimum = upper ? low : 0;
         editor.Maximum = upper ? 100 : high;
         editor.Value = upper ? high : low;
-        var read = EmberControls.Label($"{editor.Value:0}%", palette.Text, 12, true);
+        var read = EmberControls.PopoverLabel($"{editor.Value:0}%", palette.Text, 12, true);
         editor.ValueChanged += (_, args) => read.Text = $"{args.NewValue:0}%";
         var apply = EmberControls.Button(palette, "Apply", $"ApplyLimit-{channel}-{direction}");
         var flyout = new Flyout
@@ -325,7 +325,7 @@ internal sealed class EmberLevel : StackPanel
             Content = new StackPanel
             {
                 Spacing = 5,
-                Children = { EmberControls.Label(name, palette.Text, 13, true), read, editor, apply },
+                Children = { EmberControls.PopoverLabel(name, palette.Text, 13, true), read, editor, apply },
             },
         };
         apply.Click += (_, _) =>

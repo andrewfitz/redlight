@@ -218,6 +218,13 @@ internal static class EmberControls
         VerticalAlignment = VerticalAlignment.Center,
     };
 
+    public static TextBlock PopoverLabel(string text, Brush brush, double size = 13, bool bold = false)
+    {
+        var label = Label(text, brush, size);
+        label.FontWeight = bold ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Medium;
+        return label;
+    }
+
     public static Button Button(EmberPalette palette, string visual, string id, string? name = null)
     {
         var control = new Button { Content = visual };
