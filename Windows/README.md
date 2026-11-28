@@ -63,6 +63,17 @@ The command works with Redlight closed. If the engine is running, it shuts down 
 
 The experimental per-display compositor supports saturation and inversion on eligible native SDR displays. Enable it in **Settings → Advanced display output → Per-display color compositor**. Turn it off to return to the layered tint. The optional capture exclusion applies to supported Windows capture methods while the compositor is active. A previous compositor implementation froze live desktop content in the Windows on Arm VM, so the compositor remains an explicit choice.
 
+### Tested configurations for 2.0.0
+
+The development packages built from `fe01642` ran on Windows 11 Pro 24H2, build 26100.9711. The guest used one Generic Non-PnP Monitor with the Red Hat VirtIO GPU DOD controller, driver 22.7.38.43.
+
+| Configuration | Observed result |
+| --- | --- |
+| ARM64 app on ARM64 Windows | The native panel, host and CLI passed. The default filter changed a white patch to RGB (226, 125, 38). Pause and Quit restored white. |
+| x64 app on ARM64 Windows | The same panel and default filter passed under emulation. Requesting the per-display compositor kept the layered filter active. |
+| ARM64 per-display compositor on SDR | A changing color patch repainted while the filter ran. Black stayed black, inversion turned white to black, and zero saturation produced RGB (89, 89, 89). With capture exclusion enabled, the tested Windows capture read the original colors. |
+| Physical x64 or ARM64 GPU and monitor | Physical output and restoration await hardware results. HDR, exclusive fullscreen, and multi-monitor docking also await qualification. |
+
 The [Windows product validation report](../planning/windows/2026-11-27-product-validation.md) records the tested software, digital output, performance, and hardware coverage for these builds.
 
 ## Build and verify
