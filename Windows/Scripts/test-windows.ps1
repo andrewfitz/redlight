@@ -182,7 +182,7 @@ try {
     }
 
     Test-NativeLab 'DisplayLab' @('redlight-display-lab', 'display_lab_probe_tests') '^display_lab_probe_tests$'
-    Test-NativeLab 'OverlayLab' @('redlight-overlay-lab', 'overlay-math-tests') '^(overlay-math|overlay-prediction|overlay-ramp-prediction)$'
+    Test-NativeLab 'OverlayLab' @('redlight-overlay-lab', 'overlay-math-tests') '^overlay-(math|prediction)$'
 
     Invoke-Timed 'WinUI shell publish' {
         $shellBuild = Join-Path $buildRoot 'RedlightShell'

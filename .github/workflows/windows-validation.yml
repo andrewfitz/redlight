@@ -8,6 +8,7 @@ on:
       - 'Package.swift'
       - 'Package.resolved'
       - 'Packages/RedlightCore/**'
+      - 'StreamDeck/**'
       - 'Windows/**'
   push:
     paths:
@@ -15,6 +16,7 @@ on:
       - 'Package.swift'
       - 'Package.resolved'
       - 'Packages/RedlightCore/**'
+      - 'StreamDeck/**'
       - 'Windows/**'
 
 permissions:
@@ -60,3 +62,42 @@ jobs:
           REDLIGHT_VALIDATION_ARCH: ${{ matrix.architecture }}
         run: |
           ./Windows/Scripts/test-windows.ps1 -Architecture $env:REDLIGHT_VALIDATION_ARCH -BuildDirectory (Join-Path $env:RUNNER_TEMP 'redlight-validation')
+
+  stream-deck:
+    name: Stream Deck ${{ matrix.architecture }} on ${{ matrix.image }}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: windows-2025
+            architecture: x64
+          - image: windows-11-arm
+            architecture: arm64
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: StreamDeck
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          architecture: ${{ matrix.architecture }}
+          package-manager-cache: false
+      - name: Verify native Node
+        env:
+          EXPECTED_NODE_ARCH: ${{ matrix.architecture }}
+        run: |
+          $nodeArch = node -p 'process.arch'
+          if ($LASTEXITCODE -ne 0 -or $nodeArch -ne $env:EXPECTED_NODE_ARCH) {
+            throw "Expected native $env:EXPECTED_NODE_ARCH Node, found '$nodeArch'."
+          }
+          node --version
+      - run: npm.cmd ci
+      - run: npm.cmd test
+      - run: npm.cmd run typecheck
+      - run: npm.cmd run build
