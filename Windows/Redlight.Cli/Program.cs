@@ -101,16 +101,45 @@ void PrintStatus(string verb, JsonElement status)
         foreach (var (channel, label) in new[] { ("color", "Color temp"), ("whitepoint", "White point"), ("saturation", "Saturation") })
         {
             var level = status.GetProperty(channel);
-            Console.WriteLine($"{label} — {level.GetProperty("set")}% (target {level.GetProperty("target")}%)");
+            string detail = "";
+            if (channel == "color" && status.TryGetProperty("colorKelvin", out var kelvin))
+            {
+                var current = Kelvin(kelvin, "set");
+                var target = Kelvin(kelvin, "target");
+                detail = current == target ? $", {current}" : $", {current}, target {target}";
+            }
+            if (channel == "saturation")
+                detail = status.GetProperty("saturationEnabled").GetBoolean() ? ", on" : ", off";
+            Console.WriteLine($"{label} — {level.GetProperty("set")}% (target {level.GetProperty("target")}%){detail}");
         }
 
         var preset = status.TryGetProperty("activePreset", out var selected) ? selected.GetString() : "custom";
         if (preset == "deep-red")
             preset = "late";
         var adaptive = status.GetProperty("adaptive").GetBoolean() ? "on" : "off";
-        Console.WriteLine($"Preset — {preset}    Auto — {adaptive}");
+        var limits = status.GetProperty("limits");
+        Console.WriteLine($"Limits — color temp {Band(limits.GetProperty("color"))}, white point {Band(limits.GetProperty("whitepoint"))}");
+        Console.Write($"Preset — {preset}    Auto — {adaptive}");
+        foreach (string field in new[] { "bedtime", "wake" })
+            if (status.TryGetProperty(field, out var time))
+                Console.Write($", {field} {time.GetString()}");
+        if (status.GetProperty("fading").GetBoolean())
+            Console.Write(", fading");
+        Console.WriteLine();
+        if (status.TryGetProperty("learning", out var learning) && learning.GetProperty("enabled").GetBoolean())
+        {
+            var summary = string.Join(" ", learning.GetProperty("summary").EnumerateArray().Select(item => item.GetString()));
+            if (summary.Length == 0)
+                summary = learning.GetProperty("anchors").GetInt32() > 0 ? "your settings match Auto's own so far" : "nothing yet";
+            Console.WriteLine($"Learned — {summary}");
+        }
+        var elevation = status.TryGetProperty("elevation", out var angle) ? $"{angle}°" : "unavailable";
+        Console.WriteLine($"Elevation — {elevation}");
         var appearance = status.GetProperty("appearance").GetString();
-        var login = status.GetProperty("login").GetProperty("enabled").GetBoolean() ? "on" : "off";
+        var loginSettings = status.GetProperty("login");
+        var login = loginSettings.GetProperty("enabled").GetBoolean() ? "on" : "off";
+        if (loginSettings.GetProperty("requiresApproval").GetBoolean())
+            login += " (approval required)";
         Console.WriteLine($"Appearance — {appearance}    Launch at login — {login}");
         if (status.GetProperty("statusLine").GetString() is { Length: > 0 } line)
             Console.WriteLine(line);
@@ -127,8 +156,32 @@ void PrintStatus(string verb, JsonElement status)
     if (verb == "appsList" && status.TryGetProperty("appRules", out var rules))
     {
         foreach (var application in rules.EnumerateArray())
-            Console.WriteLine($"{application.GetProperty("bundleID")}: {application.GetProperty("rule")}");
+        {
+            var id = application.GetProperty("bundleID").GetString();
+            var name = application.GetProperty("name").GetString();
+            var rule = application.GetProperty("rule").EnumerateObject().Single();
+            var values = rule.Value.EnumerateObject().Select(field =>
+            {
+                string label = field.Name switch { "color" => "color temp", "whitepoint" => "white point", _ => field.Name };
+                var amount = field.Value.GetInt32();
+                string sign = amount > 0 && rule.Name == "shift" ? "+" : "";
+                return $"{label} {sign}{amount}%";
+            });
+            string target = name == id ? id! : $"{id} ({name})";
+            Console.WriteLine($"{target}: {rule.Name} {string.Join(", ", values)}".TrimEnd());
+        }
     }
+}
+
+static string Kelvin(JsonElement kelvin, string field) =>
+    kelvin.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number
+        ? $"{Math.Round(value.GetDouble() / 10, MidpointRounding.AwayFromZero) * 10:N0} K" : "< 500 K";
+
+static string Band(JsonElement band)
+{
+    var min = band.GetProperty("min").GetDouble();
+    var max = band.GetProperty("max").GetDouble();
+    return min == max ? $"fixed at {min:F1}%" : $"{min:F1}–{max:F1}%";
 }
 
 int Failed(string code, string message, int exitCode)
