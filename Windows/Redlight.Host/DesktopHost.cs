@@ -371,12 +371,20 @@ internal sealed partial class DesktopHost : IDisposable
         var next = new OutputPreferences(
             ReadBool(command, "preferSdrGamma", current.PreferSdrGamma),
             ReadBool(command, "allowDesktopColorTransform", current.AllowDesktopColorTransform),
-            ReadBool(command, "useMonitorCompositor", current.UseMonitorCompositor),
+            ReadCompositorPreference(command, current.UseMonitorCompositor),
             ReadBool(command, "excludeCompositorFromCapture", current.ExcludeCompositorFromCapture));
         outputSettings.Save(next, output);
         if (next != current)
             engine.ReapplyOutput();
         return new(true, engine.Snapshot());
+    }
+
+    private static bool? ReadCompositorPreference(JsonElement command, bool? fallback)
+    {
+        const string property = "useMonitorCompositor";
+        if (!command.TryGetProperty(property, out var value))
+            return fallback;
+        return value.ValueKind == JsonValueKind.Null ? null : ReadBool(command, property, false);
     }
 
     private static bool ReadBool(JsonElement command, string property, bool fallback)

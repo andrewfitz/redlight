@@ -90,17 +90,21 @@ internal sealed partial class SettingsPage
             return;
 
         var advanced = Card("Advanced display output");
-        var hasCompositorSetting = Field(preferences, "useMonitorCompositor").ValueKind is JsonValueKind.True or JsonValueKind.False;
-        var compositorEnabled = Truth(preferences, "useMonitorCompositor");
+        var compositorPreference = Field(preferences, "useMonitorCompositor").ValueKind;
+        var hasCompositorSetting = compositorPreference != JsonValueKind.Undefined;
+        var compositorAllowed = hasCompositorSetting && compositorPreference != JsonValueKind.False;
         var gammaEnabled = Truth(preferences, "preferSdrGamma");
         var desktopTransformEnabled = Truth(preferences, "allowDesktopColorTransform");
         if (hasCompositorSetting)
         {
-            advanced.Children.Add(Body("The experimental compositor enables per-display saturation and inversion on supported SDR displays. It can use more CPU, and screen captures may differ."));
-            advanced.Children.Add(Switch("Per-display color compositor", "UseMonitorCompositor",
-                compositorEnabled,
-                on => new { command = "outputPreferences", useMonitorCompositor = on }));
-            if (compositorEnabled &&
+            advanced.Children.Add(Body("Automatic output uses the per-display compositor when saturation or inversion is active on a supported SDR display."));
+            advanced.Children.Add(Switch("Always use the compositor on supported displays", "UseMonitorCompositor",
+                compositorPreference == JsonValueKind.True,
+                on => new { command = "outputPreferences", useMonitorCompositor = on ? (bool?)true : null }));
+            if (!compositorAllowed)
+                advanced.Children.Add(CommandButton("Restore automatic compositor use", "UseAutomaticCompositor",
+                    () => new { command = "outputPreferences", useMonitorCompositor = (bool?)null }));
+            if (compositorAllowed &&
                 Field(preferences, "excludeCompositorFromCapture").ValueKind is JsonValueKind.True or JsonValueKind.False)
             {
                 advanced.Children.Add(Switch("Hide compositor filter from supported captures", "ExcludeCompositorFromCapture",
@@ -116,7 +120,7 @@ internal sealed partial class SettingsPage
         advanced.Children.Add(Switch("Allow desktop-wide color transforms", "AllowDesktopColorTransform",
             desktopTransformEnabled,
             on => new { command = "outputPreferences", allowDesktopColorTransform = on }));
-        if (compositorEnabled || gammaEnabled || desktopTransformEnabled)
+        if (compositorAllowed || gammaEnabled || desktopTransformEnabled)
             advanced.Children.Add(CommandButton("Use layered tint only", "UseLayeredTintOnly",
                 () => hasCompositorSetting
                     ? (object)new { command = "outputPreferences", useMonitorCompositor = false, preferSdrGamma = false, allowDesktopColorTransform = false }

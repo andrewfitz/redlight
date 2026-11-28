@@ -61,7 +61,7 @@ The command works with Redlight closed. If the engine is running, it shuts down 
 | HDR and capture | An SDR VM can test digital output and restoration. HDR tone mapping, exclusive fullscreen, protected content, physical panel appearance, and which capture apps include the tint depend on the active graphics path. The Mac guarantee for screenshots and recordings is specific to macOS. |
 | Platform integration | Windows provides its own notification icon, Windows global hotkeys, executable-based foreground app rules, per-user startup, CLI, and update checks. Sidecar, Siri, Apple Shortcuts, Control Center and Sparkle belong to the Mac build. |
 
-The experimental per-display compositor supports saturation and inversion on eligible native SDR displays. Enable it in **Settings → Advanced display output → Per-display color compositor**. Turn it off to return to the layered tint. The optional capture exclusion applies to supported Windows capture methods while the compositor is active. A previous compositor implementation froze live desktop content in the Windows on Arm VM, so the compositor remains an explicit choice.
+Redlight uses the per-display compositor automatically for saturation and inversion on eligible native SDR displays. Ordinary color and whitepoint adjustments use the layered tint by default. Under **Settings → Advanced display output**, you can always use the compositor on supported displays, use layered tint only, or restore automatic compositor use. The optional capture exclusion applies to supported Windows capture methods while the compositor is active.
 
 ### Tested configurations for 2.0.0
 

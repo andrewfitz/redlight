@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Redlight.Engine;
 using Redlight.Host;
 
 internal static class DesktopPreferenceTests
@@ -28,9 +30,28 @@ internal static class DesktopPreferenceTests
             File.WriteAllText(shortcutPath, "[]");
             output = new OutputSettings(directory.FullName);
             output.Load();
-            if (output.Error is not null || !output.Current.UseMonitorCompositor || !shortcuts.Load() ||
+            if (output.Error is not null || output.Current.UseMonitorCompositor != true || !shortcuts.Load() ||
                 shortcuts.Error is not null)
                 throw new Exception("The desktop host must load corrected preferences normally.");
+
+            foreach (var (serialized, expected) in new (string, bool?)[]
+            {
+                ("""{"useMonitorCompositor":false}""", false),
+                ("""{"useMonitorCompositor":null}""", null),
+                ("""{"preferSdrGamma":true}""", null)
+            })
+            {
+                File.WriteAllText(outputPath, serialized);
+                output = new OutputSettings(directory.FullName);
+                output.Load();
+                if (output.Error is not null || output.Current.UseMonitorCompositor != expected)
+                    throw new Exception($"Unexpected compositor preference when loading {serialized}.");
+
+                var wire = JsonSerializer.SerializeToElement(output.Current, CommandReply.JsonOptions);
+                var kind = expected is null ? JsonValueKind.Null : JsonValueKind.False;
+                if (!wire.TryGetProperty("useMonitorCompositor", out var preference) || preference.ValueKind != kind)
+                    throw new Exception("Status must distinguish automatic output from explicit layered tint.");
+            }
         }
         finally
         {

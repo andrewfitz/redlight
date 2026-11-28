@@ -9,7 +9,8 @@ using Redlight.Services;
 namespace Redlight.Host;
 
 internal sealed record OutputPreferences(bool PreferSdrGamma = false, bool AllowDesktopColorTransform = false,
-    bool UseMonitorCompositor = false, bool ExcludeCompositorFromCapture = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] bool? UseMonitorCompositor = null,
+    bool ExcludeCompositorFromCapture = false);
 
 internal static class DesktopStatusResponse
 {

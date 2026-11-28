@@ -20,6 +20,8 @@ param(
 
     [switch]$RequireTrayToggle,
 
+    [switch]$RequireAutomaticCompositor,
+
     [switch]$ExerciseSystemAppearance,
 
     [switch]$ExerciseDisplayIsolation,
@@ -434,6 +436,14 @@ try {
     $display = @($initial.displays)[0]
     $results.responsiveMs = $cold.ElapsedMilliseconds
     $results.initial = $initial
+    if ($RequireAutomaticCompositor) {
+        Assert-True (!(Test-Path (Join-Path $profileRoot 'output.json')) -and
+            $null -ne $initial.outputPreferences.PSObject.Properties['useMonitorCompositor'] -and
+            $null -eq $initial.outputPreferences.useMonitorCompositor) 'Expected a fresh profile with automatic output.'
+        $primaryInitialOutput = $initial.outputReports | Where-Object { $_.key -eq $display.key }
+        Assert-True ($initial.capabilities.saturation -and $initial.capabilities.perDisplayInvert -and
+            $primaryInitialOutput.supportsSaturation -and $primaryInitialOutput.supportsInvert) 'Native automatic output did not expose saturation and inversion.'
+    }
     $runtime = Get-Process -Name Redlight.Host | Where-Object { $_.SessionId -eq $session }
     Assert-True (@($runtime).Count -eq 1) 'Expected one host after shell launch.'
     Assert-Equal ([RedlightAcceptance.Native]::ProcessImage($shell.Handle)) $exe 'Running shell executable'
@@ -587,6 +597,10 @@ try {
         $results.selfTest = Invoke-Redlight @('self-test')
     }
     $primaryOutput = $tinted.outputReports | Where-Object { $_.key -eq $display.key }
+    if ($RequireAutomaticCompositor) {
+        Assert-Equal $primaryOutput.backend 'Win32 layered overlay' 'Automatic tint backend'
+        Assert-True ($primaryOutput.supportsSaturation -and $primaryOutput.supportsInvert) 'Layered tint lost the on-demand controls.'
+    }
     $gammaActive = [RedlightAcceptance.Native]::PrimaryGamma()
     $results.capture.gammaReadable = $null -ne $gammaBaseline -and $null -ne $gammaActive
     $results.capture.gammaChanged = $results.capture.gammaReadable -and
@@ -696,12 +710,30 @@ try {
     if ($results.capture.gammaChanged) {
         Assert-Equal (([RedlightAcceptance.Native]::PrimaryGamma()) -join ',') ($gammaBaseline -join ',') 'Gamma restoration after off'
     }
+    if ($RequireAutomaticCompositor) {
+        $window = Open-FromTray
+        $invertId = "DisplayInvert-$($display.number)"
+    }
     if ($initial.capabilities.perDisplayInvert -and $primaryOutput.supportsInvert) {
-        $null = Invoke-Redlight @('display', [string]$display.number, 'invert', 'on')
+        if ($RequireAutomaticCompositor) {
+            Invoke-Control (Wait-Control $window $invertId)
+            $inverted = Wait-For 'Automatic inversion activates the primary compositor' { Invoke-Redlight @('status') } {
+                param($s) @($s.outputReports | Where-Object {
+                    $_.key -eq $display.key -and $_.backend -eq 'Windows per-display compositor' -and $_.state -eq 'active'
+                }).Count -eq 1 -and @($s.displays | Where-Object { $_.key -eq $display.key -and $_.inverted }).Count -eq 1
+            }
+            $results.capture.automaticInvertOutput = $inverted.outputReports
+        } else {
+            $null = Invoke-Redlight @('display', [string]$display.number, 'invert', 'on')
+        }
         $results.capture.inverted = Wait-For 'Inversion changes white to black even with tint disabled' { Read-Swatch $swatch } {
             param($pixel) $pixel[0] -lt 16 -and $pixel[1] -lt 16 -and $pixel[2] -lt 16
         }
-        $null = Invoke-Redlight @('display', [string]$display.number, 'invert', 'off')
+        if ($RequireAutomaticCompositor) {
+            Invoke-Control (Wait-Control $window $invertId)
+        } else {
+            $null = Invoke-Redlight @('display', [string]$display.number, 'invert', 'off')
+        }
         $null = Wait-For 'Removing inversion restores white' { Read-Swatch $swatch } {
             param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
         }
@@ -709,14 +741,38 @@ try {
     if ($initial.capabilities.saturation -and $primaryOutput.supportsSaturation) {
         $null = Invoke-Redlight @('color', '100')
         $null = Invoke-Redlight @('whitepoint', '100')
-        $null = Invoke-Redlight @('saturation', '0')
-        $null = Invoke-Redlight @('saturation', 'on')
-        $null = Invoke-Redlight @('on')
+        if ($RequireAutomaticCompositor) {
+            $null = Invoke-Redlight @('on')
+            Invoke-Control (Wait-Control $window 'SaturationEnabled')
+            $saturated = Wait-For 'Automatic saturation activates the primary compositor' { Invoke-Redlight @('status') } {
+                param($s) $s.saturationEnabled -and !$s.fading -and @($s.outputReports | Where-Object {
+                    $_.key -eq $display.key -and $_.backend -eq 'Windows per-display compositor' -and $_.state -eq 'active'
+                }).Count -eq 1
+            }
+            $results.capture.automaticSaturationOutput = $saturated.outputReports
+        } else {
+            $null = Invoke-Redlight @('saturation', '0')
+            $null = Invoke-Redlight @('saturation', 'on')
+            $null = Invoke-Redlight @('on')
+        }
         $results.capture.desaturated = Wait-For 'Saturation 0 produces a gray pixel' { Read-Swatch $swatch 84 } {
             param($pixel) [Math]::Abs($pixel[0] - $pixel[1]) -le 6 -and
                 [Math]::Abs($pixel[1] - $pixel[2]) -le 6 -and $pixel[0] -gt 25 -and $pixel[0] -lt 230
         }
-        $null = Invoke-Redlight @('saturation', 'off')
+        if ($RequireAutomaticCompositor) {
+            Set-Slider $window 'Slider-saturation' 100
+            $returned = Wait-For 'Automatic output releases the compositor at neutral saturation' { Invoke-Redlight @('status') } {
+                param($s) $s.saturationEnabled -and $s.saturation.target -eq 100 -and !$s.fading -and
+                    @($s.outputReports | Where-Object {
+                        $_.key -eq $display.key -and $_.backend -eq 'Win32 layered overlay' -and $_.state -eq 'inactive'
+                    }).Count -eq 1
+            }
+            $results.capture.automaticNeutralOutput = $returned.outputReports
+            Invoke-Control (Wait-Control $window 'SaturationEnabled')
+            Press-TrayEscape $window
+        } else {
+            $null = Invoke-Redlight @('saturation', 'off')
+        }
         $null = Invoke-Redlight @('off')
         $null = Wait-For 'Disabling saturation restores the colored patch' { Read-Swatch $swatch 84 } {
             param($pixel) ($pixel -join ',') -eq ($results.capture.colorPatch -join ',')

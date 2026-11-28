@@ -27,7 +27,12 @@ internal sealed class OutputSettings(string directory)
             {
                 Current = new(Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_SDR_GAMMA") == "1",
                     Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_DESKTOP_TRANSFORM") == "1",
-                    Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_MONITOR_COMPOSITOR") == "1");
+                    Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_MONITOR_COMPOSITOR") switch
+                    {
+                        "1" => true,
+                        "0" => false,
+                        _ => null
+                    });
             }
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
