@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -20,6 +21,116 @@ namespace RedlightAcceptance
             internal ushort Machine;
             private ushort reserved;
             internal uint Attributes;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct AdapterId { public uint Low; public int High; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DisplayPath
+        {
+            public AdapterId Source;
+            public uint SourceId, SourceMode, SourceFlags;
+            public AdapterId Target;
+            public uint TargetId, TargetMode, Technology, Rotation, Scaling, RefreshNumerator, RefreshDenominator, Scanline;
+            public int Available;
+            public uint TargetFlags, Flags;
+        }
+
+        [StructLayout(LayoutKind.Sequential, Size = 64)]
+        private struct DisplayMode { public uint Type; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DisplayInfoHeader
+        {
+            public uint Type, Size;
+            public AdapterId Adapter;
+            public uint Id;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DisplaySourceName
+        {
+            public DisplayInfoHeader Header;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+            public string Name;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DisplayColorInfo
+        {
+            public DisplayInfoHeader Header;
+            public uint Flags, Encoding, BitsPerChannel, Mode;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern int GetDisplayConfigBufferSizes(uint flags, out uint pathCount, out uint modeCount);
+
+        [DllImport("user32.dll")]
+        private static extern int QueryDisplayConfig(uint flags, ref uint pathCount, [Out] DisplayPath[] paths,
+            ref uint modeCount, [Out] DisplayMode[] modes, IntPtr topology);
+
+        [DllImport("user32.dll")]
+        private static extern int DisplayConfigGetDeviceInfo(ref DisplaySourceName name);
+
+        [DllImport("user32.dll")]
+        private static extern int DisplayConfigGetDeviceInfo(ref DisplayColorInfo color);
+
+        public static string[] ExtendedSdrSources()
+        {
+            const uint OnlyActivePaths = 2;
+            const uint GetSourceName = 1;
+            const uint GetAdvancedColorInfo2 = 15;
+            const uint AdvancedColorActive = 2;
+            const int InsufficientBuffer = 122;
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                uint pathCount, modeCount;
+                int result = GetDisplayConfigBufferSizes(OnlyActivePaths, out pathCount, out modeCount);
+                if (result != 0) throw new Win32Exception(result);
+                var paths = new DisplayPath[pathCount];
+                var modes = new DisplayMode[modeCount];
+                result = QueryDisplayConfig(OnlyActivePaths, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero);
+                if (result == InsufficientBuffer) continue;
+                if (result != 0) throw new Win32Exception(result);
+
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var eligible = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int index = 0; index < pathCount; index++)
+                {
+                    var path = paths[index];
+                    var source = new DisplaySourceName
+                    {
+                        Header = new DisplayInfoHeader
+                        {
+                            Type = GetSourceName, Size = (uint)Marshal.SizeOf(typeof(DisplaySourceName)),
+                            Adapter = path.Source, Id = path.SourceId
+                        }
+                    };
+                    if (DisplayConfigGetDeviceInfo(ref source) != 0 || string.IsNullOrEmpty(source.Name))
+                        throw new InvalidOperationException("An active display source could not be identified.");
+                    if (!seen.Add(source.Name))
+                    {
+                        eligible.Remove(source.Name);
+                        continue;
+                    }
+                    var color = new DisplayColorInfo
+                    {
+                        Header = new DisplayInfoHeader
+                        {
+                            Type = GetAdvancedColorInfo2, Size = (uint)Marshal.SizeOf(typeof(DisplayColorInfo)),
+                            Adapter = path.Target, Id = path.TargetId
+                        }
+                    };
+                    if (path.Available != 0 && DisplayConfigGetDeviceInfo(ref color) == 0 &&
+                        (color.Flags & AdvancedColorActive) == 0 && color.Mode == 0)
+                        eligible.Add(source.Name);
+                }
+                var sources = new string[eligible.Count];
+                eligible.CopyTo(sources);
+                return sources;
+            }
+            throw new InvalidOperationException("The active display topology did not stabilize.");
         }
 
         [DllImport("kernel32.dll", SetLastError = true)]

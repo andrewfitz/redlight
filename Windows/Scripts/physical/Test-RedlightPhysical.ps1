@@ -79,7 +79,8 @@ try {
     if ($Backend -eq 'MonitorCompositor') { $env:REDLIGHT_WINDOWS_MONITOR_COMPOSITOR = '1' }
     Expand-Archive -LiteralPath $archive.FullName -DestinationPath $stage
     $shell = Join-Path (Join-Path $stage $archive.BaseName) 'RedlightShell.exe'
-    & $harness -Executable $shell -Architecture x64 -HostArchitecture x64 -EvidencePath $result -CollectDiagnostics | Out-Null
+    & $harness -Executable $shell -Architecture x64 -HostArchitecture x64 -EvidencePath $result `
+        -CollectDiagnostics -ExerciseDisplayIsolation | Out-Null
     Write-Host "Product checks passed. See $result."
 } catch {
     ($_ | Format-List * -Force | Out-String) |

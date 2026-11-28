@@ -18,6 +18,8 @@ param(
 
     [switch]$ExerciseSystemAppearance,
 
+    [switch]$ExerciseDisplayIsolation,
+
     [switch]$CollectDiagnostics
 )
 
@@ -160,6 +162,56 @@ function Read-Swatch($Form, [int]$X = 48) {
     return ,([RedlightAcceptance.Native]::ScreenPixel($center.X, $center.Y))
 }
 
+function New-Swatch($Screen, [string]$Title) {
+    $area = $Screen.WorkingArea
+    $form = [Windows.Forms.Form]::new()
+    $form.Text = $Title
+    $form.ShowInTaskbar = $false
+    $form.FormBorderStyle = [Windows.Forms.FormBorderStyle]::None
+    $form.AutoScaleMode = [Windows.Forms.AutoScaleMode]::None
+    $form.BackColor = [Drawing.Color]::White
+    $form.StartPosition = [Windows.Forms.FormStartPosition]::Manual
+    $form.Bounds = [Drawing.Rectangle]::new($area.Right - 140, $area.Bottom - 140, 96, 96)
+    return $form
+}
+
+function Read-IsolationSwatches {
+    foreach ($fixture in @($swatch, $secondarySwatch)) {
+        $source = if ($fixture -eq $swatch) { $primaryScreen.DeviceName } else { $secondaryScreen.DeviceName }
+        foreach ($x in @(48, 84)) {
+            $point = $fixture.PointToScreen([Drawing.Point]::new($x, 48))
+            Assert-Equal ([Windows.Forms.Screen]::FromPoint($point).DeviceName) $source 'Swatch sample display'
+        }
+    }
+    return [ordered]@{
+        primaryWhite = Read-Swatch $swatch
+        primaryColor = Read-Swatch $swatch 84
+        secondaryWhite = Read-Swatch $secondarySwatch
+        secondaryColor = Read-Swatch $secondarySwatch 84
+    }
+}
+
+function Test-IsolationSwatches($Sample, [bool]$PrimaryTinted) {
+    $baseline = $results.displayIsolation.baseline
+    if (($Sample.secondaryWhite -join ',') -ne ($baseline.secondaryWhite -join ',') -or
+        ($Sample.secondaryColor -join ',') -ne ($baseline.secondaryColor -join ',')) { return $false }
+    if ($PrimaryTinted) {
+        $pixel = $Sample.primaryWhite
+        return $pixel[0] -gt ($pixel[1] + 40) -and $pixel[1] -gt ($pixel[2] + 40)
+    }
+    return ($Sample.primaryWhite -join ',') -eq ($baseline.primaryWhite -join ',') -and
+        ($Sample.primaryColor -join ',') -eq ($baseline.primaryColor -join ',')
+}
+
+function Wait-PrimaryOnly {
+    return Wait-For 'Only the primary output reaches a settled tint' { Invoke-Redlight @('status') } {
+        param($s) $s.on -and !$s.fading -and !$s.outputError -and
+            @($s.displays | Where-Object enabled).Count -eq 1 -and
+            @($s.outputReports | Where-Object { $_.key -eq $display.key -and $_.state -eq 'active' }).Count -eq 1 -and
+            @($s.outputReports | Where-Object { $_.key -ne $display.key -and $_.state -in @('active', 'partial', 'error') }).Count -eq 0
+    }
+}
+
 function Measure-Idle($HostProcess, $ShellProcess) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $before = @($HostProcess, $ShellProcess) | ForEach-Object {
@@ -230,6 +282,7 @@ $env:REDLIGHT_PROFILE_DIR = $profileRoot
 $shell = $null
 $runtime = $null
 $swatch = $null
+$secondarySwatch = $null
 $previousDpiContext = [IntPtr]::Zero
 $previousExecutionState = 0
 $restoreAppearance = $null
@@ -249,6 +302,7 @@ try {
     $null = Wait-Control $window 'Master'
     $initial = Invoke-Redlight @('status')
     Assert-True ($initial.running -and @($initial.displays).Count -ge 1) 'Expected a running host with a display.'
+    # WindowsDisplayOutput sorts the primary descriptor first.
     $display = @($initial.displays)[0]
     $results.responsiveMs = $cold.ElapsedMilliseconds
     $results.initial = $initial
@@ -280,16 +334,10 @@ try {
 
     $previousDpiContext = [RedlightAcceptance.Native]::SetThreadDpiAwarenessContext([IntPtr]::new(-4))
     Assert-True ($previousDpiContext -ne [IntPtr]::Zero) 'The swatch could not enter Per-Monitor V2 DPI awareness.'
-    $screen = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    $swatch = [Windows.Forms.Form]::new()
-    $swatch.Text = 'Redlight output test swatch'
-    $swatch.ShowInTaskbar = $false
-    $swatch.FormBorderStyle = [Windows.Forms.FormBorderStyle]::None
-    $swatch.BackColor = [Drawing.Color]::White
+    $primaryScreen = [Windows.Forms.Screen]::PrimaryScreen
+    $swatch = New-Swatch $primaryScreen 'Redlight output test swatch'
     $swatch.Tag = 0
     $swatch.Add_Click({ param($sender, $eventArgs) $sender.Tag = [int]$sender.Tag + 1 })
-    $swatch.StartPosition = [Windows.Forms.FormStartPosition]::Manual
-    $swatch.Bounds = [Drawing.Rectangle]::new($screen.Right - 140, $screen.Bottom - 140, 96, 96)
     $colored = [Windows.Forms.Panel]::new()
     $colored.BackColor = [Drawing.Color]::FromArgb(224, 48, 96)
     $colored.Bounds = [Drawing.Rectangle]::new(70, 0, 26, 96)
@@ -321,6 +369,80 @@ try {
         param($pixel) $pixel[0] -gt 175 -and $pixel[1] -lt 75 -and $pixel[2] -gt 75
     }
     $gammaBaseline = [RedlightAcceptance.Native]::PrimaryGamma()
+
+    if ($ExerciseDisplayIsolation) {
+        $results.displayIsolation = [ordered]@{ state = 'failed'; measurement = 'GDI CAPTUREBLT desktop pixels' }
+        $secondaryScreen = $null
+        $screens = [Windows.Forms.Screen]::AllScreens
+        if ($screens.Count -lt 2) {
+            $results.displayIsolation.reason = 'Fewer than two extended desktop sources are visible.'
+        } else {
+            try {
+                $sdrSources = [RedlightAcceptance.Native]::ExtendedSdrSources()
+                if ($primaryScreen.DeviceName -in $sdrSources) {
+                    $secondaryScreen = $screens | Where-Object {
+                        !$_.Primary -and $_.DeviceName -in $sdrSources -and
+                            !($_.Bounds.IntersectsWith($primaryScreen.Bounds))
+                    } | Sort-Object DeviceName | Select-Object -First 1
+                }
+                if (!$secondaryScreen) {
+                    $results.displayIsolation.reason = 'Windows did not confirm a primary and a separate secondary SDR source.'
+                }
+            } catch {
+                $results.displayIsolation.reason = "Active SDR sources could not be determined. $($_.Exception.Message)"
+            }
+        }
+        if (!$secondaryScreen) {
+            $results.displayIsolation.state = 'skipped'
+        } else {
+            $results.displayIsolation.primary = $primaryScreen.DeviceName
+            $results.displayIsolation.primaryKey = $display.key
+            $results.displayIsolation.secondary = $secondaryScreen.DeviceName
+            $secondarySwatch = New-Swatch $secondaryScreen 'Redlight secondary output test swatch'
+            $secondaryPatch = [Windows.Forms.Panel]::new()
+            $secondaryPatch.BackColor = $colored.BackColor
+            $secondaryPatch.Bounds = $colored.Bounds
+            $secondarySwatch.Controls.Add($secondaryPatch)
+            $secondarySwatch.Show()
+            $swatch.Activate()
+            $results.displayIsolation.baseline = Wait-For 'Both untinted swatches are visible' { Read-IsolationSwatches } {
+                param($sample)
+                ($sample.primaryWhite -join ',') -eq ($results.capture.baseline -join ',') -and
+                    ($sample.primaryColor -join ',') -eq ($results.capture.colorPatch -join ',') -and
+                    @($sample.secondaryWhite | Where-Object { $_ -lt 248 }).Count -eq 0 -and
+                    $sample.secondaryColor[0] -gt 175 -and $sample.secondaryColor[1] -lt 75 -and $sample.secondaryColor[2] -gt 75
+            }
+            $null = Invoke-Redlight @('display', 'all', 'off')
+            $null = Invoke-Redlight @('color', '55')
+            $null = Invoke-Redlight @('whitepoint', '85')
+            $null = Invoke-Redlight @('display', [string]$display.number, 'on')
+            $isolation = Wait-PrimaryOnly
+            $results.displayIsolation.activeOutput = $isolation.outputReports
+            $results.displayIsolation.primaryTinted = Wait-For 'Primary tint leaves secondary swatch unchanged' { Read-IsolationSwatches } {
+                param($sample) Test-IsolationSwatches $sample $true
+            }
+            $clicks = [int]$swatch.Tag
+            $point = $swatch.PointToScreen([Drawing.Point]::new(48, 48))
+            Assert-True ([RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)) 'The isolated tint changed the primary hit-test target.'
+            $null = Wait-For 'Click reaches the primary swatch through the isolated tint' {
+                [Windows.Forms.Application]::DoEvents()
+                [int]$swatch.Tag
+            } { param($count) $count -gt $clicks }
+            $null = Invoke-Redlight @('display', [string]$display.number, 'off')
+            $null = Wait-For 'Primary display disable settles' { Invoke-Redlight @('status') } {
+                param($s) !$s.on -and !$s.fading -and !$s.outputError -and
+                    @($s.displays | Where-Object enabled).Count -eq 0 -and
+                    @($s.outputReports | Where-Object { $_.key -eq $display.key -and $_.state -eq 'inactive' }).Count -eq 1
+            }
+            $results.displayIsolation.afterDisable = Wait-For 'Disabling the primary restores both swatches to baseline' { Read-IsolationSwatches } {
+                param($sample) Test-IsolationSwatches $sample $false
+            }
+            $null = Invoke-Redlight @('off')
+            $null = Invoke-Redlight @('display', 'all', 'on')
+            $secondarySwatch.Hide()
+            $swatch.Activate()
+        }
+    }
 
     $null = Invoke-Redlight @('color', '55')
     $null = Invoke-Redlight @('whitepoint', '85')
@@ -737,6 +859,15 @@ try {
         }
         $results.capture.includedAgainAtUtc = [DateTimeOffset]::UtcNow.ToString('O')
     }
+    if ($secondarySwatch) {
+        $secondarySwatch.Show()
+        $null = Invoke-Redlight @('display', 'all', 'off')
+        $null = Invoke-Redlight @('display', [string]$display.number, 'on')
+        $null = Wait-PrimaryOnly
+        $results.displayIsolation.beforeQuit = Wait-For 'Primary tint and untouched secondary before Quit' { Read-IsolationSwatches } {
+            param($sample) Test-IsolationSwatches $sample $true
+        }
+    }
     $null = Invoke-Redlight @('quit')
     Assert-True ($shell.WaitForExit(1000 * $TimeoutSeconds)) 'The shell stayed running after Quit with a live tint.'
     Assert-True ($runtime.WaitForExit(1000 * $TimeoutSeconds)) 'The host stayed running after Quit with a live tint.'
@@ -744,6 +875,13 @@ try {
     Assert-True (!$offline.running) 'The host stayed available after Quit with a live tint.'
     $results.capture.afterQuit = Wait-For 'Quit restores the desktop pixel' { Read-Swatch $swatch } {
         param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
+    }
+    if ($secondarySwatch) {
+        $results.displayIsolation.afterQuit = Wait-For 'Quit restores both swatches to baseline' { Read-IsolationSwatches } {
+            param($sample) Test-IsolationSwatches $sample $false
+        }
+        $results.displayIsolation.state = 'passed'
+        $secondarySwatch.Hide()
     }
     if ($results.capture.gammaChanged) {
         Assert-Equal (([RedlightAcceptance.Native]::PrimaryGamma()) -join ',') ($gammaBaseline -join ',') 'Gamma restoration after Quit'
@@ -780,6 +918,7 @@ try {
     if (Test-Path -LiteralPath $shellErrorLog) { $results.shellError = Get-Content -Raw -LiteralPath $shellErrorLog }
     throw
 } finally {
+    if ($secondarySwatch) { $secondarySwatch.Dispose() }
     if ($swatch) { $swatch.Dispose() }
     if ($previousDpiContext -ne [IntPtr]::Zero) {
         [void][RedlightAcceptance.Native]::SetThreadDpiAwarenessContext($previousDpiContext)
