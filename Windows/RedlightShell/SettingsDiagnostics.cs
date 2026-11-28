@@ -104,13 +104,12 @@ internal sealed partial class SettingsPage
             if (!compositorAllowed)
                 advanced.Children.Add(CommandButton("Restore automatic compositor use", "UseAutomaticCompositor",
                     () => new { command = "outputPreferences", useMonitorCompositor = (bool?)null }));
-            if (compositorAllowed &&
-                Field(preferences, "excludeCompositorFromCapture").ValueKind is JsonValueKind.True or JsonValueKind.False)
+            if (Field(preferences, "excludeCompositorFromCapture").ValueKind is JsonValueKind.True or JsonValueKind.False)
             {
-                advanced.Children.Add(Switch("Hide compositor filter from supported captures", "ExcludeCompositorFromCapture",
+                advanced.Children.Add(Switch("Hide the display filter from supported captures", "ExcludeCompositorFromCapture",
                     Truth(preferences, "excludeCompositorFromCapture"),
                     on => new { command = "outputPreferences", excludeCompositorFromCapture = on }));
-                advanced.Children.Add(Body("Capture behavior depends on the Windows capture path and graphics driver."));
+                advanced.Children.Add(Body("Applies to the standard overlay and per-display compositor. Results depend on the capture app and graphics driver."));
             }
         }
         advanced.Children.Add(Body("SDR hardware gamma applies color through a compatible display driver. Redlight uses its standard overlay if hardware gamma is unavailable."));

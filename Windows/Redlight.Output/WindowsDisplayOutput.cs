@@ -56,6 +56,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private sealed class Overlay(nint handle)
     {
         internal nint Handle { get; } = handle;
+        internal bool CaptureExcluded { get; set; }
         internal OverlayTint Tint { get; set; }
         internal Rect Bounds { get; set; }
     }
@@ -752,6 +753,20 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         if ((created || overlay.Tint.Alpha != tint.Alpha) &&
             !SetLayeredWindowAttributes(overlay.Handle, 0, tint.Alpha, 2))
             throw NativeError("SetLayeredWindowAttributes");
+
+        if (overlay.CaptureExcluded != excludeCompositorFromCapture)
+        {
+            if (excludeCompositorFromCapture && !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+                throw new Win32Exception(50, "Excluding a tint window requires Windows 10 version 2004 or later.");
+            uint affinity = excludeCompositorFromCapture ? 0x11u : 0u;
+            if (!SetWindowDisplayAffinity(overlay.Handle, affinity))
+                throw NativeError("SetWindowDisplayAffinity");
+            if (!GetWindowDisplayAffinity(overlay.Handle, out uint appliedAffinity))
+                throw NativeError("GetWindowDisplayAffinity");
+            if (appliedAffinity != affinity)
+                throw new Win32Exception(50, "Windows did not apply the requested tint window capture preference.");
+            overlay.CaptureExcluded = excludeCompositorFromCapture;
+        }
 
         overlay.Tint = tint;
         overlay.Bounds = bounds;

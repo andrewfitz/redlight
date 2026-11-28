@@ -7,7 +7,7 @@ using Redlight.Output;
 [SupportedOSPlatform("windows10.0.15063")]
 internal static class LiveOutputChecks
 {
-    internal static void Run(bool useCompositor)
+    internal static void Run(bool useCompositor, bool testCaptureExclusion)
     {
         using var swatch = new DesktopSwatch();
         Require(swatch.WaitFor(pixel => pixel == 0xffffff) == 0xffffff, "The baseline white patch was obscured.");
@@ -51,6 +51,24 @@ internal static class LiveOutputChecks
         Require(ReferenceEquals(activeReports, output.GetReports()),
             "Identical requests unexpectedly changed the native output.");
         Console.WriteLine($"{report.Backend}: 25,000 identical requests in {clock.Elapsed.TotalMilliseconds:F2} ms.");
+
+        if (testCaptureExclusion)
+        {
+            output.Configure(false, false, useCompositor, excludeCompositorFromCapture: true);
+            swatch.WaitFor(pixel => pixel == 0xffffff);
+            swatch.SetColor(bluePatch);
+            swatch.WaitFor(pixel => pixel == bluePatch);
+            output.SetDesktopAvailable(false);
+            output.SetDesktopAvailable(true);
+            Require(output.GetReports().Single(entry => entry.Key == screen.Key).State == "active",
+                "The filter did not resume with capture exclusion enabled.");
+            swatch.WaitFor(pixel => pixel == bluePatch);
+            output.Configure(false, false, useCompositor, excludeCompositorFromCapture: false);
+            swatch.WaitFor(pixel => Matches(pixel, bluePatch));
+            swatch.SetColor(0xffffff);
+            swatch.WaitFor(pixel => Matches(pixel, 0xffffff));
+            Console.WriteLine("Capture exclusion followed the preference across desktop interruption and reversal.");
+        }
 
         using var process = Process.GetCurrentProcess();
         var cpuBefore = process.TotalProcessorTime;
