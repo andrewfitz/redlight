@@ -37,6 +37,7 @@ internal sealed class TrayPopup : IDisposable
     private bool closing;
     private ScreenBounds? anchor;
     private bool activated;
+    private bool heldForeground;
     private bool layoutQueued;
     private bool trayPress;
 
@@ -88,6 +89,7 @@ internal sealed class TrayPopup : IDisposable
             if (PopupTiming.Log.IsEnabled())
                 CompositionTarget.Rendered += OnFirstFrame;
             IsOpen = true;
+            heldForeground = false;
             anchor = TrayBounds();
             panel.SetPopupVisible(true);
             UpdateLayout();
@@ -110,6 +112,7 @@ internal sealed class TrayPopup : IDisposable
         // WinUI can restore non-client style bits during its initial activation.
         ApplyNativeChrome();
         SetForegroundWindow(hwnd);
+        ObserveForeground();
         ShellActivation.ReportPopupVisibility(hwnd, true);
         // Activation can reorder the HWND even when its bounds have not changed.
         SetWindowPos(hwnd, PopupOrder(), 0, 0, 0, 0, PositionWithoutActivation | 0x0203);
@@ -170,6 +173,7 @@ internal sealed class TrayPopup : IDisposable
             return;
 
         IsOpen = false;
+        PopupTiming.Log.Milestone("PopupHidden");
         CompositionTarget.Rendered -= OnFirstFrame;
         minimumTransitionHeight = 0;
         dismissTimer.Stop();
@@ -425,9 +429,25 @@ internal sealed class TrayPopup : IDisposable
 
         if (message is DpiChanged or DisplayChange or SettingChange)
             QueueLayout();
-        if (message == Activate && (wParam & 0xffff) == 0 && externalDialogs == 0 && !trayPress)
-            CheckForegroundAfter(TimeSpan.FromMilliseconds(125));
+        if (message == Activate)
+        {
+            if ((wParam & 0xffff) != 0)
+                ObserveForeground();
+            // Windows can deny an initial foreground request or send a transient inactive
+            // notification during activation. Light-dismiss follows actual foreground loss.
+            else if (heldForeground && externalDialogs == 0 && !trayPress)
+                CheckForegroundAfter(TimeSpan.FromMilliseconds(125));
+        }
         return result;
+    }
+
+    private void ObserveForeground()
+    {
+        if (!heldForeground && IsPanelWindow(GetForegroundWindow()))
+        {
+            heldForeground = true;
+            PopupTiming.Log.Milestone("PopupForegroundAcquired");
+        }
     }
 
     private void CheckForegroundAfter(TimeSpan delay)
@@ -440,7 +460,10 @@ internal sealed class TrayPopup : IDisposable
     private void DismissIfInactive()
     {
         if (IsOpen && externalDialogs == 0 && !IsPanelWindow(GetForegroundWindow()))
+        {
+            PopupTiming.Log.Milestone("PopupDismissedAfterForegroundChange");
             Hide();
+        }
     }
 
     private void ObserveClick(nuint message, Point point, nint candidate)
