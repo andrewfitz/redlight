@@ -306,6 +306,19 @@ internal static class EmberControls
         AutomationProperties.SetName(button, name);
     }
 
+    internal static void SetButtonBrush(ButtonBase button, string key, Brush brush)
+    {
+        var resources = button.Resources;
+        if (resources.TryGetValue(key, out var previous))
+        {
+            if (ReferenceEquals(previous, brush))
+                return;
+            // WinUI rejects replacing an existing resource through its IMap indexer.
+            resources.Remove(key);
+        }
+        resources.Add(key, brush);
+    }
+
     public static bool SetLiveText(TextBlock label, string text)
     {
         if (label.Text == text)

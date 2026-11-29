@@ -185,9 +185,11 @@ internal sealed partial class RedlightWindow
         invert.CornerRadius = new CornerRadius(10);
         foreach (var state in new[] { "", "PointerOver", "Pressed", "Disabled" })
         {
-            invert.Resources[$"ToggleButtonBackgroundChecked{state}"] = state == "Disabled" ? palette.Band : palette.ActionFill;
-            invert.Resources[$"ToggleButtonForegroundChecked{state}"] = state == "Disabled" ? palette.Disabled : palette.ActionInk;
-            invert.Resources[$"ToggleButtonBackground{state}"] = palette.Band;
+            EmberControls.SetButtonBrush(invert, $"ToggleButtonBackgroundChecked{state}",
+                state == "Disabled" ? palette.Band : palette.ActionFill);
+            EmberControls.SetButtonBrush(invert, $"ToggleButtonForegroundChecked{state}",
+                state == "Disabled" ? palette.Disabled : palette.ActionInk);
+            EmberControls.SetButtonBrush(invert, $"ToggleButtonBackground{state}", palette.Band);
         }
         bool Saved(string field)
         {

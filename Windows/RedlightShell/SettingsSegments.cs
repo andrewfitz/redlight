@@ -69,8 +69,8 @@ internal sealed class SettingsSegments : Grid
             button.Foreground = selected ? palette.HighContrast ? palette.AccentInk : palette.Text : palette.Muted;
             foreach (var state in new[] { "", "PointerOver", "Pressed" })
             {
-                button.Resources[$"ToggleButtonBackgroundChecked{state}"] = button.Background;
-                button.Resources[$"ToggleButtonForegroundChecked{state}"] = button.Foreground;
+                EmberControls.SetButtonBrush(button, $"ToggleButtonBackgroundChecked{state}", button.Background);
+                EmberControls.SetButtonBrush(button, $"ToggleButtonForegroundChecked{state}", button.Foreground);
             }
         }
         updating = false;
