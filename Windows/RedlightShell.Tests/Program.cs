@@ -35,3 +35,8 @@ Equal(AppRuleAmounts.Convert("shift", "hold", 35, 60, true, 40, 75), 75);
 Equal(AppRuleAmounts.Convert("shift", "hold", 35, 60, true, 50, 50), 60);
 Equal(AppRuleAmounts.Convert("pause", "hold", 0, 60, true, 40, 75), 60);
 Console.WriteLine("Per-app Hold and Shift conversion checks passed.");
+
+if (AppIconLayout.Fit(9, 194) != (9, 22) || AppIconLayout.Fit(9, 193) != (9, 11)
+    || AppIconLayout.Fit(12, 200) != (12, 11) || AppIconLayout.Fit(13, 200) != (11, 11)
+    || AppIconLayout.Fit(13, 282) != (13, 22))
+    throw new InvalidOperationException("Folded app icons did not use the available width.");

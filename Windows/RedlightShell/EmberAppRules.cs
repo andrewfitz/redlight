@@ -26,7 +26,7 @@ internal sealed class EmberAppRules : UserControl
     private readonly Func<object, Task<bool>> send;
     private readonly Func<Task<JsonElement>> loadCandidates;
     private readonly Button toggle;
-    private readonly StackPanel summary;
+    private readonly Grid summary;
     private readonly FontIcon chevron;
     private readonly StackPanel content = new() { Padding = new Thickness(12, 0, 12, 4) };
     private readonly Dictionary<string, Task<BitmapImage?>> icons = new(StringComparer.OrdinalIgnoreCase);
@@ -57,9 +57,14 @@ internal sealed class EmberAppRules : UserControl
         ToolTipService.SetToolTip(toggle, "While one of these apps is in front: Pause hides the tint, Hold shows set values, Shift moves what Auto or Manual shows.");
         toggle.Click += async (_, _) => await Toggle();
 
-        var heading = Line(6, Star, GridLength.Auto, GridLength.Auto);
+        var heading = Line(6, GridLength.Auto, Star, GridLength.Auto);
         EmberControls.Column(heading, EmberControls.PopoverLabel("Per-App", palette.Text), 0);
-        summary = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        summary = new Grid();
+        summary.SizeChanged += (_, args) =>
+        {
+            if (!expanded && args.NewSize.Width != args.PreviousSize.Width)
+                FillSummary(ReadRules());
+        };
         EmberControls.Column(heading, summary, 1);
         chevron = Symbol("\uE70D", 9, palette.Muted);
         EmberControls.Column(heading, chevron, 2);
@@ -218,26 +223,29 @@ internal sealed class EmberAppRules : UserControl
 
     private void FillSummary(Rule[] saved)
     {
+        summary.Children.Clear();
+        var stack = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4,
+            HorizontalAlignment = HorizontalAlignment.Right };
+        summary.Children.Add(stack);
         if (saved.Length == 0)
         {
-            summary.Children.Add(EmberControls.PopoverLabel("None", palette.Muted));
+            stack.Children.Add(EmberControls.PopoverLabel("None", palette.Muted));
             return;
         }
 
-        const int limit = 12;
-        var count = saved.Length > limit ? limit - 1 : saved.Length;
-        var iconsRow = new Grid { Width = IconSize + (count - 1) * (count > 8 ? 11 : 22), Height = IconSize };
+        var (count, stride) = AppIconLayout.Fit(saved.Length, summary.ActualWidth);
+        var iconsRow = new Grid { Width = IconSize + (count - 1) * stride, Height = IconSize };
         for (int index = count - 1; index >= 0; index--)
         {
             var app = saved[index];
             var icon = AppIcon(app.Id, KnownPath(app.Id));
             icon.HorizontalAlignment = HorizontalAlignment.Left;
-            icon.Margin = new Thickness(index * (count > 8 ? 11 : 22), 0, 0, 0);
+            icon.Margin = new Thickness(index * stride, 0, 0, 0);
             iconsRow.Children.Add(icon);
         }
-        summary.Children.Add(iconsRow);
+        stack.Children.Add(iconsRow);
         if (count < saved.Length)
-            summary.Children.Add(EmberControls.Label($"+{saved.Length - count}", palette.Muted, 12));
+            stack.Children.Add(EmberControls.Label($"+{saved.Length - count}", palette.Muted, 12));
     }
 
     private void AddSavedRule(Rule rule)
