@@ -302,6 +302,7 @@ private final class AutomationSession {
     private var lastTick: Date?
     private var lastNudgeWasSlider: [AutomationChannel: Bool] = [:]
     private var cachedState: String?
+    private var cachedStateEnvelope: LearningState?
     private var cachedModel: HabitModel?
     private var timelineFrame: (key: TimelineKey, moments: [SolarMoment])?
 
@@ -345,7 +346,7 @@ private final class AutomationSession {
         }
         // This is a read of the stored model. It must not advance a learning day,
         // close the current gesture, or overwrite the session's live timing.
-        let stored = action.active ? LearningState.decode(request.state) : nil
+        let stored = action.active ? learningState(request.state) : nil
         let model = stored?.enabled == true
             ? (request.state == cachedState ? cachedModel : stored.flatMap { HabitModel.decode($0.model) }) : nil
         let colorBand = model?.color.handBand ?? request.input.limits[.color]
@@ -367,7 +368,7 @@ private final class AutomationSession {
     }
 
     private func learn(moment: SolarMoment, limits: Limits, state: String?, action: Action) throws -> LearnedResponse {
-        let stored = LearningState.decode(state)
+        let stored = learningState(state)
         let existing = state == cachedState ? cachedModel : stored.flatMap { HabitModel.decode($0.model) }
         if state != cachedState {
             lastTick = nil
@@ -544,13 +545,17 @@ private final class AutomationSession {
                 : clamp(whitepointCurve + whitepointOffset, to: whitepointBand),
             target: target, learned: learnedHere, adjusted: adjustedHere)
         let newState: String
-        if let state, model == existing, stored?.enabled == enabled, stored?.backups == backups {
+        let newEnvelope: LearningState
+        if let state, let stored, model == existing, stored.enabled == enabled, stored.backups == backups {
             newState = state
+            newEnvelope = stored
         } else {
             guard let modelData = model.encoded() else { throw AutomationFailure.stateEncoding }
-            newState = try LearningState(model: modelData, backups: backups, enabled: enabled).encoded()
+            newEnvelope = LearningState(model: modelData, backups: backups, enabled: enabled)
+            newState = try newEnvelope.encoded()
         }
         cachedState = newState
+        cachedStateEnvelope = newEnvelope
         cachedModel = model
         return LearnedResponse(
             sample: sample, limits: Limits(color: PercentBand(colorBand), whitepoint: PercentBand(whitepointBand)),
@@ -562,6 +567,10 @@ private final class AutomationSession {
                 whitepointAnchors: whitepointAnchors, backups: backups.count),
             colorOffset: clamp(enabled ? color.flat : colorOffset, to: -1...1) * 100,
             whitepointOffset: clamp(enabled ? whitepoint.flat : whitepointOffset, to: -1...1) * 100)
+    }
+
+    private func learningState(_ state: String?) -> LearningState? {
+        state == cachedState ? cachedStateEnvelope : LearningState.decode(state)
     }
 
     private func archiveCurrent(_ model: HabitModel, into backups: inout [Data]) {
@@ -635,7 +644,8 @@ public func automationCall(
     guard let context, let bytes, let responseCount, (1...4_194_304).contains(count) else { return nil }
     responseCount.pointee = 0
     let session = Unmanaged<AutomationSession>.fromOpaque(context).takeUnretainedValue()
-    let input = Data(bytes: bytes, count: Int(count))
+    // The caller owns these bytes for the duration of the synchronous ABI call.
+    let input = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: bytes), count: Int(count), deallocator: .none)
     let response: AutomationResponse
     do {
         response = try session.respond(JSONDecoder().decode(AutomationRequest.self, from: input))

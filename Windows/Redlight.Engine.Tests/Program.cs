@@ -8,6 +8,7 @@ try
     ManualAndPersistence(Path.Combine(root, "manual"));
     ManualSmokeSequence(Path.Combine(root, "native-manual-sequence"));
     DisplayPanelInventory(Path.Combine(root, "panel-inventory"));
+    StableStatus(Path.Combine(root, "stable-status"));
     RulesAndPause(Path.Combine(root, "rules"));
     PopupRuleSliders(Path.Combine(root, "rule-sliders"));
     SaturationDragPreview(Path.Combine(root, "saturation-preview"));
@@ -75,6 +76,38 @@ static void DisplayPanelInventory(string path)
     Check(reconnected[0].GetProperty("key").GetString() == "internal" && reconnected[0].GetProperty("internalPanel").GetBoolean(),
         "A reordered built-in panel must keep its connector class on the wire.");
     Check(!reconnected[1].TryGetProperty("internalPanel", out _), "A new unknown connector must not keep its former classification.");
+}
+
+static void StableStatus(string path)
+{
+    using var engine = new ProductEngine(path, new TestOutput(), new TestAuto(), new ManualClock());
+    var kelvins = Enumerable.Range(0, 101).Select(i => (double?)(1500 + 50 * i)).ToArray();
+    engine.SetDisplays([new("desk", "Desk") { Kelvins = kelvins }]);
+    engine.SetForegroundApp(new("editor.exe", "Editor"));
+    Send(engine, """{"command":"master","value":true}""");
+    var initial = Send(engine, """{"command":"adaptive","value":"on"}""");
+    var later = engine.Snapshot(false);
+    Check(initial.SolarTimeline.Count > 1 && ReferenceEquals(initial.SolarTimeline, later.SolarTimeline),
+        "An unchanged solar arc should be reused between status replies.");
+    Check(initial.Displays is IList<DisplayStatus> { IsReadOnly: true }
+        && initial.Kelvins is IList<double?> { IsReadOnly: true }
+        && initial.Presets is IList<PresetStatus> { IsReadOnly: true }
+        && initial.SolarTimeline is IList<SolarSampleStatus> { IsReadOnly: true },
+        "Shared status collections should be read-only.");
+    kelvins[0] = 2300;
+    Check(engine.Snapshot(false).KelvinRange?.Min == 1500 && initial.Kelvins?[0] == 1500,
+        "The installed calibration must be isolated from changes to the source inventory.");
+    var nudged = Send(engine, """{"command":"color","value":5,"slider":true}""");
+    Check(!ReferenceEquals(initial.SolarTimeline, nudged.SolarTimeline)
+        && initial.SolarTimeline[0].Color != nudged.SolarTimeline[0].Color,
+        "A manual Auto adjustment should immediately change the chart values without altering older snapshots.");
+    var ruled = Send(engine, """{"command":"appsSet","bundleID":"editor.exe","rule":{"pause":{}}}""");
+    Check(initial.AppRules.Count == 0 && ruled.ActiveApp?.Name == "Editor" && ruled.AppRules.Count == 1,
+        "Saving an app rule should update the foreground and saved rules in the next status.");
+    engine.SetForegroundApp(new("editor.exe", "An updated name"));
+    var renamed = engine.Snapshot(false);
+    Check(renamed.AppRules[0].Name == "An updated name" && ruled.AppRules[0].Name == "Editor",
+        "A foreground name change should invalidate app status without changing an earlier response.");
 }
 
 static void SaturationDragPreview(string path)

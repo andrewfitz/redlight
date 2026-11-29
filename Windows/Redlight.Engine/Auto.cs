@@ -9,7 +9,9 @@ public sealed partial class ProductEngine
     private bool away;
     private LearningStatus? learningStatus;
     private TimelinePoint[] solarTimeline = [];
-    private SolarTimelinePrediction? predictedTimeline;
+    private IReadOnlyList<SolarSampleStatus>? predictedTimeline;
+    private (double ColorOffset, double WhitepointOffset, LimitStatus Limits)? timelineStatusInputs;
+    private IReadOnlyList<SolarSampleStatus> timelineStatus = [];
     private DateTimeOffset? sunset;
     private DateTimeOffset nextTimelineRefresh;
     private DateTimeOffset timelineDay;
@@ -56,13 +58,13 @@ public sealed partial class ProductEngine
             return;
         try
         {
-            var input = AutoInputs(settings, now);
+            AutoInput? input = null;
             var learningActive = settings.Adaptive && settings.LearningEnabled && auto is ILearnedAutoCalculator;
             if (!learningActive && auto is ILearnedAutoCalculator idleLearning)
             {
                 if (wasLearningActive)
                 {
-                    var stopped = idleLearning.EvaluateLearning(input, settings.LearnedState,
+                    var stopped = idleLearning.EvaluateLearning(input ??= AutoInputs(settings, now), settings.LearnedState,
                         LearningContext(settings, LearningActionKind.Tick));
                     ApplyLearningTick(stopped, now);
                     if (learnedStateDirty)
@@ -71,7 +73,7 @@ public sealed partial class ProductEngine
                 }
                 else if (learningStatus == null && settings.LearnedState != null)
                 {
-                    var restored = idleLearning.EvaluateLearning(input, settings.LearnedState,
+                    var restored = idleLearning.EvaluateLearning(input ??= AutoInputs(settings, now), settings.LearnedState,
                         LearningContext(settings, LearningActionKind.Sample));
                     learningStatus = restored.Learning;
                 }
@@ -79,7 +81,7 @@ public sealed partial class ProductEngine
             wasLearningActive = learningActive;
             if (now >= nextSunriseRefresh || now < nextSunriseRefresh.AddMinutes(-10))
             {
-                (sunrise, effectiveLocation) = auto.ResolveSunrise(input);
+                (sunrise, effectiveLocation) = auto.ResolveSunrise(input ??= AutoInputs(settings, now));
                 nextSunriseRefresh = now.AddMinutes(10);
                 if (sunrise > now && sunrise < nextSunriseRefresh)
                     nextSunriseRefresh = sunrise.Value.AddSeconds(1);
@@ -89,14 +91,14 @@ public sealed partial class ProductEngine
                 nextAutoRefresh = now.AddSeconds(5);
                 if (auto is ILearnedAutoCalculator native && settings.LearningEnabled)
                 {
-                    var evaluated = native.EvaluateLearning(input, settings.LearnedState, LearningContext(settings, LearningActionKind.Tick));
+                    var evaluated = native.EvaluateLearning(input ??= AutoInputs(settings, now), settings.LearnedState, LearningContext(settings, LearningActionKind.Tick));
                     ApplyLearningTick(evaluated, now);
                     sample = evaluated.Sample;
                     learningStatus = evaluated.Learning;
                 }
                 else
                 {
-                    sample = auto.Calculate(input);
+                    sample = auto.Calculate(input ??= AutoInputs(settings, now));
                     ApplyPending();
                 }
                 autoError = null;
@@ -170,17 +172,23 @@ public sealed partial class ProductEngine
         return new(midnight, offset);
     }
 
-    private IReadOnlyList<SolarSampleStatus> SolarTimelineStatus()
+    private IReadOnlyList<SolarSampleStatus> SolarTimelineStatus(DateTimeOffset now)
     {
-        if (!settings.Adaptive || LocalMidnight(Now.ToLocalTime().Date) != timelineDay)
+        if (!settings.Adaptive || LocalMidnight(now.ToLocalTime().Date) != timelineDay)
             return [];
         if (predictedTimeline is { } prediction)
-            return prediction.Points.ToArray();
-        return solarTimeline.Select(point => new SolarSampleStatus(point.At, point.Elevation,
-            ApplyAuto(point.Color, settings.ColorOffset, settings.Limits.Color))
+            return prediction;
+        var inputs = (settings.ColorOffset, settings.WhitepointOffset, settings.Limits);
+        if (timelineStatusInputs != inputs)
         {
-            Whitepoint = ApplyAuto(point.Whitepoint, settings.WhitepointOffset, settings.Limits.Whitepoint),
-        }).ToArray();
+            timelineStatus = Array.AsReadOnly(solarTimeline.Select(point => new SolarSampleStatus(point.At, point.Elevation,
+                ApplyAuto(point.Color, settings.ColorOffset, settings.Limits.Color))
+            {
+                Whitepoint = ApplyAuto(point.Whitepoint, settings.WhitepointOffset, settings.Limits.Whitepoint),
+            }).ToArray());
+            timelineStatusInputs = inputs;
+        }
+        return timelineStatus;
     }
 
     private void RefreshTimeline(AutoInput input)
@@ -192,9 +200,10 @@ public sealed partial class ProductEngine
         var localZone = TimeZoneInfo.Local;
         var midnight = LocalMidnight(now.Date);
         var tomorrow = LocalMidnight(now.Date.AddDays(1));
-        predictedTimeline = (auto as ISolarTimelinePredictor)?.PredictTimeline(input, settings.LearnedState,
+        var prediction = (auto as ISolarTimelinePredictor)?.PredictTimeline(input, settings.LearnedState,
             LearningContext(settings, LearningActionKind.Sample));
-        if (predictedTimeline is { } prediction)
+        predictedTimeline = prediction is null ? null : Array.AsReadOnly(prediction.Points.ToArray());
+        if (prediction is not null)
         {
             sunset = prediction.NextSunset;
             timelineDay = midnight;
@@ -227,6 +236,7 @@ public sealed partial class ProductEngine
             previous = point;
         }
         solarTimeline = [.. samples];
+        timelineStatusInputs = null;
         timelineDay = midnight;
     }
 

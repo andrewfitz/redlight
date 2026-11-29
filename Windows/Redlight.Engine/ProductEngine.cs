@@ -32,6 +32,9 @@ public sealed partial class ProductEngine : IDisposable
     private bool forceApply;
     private DisplayEffect[] targetEffects = [];
     private Fade? fade;
+    private (Levels Levels, bool Hidden, DisplayDescriptor[] Displays,
+        Dictionary<string, DisplayPreference> Preferences)? effectInputs;
+    private static readonly DisplayPreference DefaultPreference = new();
 
     private static readonly TimeSpan LimitPreviewDuration = TimeSpan.FromSeconds(2);
     private sealed record LimitPreview(long Timestamp, LearningChannel Channel, int Value);
@@ -83,7 +86,7 @@ public sealed partial class ProductEngine : IDisposable
             ObjectDisposedException.ThrowIf(disposed, this);
             var next = inventory.Where(display => !string.IsNullOrWhiteSpace(display.Key))
                 .DistinctBy(display => display.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(display => display with { Kelvins = display.Kelvins is { Count: 101 } ? display.Kelvins.ToArray() : null })
+                .Select(display => display with { Kelvins = display.Kelvins is { Count: 101 } ? Array.AsReadOnly(display.Kelvins.ToArray()) : null })
                 .ToArray();
             displays = next;
             forceApply = true;
@@ -157,12 +160,19 @@ public sealed partial class ProductEngine : IDisposable
     private StoredRule? ActiveRule => foreground == null ? null : FindRule(foreground.BundleID)
         ?? FindRule(foreground.ExecutablePath ?? foreground.BundleID)
         ?? FindRule(ExecutableName(foreground.ExecutablePath ?? foreground.BundleID));
-    private StoredRule? FindRule(string id) => settings.Rules.FirstOrDefault(rule =>
-        rule.BundleID.Equals(id, StringComparison.OrdinalIgnoreCase));
+    private StoredRule? FindRule(string id)
+    {
+        foreach (var rule in settings.Rules)
+        {
+            if (rule.BundleID.Equals(id, StringComparison.OrdinalIgnoreCase))
+                return rule;
+        }
+        return null;
+    }
 
     private static string ExecutableName(string id) => id[(Math.Max(id.LastIndexOf('\\'), id.LastIndexOf('/')) + 1)..];
 
-    private DisplayPreference Preference(string key) => settings.Displays.GetValueOrDefault(key) ?? new();
+    private DisplayPreference Preference(string key) => settings.Displays.GetValueOrDefault(key) ?? DefaultPreference;
 
     private Dictionary<string, DisplayPreference> CopyDisplays() => new(settings.Displays, StringComparer.OrdinalIgnoreCase);
 
@@ -220,39 +230,53 @@ public sealed partial class ProductEngine : IDisposable
         }
 
         RefreshAuto(now);
-        var (_, levels) = GetLevels();
+        var activeRule = ActiveRule;
+        var (_, levels) = GetLevels(activeRule);
         if (limitPreview is { } limit)
             levels = limit.Channel == LearningChannel.Color
                 ? levels with { Color = limit.Value }
                 : levels with { Whitepoint = limit.Value };
-        var hideTint = Paused || Peeking || ActiveRule?.Kind == "pause";
-        var desired = displays.Select(display =>
+        var hideTint = Paused || Peeking || activeRule?.Kind == "pause";
+        var inputs = (levels, hideTint, displays, settings.Displays);
+        if (effectInputs != inputs)
         {
-            var preference = Preference(display.Key);
-            return hideTint || !preference.Enabled
-                ? new DisplayEffect(display.Key, false, 100, 100, 100, preference.Inverted)
-                : new DisplayEffect(display.Key, true,
-                    preference.ColorOverride ?? levels.Color,
-                    preference.WhitepointOverride ?? levels.Whitepoint,
-                    preference.SaturationOverride ?? levels.Saturation,
-                    preference.Inverted);
-        }).ToArray();
-        if (!targetEffects.SequenceEqual(desired))
-        {
-            var current = Render(timestamp);
-            targetEffects = desired;
-            fade = transitionSeconds > 0
-                ? new(timestamp, TimeSpan.FromSeconds(transitionSeconds), current, globalLevels)
-                : fade is { } previous
-                    ? new(timestamp, previous.Duration - clock.GetElapsedTime(previous.Timestamp, timestamp), current, previous.GlobalLevels)
-                    : null;
+            effectInputs = inputs;
+            var desired = new DisplayEffect[displays.Length];
+            for (var index = 0; index < displays.Length; index++)
+            {
+                var key = displays[index].Key;
+                var preference = Preference(key);
+                desired[index] = hideTint || !preference.Enabled
+                    ? new(key, false, 100, 100, 100, preference.Inverted)
+                    : new(key, true, preference.ColorOverride ?? levels.Color,
+                        preference.WhitepointOverride ?? levels.Whitepoint,
+                        preference.SaturationOverride ?? levels.Saturation, preference.Inverted);
+            }
+            if (!targetEffects.SequenceEqual(desired))
+            {
+                var current = Render(timestamp);
+                targetEffects = desired;
+                fade = transitionSeconds > 0
+                    ? new(timestamp, TimeSpan.FromSeconds(transitionSeconds), AlignEffects(current, desired), globalLevels)
+                    : fade is { } previous
+                        ? new(timestamp, previous.Duration - clock.GetElapsedTime(previous.Timestamp, timestamp),
+                            AlignEffects(current, desired), previous.GlobalLevels)
+                        : null;
+            }
         }
         var rendered = Render(timestamp);
-        if (saturationPreview is { } drag && !hideTint && ActiveRule?.Saturation is null)
+        if (saturationPreview is { } drag && !hideTint && activeRule?.Saturation is null)
         {
             // Preview only this channel. A color or white-point fade continues underneath.
-            rendered = rendered.Select(effect => effect.Enabled && Preference(effect.Key).Enabled &&
-                Preference(effect.Key).SaturationOverride is null ? effect with { Saturation = drag.Value } : effect).ToArray();
+            var previewed = new DisplayEffect[rendered.Length];
+            for (var index = 0; index < previewed.Length; index++)
+            {
+                var effect = rendered[index];
+                var preference = Preference(effect.Key);
+                previewed[index] = effect.Enabled && preference.Enabled && preference.SaturationOverride is null
+                    ? effect with { Saturation = drag.Value } : effect;
+            }
+            rendered = previewed;
         }
         if (!forceApply && outputError == null && lastApplied.SequenceEqual(rendered))
             return;
@@ -271,30 +295,47 @@ public sealed partial class ProductEngine : IDisposable
 
     private DisplayEffect[] Render(long timestamp)
     {
-        if (fade == null)
+        if (fade is not { } transition)
             return targetEffects;
-        if (fade.Duration <= TimeSpan.Zero || clock.GetElapsedTime(fade.Timestamp, timestamp) >= fade.Duration)
+        var elapsed = clock.GetElapsedTime(transition.Timestamp, timestamp);
+        if (elapsed >= transition.Duration)
         {
             fade = null;
             return targetEffects;
         }
-        var time = clock.GetElapsedTime(fade.Timestamp, timestamp) / fade.Duration;
+        var time = elapsed / transition.Duration;
         var amount = time * time * (3 - 2 * time);
-        return targetEffects.Select(target =>
+        var rendered = new DisplayEffect[targetEffects.Length];
+        for (var index = 0; index < rendered.Length; index++)
         {
-            var start = fade.From.FirstOrDefault(effect => effect.Key.Equals(target.Key, StringComparison.OrdinalIgnoreCase))
-                ?? new(target.Key, false, 100, 100, 100, target.Inverted);
-            return target with
+            var target = targetEffects[index];
+            var start = transition.From[index];
+            rendered[index] = target with
             {
                 Enabled = start.Enabled || target.Enabled,
                 Color = Whole(start.Color + (target.Color - start.Color) * amount),
                 Whitepoint = Whole(start.Whitepoint + (target.Whitepoint - start.Whitepoint) * amount),
                 Saturation = Whole(start.Saturation + (target.Saturation - start.Saturation) * amount)
             };
-        }).ToArray();
+        }
+        return rendered;
     }
 
-    private (Levels Set, Levels Target) GetLevels()
+    private static DisplayEffect[] AlignEffects(DisplayEffect[] current, DisplayEffect[] desired)
+    {
+        var aligned = new DisplayEffect[desired.Length];
+        for (var index = 0; index < desired.Length; index++)
+        {
+            var target = desired[index];
+            aligned[index] = current.FirstOrDefault(effect => effect.Key.Equals(target.Key, StringComparison.OrdinalIgnoreCase))
+                ?? new(target.Key, false, 100, 100, 100, target.Inverted);
+        }
+        return aligned;
+    }
+
+    private (Levels Set, Levels Target) GetLevels() => GetLevels(ActiveRule);
+
+    private (Levels Set, Levels Target) GetLevels(StoredRule? activeRule)
     {
         var set = new Levels(settings.Color, settings.Whitepoint, settings.Saturation);
         if (settings.Adaptive && sample is { Elevation: not null } calculated)
@@ -309,7 +350,7 @@ public sealed partial class ProductEngine : IDisposable
             };
         }
         var target = set with { Saturation = settings.SaturationEnabled ? set.Saturation : 100 };
-        if (ActiveRule is { } rule)
+        if (activeRule is { } rule)
         {
             target = rule.Kind switch
             {
@@ -337,34 +378,25 @@ public sealed partial class ProductEngine : IDisposable
 
     private ProductStatus SnapshotCore()
     {
-        var (set, target) = GetLevels();
-        var descriptor = KelvinDisplay();
+        var appStatus = SnapshotApps();
+        var (set, target) = GetLevels(appStatus.Rule);
+        var displayStatus = SnapshotDisplays();
+        var descriptor = displayStatus.KelvinDisplay;
         var scale = descriptor?.Kelvins;
-        var knownKelvins = scale?.OfType<double>().ToArray();
-        var currentRule = ActiveRule;
-        var currentApp = foreground == null ? null : currentRule?.ToStatus(foreground.Name)
-            ?? new AppStatus(foreground.BundleID, foreground.Name, JsonSerializer.SerializeToElement<object?>(null));
-        var activeApp = Enabled && currentRule != null ? currentApp : null;
-        var statusLine = StatusLine(activeApp?.Name, currentRule);
+        var enabled = displayStatus.Enabled;
+        var now = Now;
+        var paused = settings.PausedUntil > now;
+        var activeApp = enabled && appStatus.Rule != null ? appStatus.Current : null;
+        var statusLine = StatusLine(activeApp?.Name, appStatus.Rule);
         var colorAutoIsDefault = settings.Limits.Color == Settings.FactoryLimits.Color && settings.ColorOffset == 0
             && settings.PendingColor == null && (learningStatus?.ColorAnchors ?? 0) == 0;
         var whitepointAutoIsDefault = settings.Limits.Whitepoint == Settings.FactoryLimits.Whitepoint && settings.WhitepointOffset == 0
             && settings.PendingWhitepoint == null && (learningStatus?.WhitepointAnchors ?? 0) == 0;
         return new()
         {
-            On = Enabled && !Paused,
-            Enabled = Enabled,
-            Displays = displays.Select((display, index) =>
-            {
-                var preference = Preference(display.Key);
-                return new DisplayStatus(display.Key, index + 1, display.Name, preference.Enabled, preference.Inverted,
-                    preference.ColorOverride, preference.WhitepointOverride, preference.SaturationOverride)
-                {
-                    InternalPanel = display.InternalPanel,
-                    Kelvins = display.Kelvins?.ToArray(),
-                    KelvinSource = display.KelvinSource
-                };
-            }).ToArray(),
+            On = enabled && !paused,
+            Enabled = enabled,
+            Displays = displayStatus.Displays,
             Color = new(set.Color, target.Color),
             Whitepoint = new(set.Whitepoint, target.Whitepoint),
             ColorIsDefault = colorAutoIsDefault && (settings.Adaptive || settings.Color == 100),
@@ -373,13 +405,13 @@ public sealed partial class ProductEngine : IDisposable
             WhitepointAutoSettingsAreDefault = whitepointAutoIsDefault,
             Saturation = new(set.Saturation, target.Saturation),
             ColorKelvin = scale is null ? null : new(scale[set.Color], scale[target.Color]),
-            Kelvins = scale?.ToArray(),
+            Kelvins = scale,
             KelvinSource = descriptor?.KelvinSource,
             KelvinDisplayKey = scale == null ? null : descriptor?.Key,
-            KelvinRange = knownKelvins is { Length: > 0 } ? new(knownKelvins.Min(), knownKelvins.Max()) : null,
+            KelvinRange = displayStatus.KelvinRange,
             SaturationEnabled = settings.SaturationEnabled,
             ActivePreset = settings.ActivePreset,
-            Presets = (PresetStatus[])settings.Presets.Clone(),
+            Presets = SnapshotPresets(),
             Adaptive = settings.Adaptive,
             Elevation = settings.Adaptive ? sample?.Elevation : null,
             StatusLine = statusLine,
@@ -388,7 +420,7 @@ public sealed partial class ProductEngine : IDisposable
             Login = system?.Login ?? login ?? new(settings.Login, false),
             Version = version,
             Fading = fade is not null,
-            PausedUntil = Paused ? settings.PausedUntil : null,
+            PausedUntil = paused ? settings.PausedUntil : null,
             PauseMinutes = settings.PauseMinutes,
             Peeking = Peeking,
             EffectiveLocation = effectiveLocation,
@@ -402,33 +434,29 @@ public sealed partial class ProductEngine : IDisposable
             Wake = settings.Wake,
             Learning = LearningStatus(),
             ActiveApp = activeApp,
-            CurrentApp = currentApp,
+            CurrentApp = appStatus.Current,
             ForegroundAppId = foreground?.BundleID,
             ForegroundProcessId = foreground?.ProcessId,
-            AppRules = settings.Rules.Select(rule => rule.ToStatus(
-                currentRule == rule ? foreground?.Name : null)).ToArray(),
+            AppRules = appStatus.Rules,
             Capabilities = output.Capabilities,
             OutputError = outputError,
             SettingsError = settingsError,
             CanUpdate = system?.CanUpdate ?? false,
-            NextSunrise = sunrise > Now ? sunrise : null,
-            NextSunset = settings.Adaptive && sunset > Now ? sunset : null,
-            SolarTimeline = SolarTimelineStatus()
+            NextSunrise = sunrise > now ? sunrise : null,
+            NextSunset = settings.Adaptive && sunset > now ? sunset : null,
+            SolarTimeline = SolarTimelineStatus(now)
         };
     }
 
-    private DisplayDescriptor? KelvinDisplay() =>
-        displays.FirstOrDefault(display => Preference(display.Key).Enabled) ?? displays.FirstOrDefault();
-
     private double KelvinPercent(double kelvin)
     {
-        var scale = KelvinDisplay()?.Kelvins;
+        var displayStatus = SnapshotDisplays();
+        var scale = displayStatus.KelvinDisplay?.Kelvins;
         if (scale == null || !double.IsFinite(kelvin))
             throw Invalid("Color temperature in kelvin is unavailable for this display.");
-        var known = scale.OfType<double>().ToArray();
-        if (known.Length == 0 || kelvin < known.Min() - 5 || kelvin > known.Max() + 5)
+        if (displayStatus.KelvinRange is not { } range || kelvin < range.Min - 5 || kelvin > range.Max + 5)
             throw Invalid("Color temperature is outside this display’s kelvin range.");
-        var target = Math.Clamp(kelvin, known.Min(), known.Max());
+        var target = Math.Clamp(kelvin, range.Min, range.Max);
         for (var index = 0; index < scale.Count - 1; index++)
         {
             if (scale[index] is double lower && scale[index + 1] is double upper

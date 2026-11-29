@@ -60,7 +60,7 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
 
     private static int Whole(double percent) => (int)Math.Round(percent, MidpointRounding.AwayFromZero);
 
-    private WireReply Call(string operation, AutoInput input, string? state = null, LearningAction? action = null,
+    private unsafe WireReply Call(string operation, AutoInput input, string? state = null, LearningAction? action = null,
         bool? timeline = null)
     {
         string local = timeZone?.Invoke().Id ?? CurrentTimeZoneId();
@@ -81,8 +81,8 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
             {
                 if (size is <= 0 or > 4_194_304)
                     throw new InvalidOperationException("Redlight automation returned an invalid response size.");
-                byte[] output = new byte[size];
-                Marshal.Copy(response, output, 0, size);
+                // The Swift buffer remains valid until Native.Free below.
+                var output = new ReadOnlySpan<byte>(response.ToPointer(), size);
                 var reply = JsonSerializer.Deserialize<WireReply>(output, WireOptions)
                     ?? throw new InvalidOperationException("Redlight automation returned an empty response.");
                 if (reply.Error is { } error)
@@ -124,7 +124,7 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
     private sealed record WireReply(AutoSample? Sample, double? Sunrise, LearnedAutoResult? Learned, string? Error,
         WireTimeline? Timeline, GeoCoordinate? Location);
     private sealed record WireTimeline(IReadOnlyList<WirePoint> Points, double? NextSunset);
-    private sealed record WirePoint(double EpochSeconds, double Elevation, double Color, double Whitepoint);
+    private readonly record struct WirePoint(double EpochSeconds, double Elevation, double Color, double Whitepoint);
 
     private sealed class AutomationHandle() : SafeHandleZeroOrMinusOneIsInvalid(true)
     {
