@@ -32,6 +32,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($CollectDiagnostics) { . (Join-Path $PSScriptRoot 'GpuEngineCounters.ps1') }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 if (-not ('RedlightAcceptance.Native' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'ProductSwatch.cs')
@@ -666,6 +667,7 @@ function Test-TrayFilteredPixels($Form, $Report) {
 }
 
 function Measure-Idle($HostProcess, $ShellProcess) {
+    if ($CollectDiagnostics) { $gpuBefore = Get-GpuEngineSample $HostProcess $ShellProcess }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $before = @($HostProcess, $ShellProcess) | ForEach-Object {
         $_.Refresh()
@@ -676,7 +678,7 @@ function Measure-Idle($HostProcess, $ShellProcess) {
         $_.Refresh()
         $_.TotalProcessorTime.TotalMilliseconds
     }
-    return [ordered]@{
+    $idle = [ordered]@{
         sampleMs = [Math]::Round($watch.Elapsed.TotalMilliseconds, 2)
         hostCpuMs = [Math]::Round($after[0] - $before[0], 2)
         shellCpuMs = [Math]::Round($after[1] - $before[1], 2)
@@ -685,6 +687,10 @@ function Measure-Idle($HostProcess, $ShellProcess) {
         hostPrivateBytes = $HostProcess.PrivateMemorySize64
         shellPrivateBytes = $ShellProcess.PrivateMemorySize64
     }
+    if ($CollectDiagnostics) {
+        $idle.gpu = Compare-GpuEngineSamples $gpuBefore (Get-GpuEngineSample $HostProcess $ShellProcess)
+    }
+    return $idle
 }
 
 function Restore-Appearance {
@@ -1441,8 +1447,12 @@ try {
     $null = Invoke-Redlight @('limits','color',[string]$previousLimits.min,[string]$previousLimits.max)
     Invoke-Control (Wait-Control $window 'ModeManual')
     $null = Wait-For 'Window selects Manual mode' { Invoke-Redlight @('status') } { param($s) !$s.adaptive }
+    if ($CollectDiagnostics) { $gpuBefore = Get-GpuEngineSample $runtime $shell }
     $results.ui.manualColorDrag = Test-MainSliderDrag $window 'color' @(20,80,31,63)
     $results.ui.manualWhiteDrag = Test-MainSliderDrag $window 'whitepoint' @(85,25,79)
+    if ($CollectDiagnostics) {
+        $results.ui.manualDragGpu = Compare-GpuEngineSamples $gpuBefore (Get-GpuEngineSample $runtime $shell)
+    }
     Set-Slider $window 'Slider-color' 63
     $null = Wait-For 'Window Color sets the host level' { Invoke-Redlight @('status') } { param($s) $s.color.set -eq 63 }
     Set-Slider $window 'Slider-whitepoint' 79

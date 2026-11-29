@@ -38,6 +38,7 @@ def main():
         (physical / "Test-RedlightPhysical.ps1", "Test-RedlightPhysical.ps1"),
         (scripts / "test-product.ps1", "test-product.ps1"),
         (scripts / "ProductSwatch.cs", "ProductSwatch.cs"),
+        (scripts / "GpuEngineCounters.ps1", "GpuEngineCounters.ps1"),
         (scripts.parent / "PHYSICAL-PRODUCT.md", "README.md"),
         (product, product.name),
         (sidecar, sidecar.name),
