@@ -195,11 +195,20 @@ function Wait-TrayHidden([string]$Label) {
     $null = Wait-For $Label { Get-ShellWindow $shell } { param($w) $null -eq $w }
 }
 
-function Press-TrayEscape($Window) {
+function Wait-PopupForeground($Window, [string]$Label = 'Redlight popup has keyboard focus') {
     $handle = [IntPtr]::new($Window.Current.NativeWindowHandle)
-    $null = Wait-For 'Redlight popup has keyboard focus' {
-        [RedlightAcceptance.Native]::GetForegroundWindow()
-    } { param($foreground) $foreground -eq $handle }
+    try {
+        $null = Wait-For $Label { [RedlightAcceptance.Native]::GetForegroundWindow() } {
+            param($foreground) [RedlightAcceptance.Native]::IsPopupForeground($handle, $foreground)
+        }
+    } catch {
+        $actual = [RedlightAcceptance.Native]::DescribeWindow([RedlightAcceptance.Native]::GetForegroundWindow())
+        throw "$($_.Exception.Message) Foreground window: $actual."
+    }
+}
+
+function Press-TrayEscape($Window) {
+    Wait-PopupForeground $Window
     [RedlightAcceptance.Native]::PressEscape()
     Wait-TrayHidden 'Escape dismisses the Redlight popup without exiting'
 }
@@ -740,7 +749,7 @@ function Test-TrayFilteredPixels($Form, $Report) {
             $Report[$opening + 'Settled'] = $settled
             Assert-True ((Difference $settled.menu $settled.adjacent) -le 4 -and
                 (Difference $settled.adjacent $baseline) -ge 8) 'The filter must remain above the activated popup.'
-            Assert-Equal ([RedlightAcceptance.Native]::GetForegroundWindow()).ToInt64() ([long]$popup.Current.NativeWindowHandle) 'Filtered popup foreground'
+            Wait-PopupForeground $popup 'Filtered popup foreground'
             if ($opening -eq 'firstOpen') { Click-Outside }
         }
         Click-Master $popup
@@ -1508,10 +1517,7 @@ try {
     Press-TrayEscape $window
     $results.tray.escape = $true
     $window = Open-FromTray
-    $handle = [IntPtr]::new($window.Current.NativeWindowHandle)
-    $null = Wait-For 'Redlight popup has keyboard focus before Alt+F4' {
-        [RedlightAcceptance.Native]::GetForegroundWindow()
-    } { param($foreground) $foreground -eq $handle }
+    Wait-PopupForeground $window 'Redlight popup has keyboard focus before Alt+F4'
     [Windows.Forms.SendKeys]::SendWait('%{F4}')
     Wait-TrayHidden 'Alt+F4 dismisses the Redlight popup without exiting'
     $results.tray.altF4 = $true

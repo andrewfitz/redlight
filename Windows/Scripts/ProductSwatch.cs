@@ -252,6 +252,20 @@ namespace RedlightAcceptance
             return root != IntPtr.Zero && root == GetAncestor(HitWindow(x, y), 2);
         }
 
+        public static bool IsPopupForeground(IntPtr popup, IntPtr foreground)
+        {
+            if (popup == IntPtr.Zero || foreground == IntPtr.Zero) return false;
+            if (foreground == popup || GetAncestor(foreground, 3) == popup) return true; // GA_ROOTOWNER
+
+            uint owner, inputOwner;
+            if (GetWindowThreadProcessId(popup, out owner) == 0 ||
+                GetWindowThreadProcessId(foreground, out inputOwner) == 0 || owner != inputOwner)
+                return false;
+            var name = new StringBuilder(128);
+            GetClassName(foreground, name, name.Capacity);
+            return name.ToString() == "InputSiteWindowClass";
+        }
+
         public static bool IsTaskbarAtPoint(int x, int y)
         {
             var root = GetAncestor(HitWindow(x, y), 2); // GA_ROOT
