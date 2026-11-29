@@ -50,8 +50,9 @@ internal static class RefreshScheduleTests
         engine.Refresh();
         ExpectDelay(TimeSpan.FromSeconds(2), cap);
         ExpectDelay(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
-        CheckFrames(Path.Combine(path, "fallback"), fast: false, expectedTicks: 7, minimumChanges: 6);
-        CheckFrames(Path.Combine(path, "compositor"), fast: true, expectedTicks: 22, minimumChanges: 18);
+        // A preset fades for two seconds: 100 ms frames on the fallback, 33 ms on the compositor.
+        CheckFrames(Path.Combine(path, "fallback"), fast: false, expectedTicks: 20, minimumChanges: 18);
+        CheckFrames(Path.Combine(path, "compositor"), fast: true, expectedTicks: 61, minimumChanges: 50);
         CheckTrayAtFadeDeadline(Path.Combine(path, "tray-fade-deadline"));
 
         void ExpectDelay(TimeSpan expected, TimeSpan maximum)

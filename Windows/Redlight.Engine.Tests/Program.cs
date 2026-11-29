@@ -7,6 +7,7 @@ try
 {
     ManualAndPersistence(Path.Combine(root, "manual"));
     ManualSmokeSequence(Path.Combine(root, "native-manual-sequence"));
+    PresetFadeMatchesMac(Path.Combine(root, "preset-fade"));
     DisplayPanelInventory(Path.Combine(root, "panel-inventory"));
     StableStatus(Path.Combine(root, "stable-status"));
     RulesAndPause(Path.Combine(root, "rules"));
@@ -188,6 +189,31 @@ static void PopupRuleSliders(string path)
     Send(engine, """{"command":"appsRemove","bundleID":"editor.exe"}""");
     Check(Adjust("whitepoint", 2).AppRules.Count == 0,
         "A queued edit must neither recreate a removed rule nor adjust global sliders.");
+}
+
+static void PresetFadeMatchesMac(string path)
+{
+    // The Mac fades a preset over DisplayManager.Defaults.adaptiveFadeDuration, two seconds.
+    var clock = new ManualClock();
+    var output = new TestOutput();
+    using var engine = new ProductEngine(path, output, clock: clock);
+    engine.SetDisplays(Displays());
+    Send(engine, """{"command":"master","value":true}""");
+    clock.Advance(TimeSpan.FromSeconds(5));
+    engine.Refresh();
+    Check(!engine.Snapshot().Fading, "The turn-on fade must finish before the preset is chosen.");
+
+    Check(Send(engine, """{"command":"preset","value":"night"}""").Fading, "A preset must fade in.");
+    clock.Advance(TimeSpan.FromSeconds(1));
+    engine.Refresh();
+    var midway = output.Effects.First(effect => effect.Enabled);
+    Check(engine.Snapshot().Fading && midway.Color is > 25 and < 100,
+        "A preset must still be fading one second after it is chosen.");
+    clock.Advance(TimeSpan.FromSeconds(1.1));
+    engine.Refresh();
+    var landed = output.Effects.First(effect => effect.Enabled);
+    Check(!engine.Snapshot().Fading && landed is { Color: 25, Whitepoint: 27 },
+        "A preset must land two seconds after it is chosen.");
 }
 
 static void ManualAndPersistence(string path)

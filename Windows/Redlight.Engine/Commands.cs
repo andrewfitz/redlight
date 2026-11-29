@@ -243,7 +243,7 @@ public sealed partial class ProductEngine
                 return (current with
                 {
                     Adaptive = false, Color = selected.Color, Whitepoint = selected.Whitepoint, ActivePreset = id
-                }, .7);
+                }, 2);
             }
             case "appearance":
             {
