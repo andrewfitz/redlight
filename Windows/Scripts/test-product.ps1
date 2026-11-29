@@ -406,6 +406,63 @@ function Wait-PrimaryOnly {
     }
 }
 
+function Test-MainSliderDrag($Popup,[string]$Channel,[int[]]$Stops,[int]$Ceiling=100) {
+    $slider = Wait-Control $Popup "Slider-$Channel"
+    $range = $slider.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
+    $box = $slider.Current.BoundingRectangle
+    $inset = 7 * $Popup.Current.BoundingRectangle.Width / 300
+    function TrackX([double]$Percent) {
+        [int]($box.Left + $inset + $Percent / 100 * ($box.Width - 2 * $inset))
+    }
+    $y = [int]($box.Top + $box.Height/2)
+    $x = TrackX $range.Current.Value
+    $samples = [Collections.Generic.List[object]]::new()
+    Assert-True ([RedlightAcceptance.Native]::BeginDrag($slider.Current.ProcessId,$x,$y)) 'The slider must own the pointer at its current handle.'
+    try {
+        foreach ($stop in $Stops) {
+            $end = TrackX $stop
+            for ($step = 1; $step -le 8; $step++) {
+                $next = [int]($x + ($end-$x) * $step/8)
+                Assert-True ([RedlightAcceptance.Native]::DragTo($next,$y)) 'The live pointer move failed.'
+                Start-Sleep -Milliseconds 15
+                if ($Ceiling -lt 100) {
+                    Assert-True ($range.Current.Value -le $Ceiling) 'The app Shift readout exceeded its Auto ceiling during a drag.'
+                }
+            }
+            $x = $end
+            $expected = [Math]::Min($stop,$Ceiling)
+            $value = Wait-For 'Handle tracks the held pointer' { $range.Current.Value } {
+                param($observed) [Math]::Abs($observed-$expected) -le 2
+            }
+            $samples.Add([ordered]@{ requested=$stop; shown=$value })
+        }
+        for ($tick = 0; $tick -lt 24; $tick++) {
+            Start-Sleep -Milliseconds 100
+            Assert-True ([Math]::Abs($range.Current.Value-$expected) -le 2) 'A refresh pulled the held slider away from the pointer.'
+        }
+        # The held grabber is drawn separately from the native RangeValue peer.
+        # Its contrasting ink must be present over the fill at the reported value.
+        $center = TrackX $range.Current.Value
+        $unit = $Popup.Current.BoundingRectangle.Width/300
+        $fill = [RedlightAcceptance.Native]::ScreenPixel([int]($center-10*$unit),$y)
+        $inkContrast = 0
+        for ($offset = -3; $offset -le 3; $offset++) {
+            $ink = [RedlightAcceptance.Native]::ScreenPixel([int]($center+$offset*$unit),$y)
+            $delta = [Math]::Abs($ink[0]-$fill[0]) + [Math]::Abs($ink[1]-$fill[1]) + [Math]::Abs($ink[2]-$fill[2])
+            $inkContrast = [Math]::Max($inkContrast,$delta)
+        }
+        Assert-True ($inkContrast -gt 40) 'The visible held grabber must move to the reported slider value.'
+        if ($TrayScreenshotDirectory) {
+            $directory = [IO.Directory]::CreateDirectory($TrayScreenshotDirectory).FullName
+            Save-TrayScreenshot $Popup (Join-Path $directory "drag-$Channel-$expected.png")
+        }
+    } finally { [RedlightAcceptance.Native]::EndDrag() }
+    $settled = Wait-For 'Released host value matches the last physical drag point' { Invoke-Redlight @('status') } {
+        param($s) [Math]::Abs($s.$Channel.target-$expected) -le 2
+    }
+    [ordered]@{ channel=$Channel; stops=$samples; grabberContrast=$inkContrast; released=$range.Current.Value; hostTarget=$settled.$Channel.target }
+}
+
 function Test-TrayFilteredPixels($Form, $Report) {
     # Compare the same input color on either side of the popup. This works for
     # both renderer transfer functions and both Ember themes without a golden PNG.
@@ -940,6 +997,17 @@ try {
             $s.color.set -eq 55 -and $s.color.target -eq 62 -and $s.whitepoint.target -eq 81
     }
     $results.appShiftTarget = [ordered]@{ color = $shift.color.target; whitepoint = $shift.whitepoint.target }
+    $null = Invoke-Redlight @('adaptive','on')
+    $null = Invoke-Redlight @('limits','color','35','65')
+    $window = Open-FromTray
+    $null = Wait-For 'Auto Shift owns the main sliders' {
+        (Wait-Control $window 'SwitchRuleSliderTarget').Current.Name
+    } { param($name) $name -eq 'Edit Auto instead' }
+    $results.shiftBoundedDrag = Test-MainSliderDrag $window 'color' @(95) 65
+    Press-TrayEscape $window
+    Assert-True ([RedlightAcceptance.Native]::ClickSwatch($swatch.Handle,$point.X,$point.Y)) 'The Shift fixture regains focus after dragging.'
+    $null = Invoke-Redlight @('limits','color','0','100')
+    $null = Invoke-Redlight @('adaptive','off')
     $null = Invoke-Redlight @('apps', 'set', $runnerPath, 'pause')
     $null = Wait-For 'Foreground Pause rule activates' { Invoke-Redlight @('status') } {
         param($s) $s.activeApp.bundleID -eq $runnerPath -and
@@ -1277,8 +1345,20 @@ try {
     }
     $results.ui.learnedChartsAccessible = $true
     Invoke-Control (Wait-Control $window 'SettingsBack')
+    $previousLimits = (Invoke-Redlight @('status')).limits.color
+    $null = Invoke-Redlight @('limits','color','50','50')
+    $null = Wait-For 'Pinned Auto band appears at 50' {
+        (Wait-Control $window 'Slider-color').GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern).Current.Value
+    } { param($v) $v -eq 50 }
+    $results.ui.pinnedDrag = Test-MainSliderDrag $window 'color' @(72,48)
+    $null = Wait-For 'Both pinned Auto bounds followed the drag' { (Invoke-Redlight @('status')).limits.color } {
+        param($limits) $limits.min -eq $limits.max -and [Math]::Abs($limits.min-48) -le 2
+    }
+    $null = Invoke-Redlight @('limits','color',[string]$previousLimits.min,[string]$previousLimits.max)
     Invoke-Control (Wait-Control $window 'ModeManual')
     $null = Wait-For 'Window selects Manual mode' { Invoke-Redlight @('status') } { param($s) !$s.adaptive }
+    $results.ui.manualColorDrag = Test-MainSliderDrag $window 'color' @(20,80,31,63)
+    $results.ui.manualWhiteDrag = Test-MainSliderDrag $window 'whitepoint' @(85,25,79)
     Set-Slider $window 'Slider-color' 63
     $null = Wait-For 'Window Color sets the host level' { Invoke-Redlight @('status') } { param($s) $s.color.set -eq 63 }
     Set-Slider $window 'Slider-whitepoint' 79

@@ -264,6 +264,32 @@ namespace RedlightAcceptance
             return true;
         }
 
+        private static bool dragging;
+        private static Point dragOrigin;
+
+        public static bool BeginDrag(uint processId, int x, int y)
+        {
+            uint owner;
+            GetWindowThreadProcessId(HitWindow(x, y), out owner);
+            if (dragging || owner != processId || !GetCursorPos(out dragOrigin) || !SetCursorPos(x, y)) return false;
+            mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+            dragging = true;
+            return true;
+        }
+
+        public static bool DragTo(int x, int y)
+        {
+            return dragging && SetCursorPos(x, y);
+        }
+
+        public static void EndDrag()
+        {
+            if (!dragging) return;
+            mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+            dragging = false;
+            SetCursorPos(dragOrigin.X, dragOrigin.Y);
+        }
+
         public static void PressEscape()
         {
             const byte Escape = 0x1b;
