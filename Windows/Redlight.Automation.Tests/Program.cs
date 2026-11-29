@@ -8,7 +8,19 @@ static void Check(bool condition, string message)
         throw new InvalidOperationException(message);
 }
 
-using var calculator = new SwiftAutoCalculator(() => TimeZoneInfo.FindSystemTimeZoneById("Central Standard Time"));
+// One Windows zone covers several countries; the region selects the right city.
+Check(SwiftAutoCalculator.IanaZone("W. Europe Standard Time", "IT") == "Europe/Rome"
+    && SwiftAutoCalculator.IanaZone("W. Europe Standard Time", "SE") == "Europe/Stockholm"
+    && SwiftAutoCalculator.IanaZone("Romance Standard Time", "ES") == "Europe/Madrid"
+    && SwiftAutoCalculator.IanaZone("Eastern Standard Time", "CA") == "America/Toronto",
+    "A Windows zone must resolve to the city in the user's region.");
+Check(SwiftAutoCalculator.IanaZone("W. Europe Standard Time", null) == "Europe/Berlin"
+    && SwiftAutoCalculator.IanaZone("W. Europe Standard Time", "001") == "Europe/Berlin"
+    && SwiftAutoCalculator.IanaZone("W. Europe Standard Time", "JP") == "Europe/Berlin"
+    && SwiftAutoCalculator.IanaZone("Europe/Rome", "IT") == "Europe/Rome",
+    "An unknown region or identifier must keep the zone's default city.");
+
+using var calculator = new SwiftAutoCalculator(() => TimeZoneInfo.FindSystemTimeZoneById("Central Standard Time"), () => "US");
 DateTimeOffset evening = new(2025, 6, 21, 0, 45, 0, TimeSpan.Zero);
 PresetStatus[] presets =
 [
@@ -31,6 +43,9 @@ Check(Math.Abs((narrow.BandedColor ?? -1) - (30 + automatic.Color * .5)) < 1e-8
 var resolved = calculator.ResolveSunrise(input);
 Check(resolved.Sunrise > evening && resolved.Location is { Latitude: > 41 and < 43, Longitude: > -89 and < -86 },
     "The sunrise lookup did not report its Chicago time-zone coordinate.");
+using (var italy = new SwiftAutoCalculator(() => TimeZoneInfo.FindSystemTimeZoneById("W. Europe Standard Time"), () => "IT"))
+    Check(italy.ResolveSunrise(input).Location is { Latitude: > 41 and < 43, Longitude: > 11 and < 14 },
+        "A user in Italy must follow Rome's sun rather than Berlin's.");
 var polar = calculator.ResolveSunrise(input with { Latitude = 90, Longitude = 0 });
 Check(polar.Location == new GeoCoordinate(90, 0), "The effective coordinate was lost in polar daylight.");
 var manual = calculator.Calculate(input with { Latitude = 41.88, Longitude = -87.63 });
@@ -58,7 +73,7 @@ Check(chart!.Points[36].Color == (int)Math.Round(live.Color, MidpointRounding.Aw
     "The chart did not predict the same learned Auto channels as the live sample.");
 Check(live.EffectiveBedtime == true && calculator.Calculate(chartInput with { Bedtime = "12:00" }).EffectiveBedtime == false,
     "The Swift bridge did not distinguish valid and rejected bedtime schedules.");
-using var restarted = new SwiftAutoCalculator(() => TimeZoneInfo.FindSystemTimeZoneById("Central Standard Time"));
+using var restarted = new SwiftAutoCalculator(() => TimeZoneInfo.FindSystemTimeZoneById("Central Standard Time"), () => "US");
 var recalled = restarted.EvaluateLearning(input, learned.State, new());
 Check(recalled.State == learned.State && Math.Abs(recalled.Sample.Color - learned.Sample.Color) < 1e-8,
     "The Swift bridge did not restore the same learning after a restart.");

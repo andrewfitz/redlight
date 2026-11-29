@@ -19,9 +19,14 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
     // different identifiers for the same local zone.
     private readonly Func<TimeZoneInfo>? timeZone;
 
-    public SwiftAutoCalculator(Func<TimeZoneInfo>? timeZone = null)
+    // One Windows zone spans several countries. The user's region picks the zone's city
+    // there, which is the coordinate Auto follows until a device or manual location is set.
+    private readonly Func<string?> region;
+
+    public SwiftAutoCalculator(Func<TimeZoneInfo>? timeZone = null, Func<string?>? region = null)
     {
         this.timeZone = timeZone;
+        this.region = region ?? CurrentRegion;
         uint version = Native.Version();
         if (version != 1)
             throw new InvalidOperationException($"Unsupported Redlight automation ABI version {version}.");
@@ -64,7 +69,7 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
         bool? timeline = null)
     {
         string local = timeZone?.Invoke().Id ?? CurrentTimeZoneId();
-        string zone = TimeZoneInfo.TryConvertWindowsIdToIanaId(local, out var iana) ? iana : local;
+        string zone = IanaZone(local, region());
         var request = new WireRequest(operation, new WireInput(
             (input.Now - DateTimeOffset.UnixEpoch).TotalSeconds, zone, input.Latitude, input.Longitude,
             input.Bedtime, input.Wake, input.Presets.Select(item =>
@@ -94,6 +99,38 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
                 Native.Free(response);
             }
         }
+    }
+
+    /// <summary>
+    /// The IANA zone for a Windows zone in a two-letter region, such as Europe/Rome for
+    /// "W. Europe Standard Time" in IT. Falls back to the Windows zone's default city.
+    /// </summary>
+    public static string IanaZone(string windowsZone, string? region)
+    {
+        if (!string.IsNullOrWhiteSpace(region)
+            && TimeZoneInfo.TryConvertWindowsIdToIanaId(windowsZone, region, out var regional))
+            return regional;
+        return TimeZoneInfo.TryConvertWindowsIdToIanaId(windowsZone, out var iana) ? iana : windowsZone;
+    }
+
+    private static unsafe string? CurrentRegion()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            // Settings > Time & language > Country or region, independent of the display language.
+            try
+            {
+                char* name = stackalloc char[16];
+                int length = Native.GetUserDefaultGeoName(name, 16);
+                if (length > 1)
+                    return new string(name, 0, length - 1);
+            }
+            catch (EntryPointNotFoundException)
+            {
+            }
+        }
+        try { return System.Globalization.RegionInfo.CurrentRegion.TwoLetterISORegionName; }
+        catch (ArgumentException) { return null; }
     }
 
     private static string CurrentTimeZoneId()
@@ -179,5 +216,8 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
 
         [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
         internal static extern uint GetDynamicTimeZoneInformation(out DynamicTimeZone timeZoneInformation);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        internal static extern unsafe int GetUserDefaultGeoName(char* geoName, int geoNameCount);
     }
 }
