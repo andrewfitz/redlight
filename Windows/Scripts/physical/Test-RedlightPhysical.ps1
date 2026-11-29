@@ -3,6 +3,7 @@
 param(
     [Parameter(ParameterSetName = 'Sdr')]
     [Parameter(ParameterSetName = 'Hdr')]
+    [Parameter(ParameterSetName = 'HdrFallback')]
     [string]$ProductZip,
 
     [Parameter(ParameterSetName = 'Sdr')]
@@ -13,22 +14,31 @@ param(
     [switch]$ListHdrDisplays,
 
     [Parameter(Mandatory, ParameterSetName = 'Hdr')]
+    [Parameter(Mandatory, ParameterSetName = 'HdrFallback')]
     [string]$HdrDisplay,
 
     [Parameter(Mandatory, ParameterSetName = 'Hdr')]
     [switch]$AllowTemporaryHdrProfile,
 
+    [Parameter(Mandatory, ParameterSetName = 'HdrFallback')]
+    [ValidateSet('Auto', 'ScRgb', 'Layered')]
+    [string]$HdrFallback,
+
     [Parameter(ParameterSetName = 'Hdr')]
+    [Parameter(ParameterSetName = 'HdrFallback')]
     [switch]$ObserveHdr,
 
     [Parameter(ParameterSetName = 'Sdr')]
     [Parameter(ParameterSetName = 'Hdr')]
+    [Parameter(ParameterSetName = 'HdrFallback')]
     [string]$EvidenceRoot = (Join-Path $env:LOCALAPPDATA 'Redlight-Physical-Evidence')
 )
 
 $ErrorActionPreference = 'Stop'
-$hdrRun = $PSCmdlet.ParameterSetName -eq 'Hdr'
-if ($hdrRun -and !$AllowTemporaryHdrProfile) { throw 'Temporary HDR profile changes require explicit opt-in.' }
+$hdrRun = $PSCmdlet.ParameterSetName -in @('Hdr', 'HdrFallback')
+if ($PSCmdlet.ParameterSetName -eq 'Hdr' -and !$AllowTemporaryHdrProfile) {
+    throw 'Temporary HDR profile changes require explicit opt-in.'
+}
 if ($ListHdrDisplays) {
     if (-not ('RedlightAcceptance.HdrProfileProbe' -as [type])) {
         Add-Type -Path (Join-Path $PSScriptRoot 'HdrProfileProbe.cs')
@@ -76,7 +86,7 @@ $running = @(Get-Process -Name Redlight.Host, RedlightShell -ErrorAction Silentl
     Where-Object SessionId -eq $sessionId)
 if ($running.Count) { throw 'Quit Redlight from the tray before running the test. The test will leave your running copy alone.' }
 
-$requestedBackend = if ($hdrRun) { 'HDR' } else { $Backend }
+$requestedBackend = if ($HdrFallback) { "HDR-Fallback-$HdrFallback" } elseif ($hdrRun) { 'HDR' } else { $Backend }
 $runName = '{0}-{1}-{2}' -f [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'), $requestedBackend, ([guid]::NewGuid().ToString('N').Substring(0, 8))
 $run = New-Item -ItemType Directory -Path (Join-Path $EvidenceRoot $runName) -Force
 $stage = Join-Path $run.FullName 'package'
@@ -117,8 +127,9 @@ try {
     Expand-Archive -LiteralPath $archive.FullName -DestinationPath $stage
     $shell = Join-Path (Join-Path $stage $archive.BaseName) 'RedlightShell.exe'
     if ($hdrRun) {
+        $hdrOptions = if ($HdrFallback) { @{ Fallback = $HdrFallback } } else { @{ AllowTemporaryHdrProfile = $true } }
         & (Join-Path $PSScriptRoot 'Test-RedlightHdr.ps1') -Executable $shell -DisplaySource $HdrDisplay `
-            -AllowTemporaryHdrProfile -ObserveHdr:$ObserveHdr -EvidencePath $result
+            -ObserveHdr:$ObserveHdr -EvidencePath $result @hdrOptions
     } else {
         & $harness -Executable $shell -Architecture x64 -HostArchitecture x64 -EvidencePath $result `
             -CollectDiagnostics -ExerciseDisplayIsolation @tintChecks | Out-Null

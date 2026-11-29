@@ -1,15 +1,17 @@
 # Invoked by the physical kit after package and desktop validation.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Profile')]
 param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$DisplaySource,
     [Parameter(Mandatory)][string]$EvidencePath,
-    [Parameter(Mandatory)][switch]$AllowTemporaryHdrProfile,
+    [Parameter(Mandatory, ParameterSetName = 'Profile')][switch]$AllowTemporaryHdrProfile,
+    [Parameter(Mandatory, ParameterSetName = 'Fallback')]
+    [ValidateSet('Auto', 'ScRgb', 'Layered')][string]$Fallback,
     [switch]$ObserveHdr
 )
 
 $ErrorActionPreference = 'Stop'
-if (!$AllowTemporaryHdrProfile) { throw 'Temporary HDR profile changes require explicit opt-in.' }
+if (!$Fallback -and !$AllowTemporaryHdrProfile) { throw 'Temporary HDR profile changes require explicit opt-in.' }
 if (-not ('RedlightAcceptance.HdrProfileProbe' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'HdrProfileProbe.cs')
 }
@@ -18,11 +20,22 @@ $hostExe = Join-Path (Split-Path $Executable) 'Redlight.Host.exe'
 $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $journal = Join-Path $env:LOCALAPPDATA 'Redlight\State\Hdr\ownership.json'
 $previousProfile = $env:REDLIGHT_PROFILE_DIR
+$previousForcedOverlay = $env:REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY
 $profileRoot = Join-Path (Split-Path $EvidencePath) 'isolated-profile'
 $backend = 'Windows HDR calibration profile'
+$layeredBackend = 'Win32 layered overlay'
+$scRgbBackend = 'DirectComposition HDR tint overlay'
+$fallbackBackends = switch ($Fallback) {
+    'Auto' { $scRgbBackend; $layeredBackend }
+    'ScRgb' { $scRgbBackend }
+    'Layered' { $layeredBackend }
+}
+# Win32 FILE_NOT_FOUND and NOT_FOUND both represent a missing default or association list.
+$emptyOrSuccess = @(0, -2147024894, -2147023728)
 $report = [ordered]@{
     passed = $false
-    mode = 'hdr'
+    mode = if ($Fallback) { 'hdrFallback' } else { 'hdr' }
+    requestedFallback = if ($Fallback) { $Fallback }
     visualEvidence = if ($ObserveHdr) { 'operatorObservation' } else { 'notObserved' }
     displaySource = $DisplaySource
     phases = [ordered]@{}
@@ -76,6 +89,7 @@ function Read-HdrPhase {
         native = $native
         hostRunning = [bool]$status.running
         output = $status.outputReports | Where-Object key -eq $displayKey | Select-Object -First 1
+        otherActiveOutputs = @($status.outputReports | Where-Object { $_.key -ne $displayKey -and $_.state -in @('active', 'partial') })
         outputError = $status.outputError
         pausedUntil = $status.pausedUntil
         peeking = [bool]$status.peeking
@@ -95,17 +109,20 @@ function Test-ActiveProfile($Readback) {
         $output.displayMode -ne 'hdr' -or $output.profileState -ne 'active') { return $false }
     $generated = $active.User.Extended
     if ($active.Mode -ne 'hdr' -or $active.ScopeResult -ne 0 -or $active.Scope -ne 1 -or
-        $active.User.AssociationResult -ne 0 -or $generated.Result -ne 0 -or !$generated.Sha256 -or
+        $active.User.AssociationResult -notin $emptyOrSuccess -or $generated.Result -ne 0 -or !$generated.Sha256 -or
         $generated.Name -notmatch '^Redlight-HDR-[a-f0-9]{32}\.icc$' -or
         $Readback.generatedFilesStillInstalled.Count -ne 1 -or
         $Readback.previousGeneratedFilesMissing.Count -ne 0 -or
         $generated.Name -notin $Readback.generatedFilesStillInstalled -or
-        $generated.Sha256 -eq $target.User.Extended.Sha256 -or $generated.Name -notin $active.User.Associations -or
-        $active.User.Associations.Count -ne ($target.User.Associations.Count + 1)) {
+        $generated.Sha256 -eq $target.User.Extended.Sha256) {
         return $false
     }
-    foreach ($name in $target.User.Associations) {
-        if ($name -notin $active.User.Associations) { return $false }
+    # The generic association list may omit the active EXTENDED profile.
+    $reported = ComparisonJson @($active.User.Associations | Sort-Object)
+    $original = ComparisonJson @($target.User.Associations | Sort-Object)
+    $withCandidate = ComparisonJson @(($target.User.Associations + $generated.Name) | Sort-Object)
+    if ($reported -cne $original -and $reported -cne $withCandidate) {
+        return $false
     }
     (ComparisonJson $active.System) -ceq (ComparisonJson $target.System) -and
         (ComparisonJson $active.User.Standard) -ceq (ComparisonJson $target.User.Standard) -and
@@ -113,11 +130,26 @@ function Test-ActiveProfile($Readback) {
             (ComparisonJson @($baseline | Where-Object PathId -ne $target.PathId))
 }
 
+function Test-UnchangedProfiles($Readback) {
+    $Readback.generatedFilesStillInstalled.Count -eq 0 -and $Readback.previousGeneratedFilesMissing.Count -eq 0 -and
+        (ComparisonJson $Readback.native) -ceq (ComparisonJson $baseline)
+}
+
+function Test-ActiveFallback($Readback) {
+    $output = $Readback.output
+    $Readback.hostRunning -and !$Readback.fading -and !$Readback.outputError -and
+        $Readback.otherActiveOutputs.Count -eq 0 -and $output.backend -in $fallbackBackends -and
+        $output.state -eq 'active' -and $output.displayMode -eq 'hdr' -and $output.profileState -ne 'active'
+}
+
 function Save-HdrPhase([string]$Name, [scriptblock]$Accept, [string]$Prompt) {
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     do {
         $readback = Read-HdrPhase
         $report.phases[$Name] = $readback
+        if ($Fallback -and !(Test-UnchangedProfiles $readback)) {
+            throw "The display configuration or profile readback changed during HDR fallback phase $Name."
+        }
         if (& $Accept $readback) {
             if ($ObserveHdr -and $Prompt) {
                 do { $answer = Read-Host "$Prompt Enter pass, fail or skip" }
@@ -137,13 +169,19 @@ function Save-Restored([string]$Name, [string]$Prompt, [scriptblock]$Check = { $
     Save-HdrPhase $Name {
         param($readback)
         !$readback.fading -and !$readback.outputError -and $readback.output.profileState -ne 'active' -and
-            $readback.generatedFilesStillInstalled.Count -eq 0 -and $readback.previousGeneratedFilesMissing.Count -eq 0 -and
-            (ComparisonJson $readback.native) -ceq (ComparisonJson $baseline) -and (& $Check $readback)
+            (Test-UnchangedProfiles $readback) -and
+            (!$Fallback -or ($readback.output.state -ne 'active' -and $readback.output.state -ne 'partial' -and
+                $readback.otherActiveOutputs.Count -eq 0)) -and (& $Check $readback)
     } $Prompt
 }
 
 function Save-Active([string]$Name, [string]$Prompt) {
-    Save-HdrPhase $Name { param($readback) Test-ActiveProfile $readback } $Prompt
+    if ($Fallback) {
+        Save-HdrPhase $Name { param($readback) Test-ActiveFallback $readback } $Prompt
+        $report.phases[$Name].renderer = if ($report.phases[$Name].output.backend -eq $scRgbBackend) { 'scRGB' } else { 'layered' }
+    } else {
+        Save-HdrPhase $Name { param($readback) Test-ActiveProfile $readback } $Prompt
+    }
 }
 
 function Stop-HdrHost {
@@ -171,27 +209,44 @@ try {
         throw 'Select one unmirrored active HDR display from -ListHdrDisplays. Enable Use HDR on that display first.'
     }
     $target = $selected[0]
-    if ($target.CalibrationResult -ne 0 -or !$target.SupportsMhc2 -or $target.CalibrationLutEntries -lt 2 -or
-        $target.CalibrationMatrixRows -lt 3 -or $target.CalibrationMatrixColumns -lt 3) {
-        throw 'Windows did not report a usable MHC2 calibration pipeline for this monitor.'
-    }
-    if ($target.ScopeResult -ne 0 -or $target.Scope -ne 1 -or $target.User.AssociationResult -ne 0) {
-        throw 'The selected monitor must use current-user Windows color profiles.'
-    }
-    if ($target.User.Extended.Name) {
-        if (!$target.User.Extended.Sha256 -or $target.User.Extended.Name -notin $target.User.Associations -or
-            $target.User.Extended.Name -like 'Redlight-HDR-*') {
-            throw 'The current-user HDR calibration profile is unreadable, unassociated or already owned by Redlight.'
+    $currentUserScope = $target.ScopeResult -eq 0 -and $target.Scope -eq 1
+    $usableMhc2 = $target.CalibrationResult -eq 0 -and $target.SupportsMhc2 -and
+        $target.CalibrationLutEntries -ge 2 -and $target.CalibrationMatrixRows -ge 3 -and $target.CalibrationMatrixColumns -ge 3
+    if ($Fallback) {
+        # The unforced product can write a profile on a capable current-user path.
+        # For a profile-free test, establish that one of its required gates is unavailable.
+        $knownFallback = ($target.ScopeResult -eq 0 -and $target.Scope -eq 0) -or
+            ($target.CalibrationResult -eq 0 -and !$usableMhc2)
+        if ($Fallback -ne 'Layered' -and !$knownFallback) {
+            throw 'Windows did not confirm that hardware calibration is unavailable. Use -HdrFallback Layered for a profile-free test.'
         }
-        $report.baseline = 'namedUserProfile'
+        foreach ($path in $baseline) {
+            foreach ($scope in @($path.System, $path.User)) {
+                if ($scope.AssociationResult -notin $emptyOrSuccess -or $scope.Standard.Result -notin $emptyOrSuccess -or
+                    $scope.Extended.Result -notin $emptyOrSuccess) {
+                    throw "Windows did not provide a verifiable profile baseline for $($path.Source)."
+                }
+            }
+        }
     } else {
-        $notFound = -2147023728 # HRESULT_FROM_WIN32(ERROR_NOT_FOUND), 0x80070490
-        if ($target.User.Extended.Result -notin @(0, $notFound) -or
-            $target.System.Extended.Result -notin @(0, $notFound) -or
-            $target.System.Extended.Name -or $target.User.Associations.Count -ne 0) {
-            throw 'Windows did not provide an unambiguous driver HDR baseline.'
+        if (!$usableMhc2) { throw 'Windows did not report a usable MHC2 calibration pipeline for this monitor.' }
+        if (!$currentUserScope -or $target.User.AssociationResult -notin $emptyOrSuccess) {
+            throw 'The selected monitor must use current-user Windows color profiles.'
         }
-        $report.baseline = 'driverDefault'
+        if ($target.User.Extended.Name) {
+            if (!$target.User.Extended.Sha256 -or
+                $target.User.Extended.Name -like 'Redlight-HDR-*') {
+                throw 'The current-user HDR calibration profile is unreadable or already owned by Redlight.'
+            }
+            $report.baseline = 'namedUserProfile'
+        } else {
+            if ($target.User.Extended.Result -notin $emptyOrSuccess -or
+                $target.System.Extended.Result -notin $emptyOrSuccess -or
+                $target.System.Extended.Name) {
+                throw 'Windows did not provide an unambiguous driver HDR baseline.'
+            }
+            $report.baseline = 'driverDefault'
+        }
     }
     if ($target.MonitorPath -match '[\s"\p{Cc}]') {
         throw 'The selected Windows monitor has an unsupported device identifier.'
@@ -208,6 +263,7 @@ try {
 
     [void][IO.Directory]::CreateDirectory($profileRoot)
     $env:REDLIGHT_PROFILE_DIR = $profileRoot
+    if ($Fallback -eq 'Layered') { $env:REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY = '1' }
     $displayKey = 'windows:monitor:' + $target.MonitorPath.ToUpperInvariant()
     $selector = 'key:' + $displayKey
     $attemptedStart = $true
@@ -244,27 +300,29 @@ try {
     $null = Invoke-HdrCli @('on')
     Save-Active 'dim' 'Did bright HDR patches become visibly dimmer on the selected monitor only?'
 
-    $null = Invoke-HdrCli @('preset', 'day')
-    Save-Restored 'beforeDesaturate'
-    $null = Invoke-HdrCli @('saturation', '0')
-    $null = Invoke-HdrCli @('saturation', 'on')
-    Save-Active 'desaturate' 'Did the HDR color patches become gray?'
-    $null = Invoke-HdrCli @('saturation', 'off')
-    Save-Restored 'beforeInvert'
-    $null = Invoke-HdrCli @('display', $selector, 'invert', 'on')
-    Save-Active 'invert' 'Did the dark and bright HDR patches switch polarity?'
-    $null = Invoke-HdrCli @('display', $selector, 'invert', 'off')
-    Save-Restored 'afterInvert'
+    if (!$Fallback) {
+        $null = Invoke-HdrCli @('preset', 'day')
+        Save-Restored 'beforeDesaturate'
+        $null = Invoke-HdrCli @('saturation', '0')
+        $null = Invoke-HdrCli @('saturation', 'on')
+        Save-Active 'desaturate' 'Did the HDR color patches become gray?'
+        $null = Invoke-HdrCli @('saturation', 'off')
+        Save-Restored 'beforeInvert'
+        $null = Invoke-HdrCli @('display', $selector, 'invert', 'on')
+        Save-Active 'invert' 'Did the dark and bright HDR patches switch polarity?'
+        $null = Invoke-HdrCli @('display', $selector, 'invert', 'off')
+        Save-Restored 'afterInvert'
 
-    $hashes = foreach ($phase in 'warm', 'dim', 'desaturate', 'invert') {
-        ($report.phases[$phase].native | Where-Object PathId -eq $target.PathId).User.Extended.Sha256
-    }
-    if (@($hashes | Sort-Object -Unique).Count -ne 4) {
-        throw 'Distinct HDR effects produced identical default profile bytes.'
-    }
+        $hashes = foreach ($phase in 'warm', 'dim', 'desaturate', 'invert') {
+            ($report.phases[$phase].native | Where-Object PathId -eq $target.PathId).User.Extended.Sha256
+        }
+        if (@($hashes | Sort-Object -Unique).Count -ne 4) {
+            throw 'Distinct HDR effects produced identical default profile bytes.'
+        }
 
-    $null = Invoke-HdrCli @('whitepoint', '55')
-    Save-Active 'beforeDisplayOff'
+        $null = Invoke-HdrCli @('whitepoint', '55')
+        Save-Active 'beforeDisplayOff'
+    }
     $null = Invoke-HdrCli @('display', $selector, 'off')
     Save-Restored 'displayOff' 'Did disabling the selected display restore its baseline appearance?' { param($r) !$r.displayEnabled }
     $null = Invoke-HdrCli @('display', $selector, 'on')
@@ -288,5 +346,6 @@ try {
         }
     }
     $env:REDLIGHT_PROFILE_DIR = $previousProfile
+    $env:REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY = $previousForcedOverlay
     $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $EvidencePath -Encoding UTF8
 }

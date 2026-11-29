@@ -181,10 +181,10 @@ internal sealed class HdrProfileSession : IDisposable
         if (active?.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase) == true)
             throw new IOException("The active Redlight HDR color profile has no ownership record.");
 
-        // If the user scope has no default, exclude inherited calibrations and
-        // ambiguous association lists before treating the driver default as neutral.
-        if (active is null && (profiles.Default(current, currentUser: false) is not null ||
-            profiles.Associations(current).Length != 0))
+        // An extended association becomes the default when it's the first one
+        // in its scope, even if added without explicit selection. Only inspect
+        // extended defaults so that separate standard profiles do not block HDR.
+        if (active is null && profiles.Default(current, currentUser: false) is not null)
             throw new IOException("Windows has no unambiguous default HDR color profile.");
         return active;
     }
@@ -208,7 +208,8 @@ internal sealed class HdrProfileSession : IDisposable
         var current = profiles.Resolve(path, requireHdr)
             ?? throw new IOException("The HDR display must be connected and individually addressable.");
         if (!profiles.UsesCurrentUserScope(current))
-            throw new IOException("Enable per-user color profiles for this display in Windows.");
+            throw new IOException("Open Windows Color Management (colorcpl), select this monitor on the Devices tab, " +
+                "and select Use my settings for this device to enable per-user HDR profiles.");
         return current;
     }
 
@@ -237,8 +238,6 @@ internal sealed class HdrProfileSession : IDisposable
         foreach (var candidate in lease.Owned.OrderBy(candidate => Names.Equals(candidate.Name, active)))
             RemoveOwned(current, candidate, mayRemoveDefault: owned == candidate && lease.Baseline is null);
 
-        if (owned is not null && lease.Baseline is null && profiles.Default(current) is not null)
-            throw new IOException("Windows did not confirm restoration of the driver HDR color profile.");
         Update(path, null);
         return true;
     }
@@ -259,26 +258,32 @@ internal sealed class HdrProfileSession : IDisposable
         if (RequireTarget(target.MonitorPath, requireHdr: false) != target)
             throw new IOException("Windows display topology changed during HDR profile cleanup.");
 
-        bool associated = profiles.Associations(target).Contains(candidate.Name, Names);
         string? active = profiles.Default(target);
-        if (associated || Names.Equals(active, candidate.Name))
-        {
-            RequireOwned(candidate);
-            if (!mayRemoveDefault && Names.Equals(active, candidate.Name))
-                throw new IOException("The HDR color profile became active during cleanup.");
-            profiles.Remove(target, candidate.Name);
-            if (profiles.Associations(target).Contains(candidate.Name, Names) ||
-                Names.Equals(profiles.Default(target), candidate.Name))
-                throw new IOException("Windows did not remove the HDR color profile association.");
-        }
+        bool removingDefault = Names.Equals(active, candidate.Name);
+        if (removingDefault && !mayRemoveDefault)
+            throw new IOException("The HDR color profile became active during cleanup.");
 
         if (profiles.Read(candidate.Name) is { } installed)
         {
             if (Hash(installed) != candidate.Hash)
                 throw new IOException("The installed Redlight HDR color profile was changed outside Redlight.");
+
+            // GetDisplayList omits extended associations, including inactive ones.
+            // Explicitly remove the extended association before deleting our ICC.
+            profiles.Remove(target, candidate.Name);
+            string? expected = removingDefault ? null : active;
+            if (RequireTarget(target.MonitorPath, requireHdr: false) != target ||
+                !Names.Equals(profiles.Default(target), expected))
+                throw new IOException("Windows changed the active HDR color profile during cleanup.");
+
+            RequireOwned(candidate);
             profiles.Uninstall(candidate.Name);
             if (profiles.Read(candidate.Name) is not null)
                 throw new IOException("Windows did not uninstall the HDR color profile.");
+        }
+        else if (removingDefault)
+        {
+            throw new IOException("The active Redlight HDR color profile could not be verified.");
         }
         File.Delete(Path.Combine(directory, candidate.Name));
     }

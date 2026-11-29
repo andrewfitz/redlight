@@ -18,6 +18,9 @@ internal sealed partial class RedlightWindow
 
         LevelSupport Support(string feature, bool fallback)
         {
+            // With output off, the controls edit saved levels and Auto limits for the next activation.
+            if (enabled.Length == 0)
+                return new(fallback, false);
             int supported = enabled.Count(display =>
             {
                 var report = reports.FirstOrDefault(item =>
@@ -39,7 +42,7 @@ internal sealed partial class RedlightWindow
         public string Describe(bool desktopWideSaturation)
         {
             if (!HasEnabledDisplays)
-                return "Enable Redlight on a display to adjust its levels.";
+                return "";
 
             var limits = new List<string>();
             void Add(string name, LevelSupport support)
