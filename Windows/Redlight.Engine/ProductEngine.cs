@@ -308,7 +308,7 @@ public sealed partial class ProductEngine : IDisposable
             };
         }
         var target = set with { Saturation = settings.SaturationEnabled ? set.Saturation : 100 };
-        if (Enabled && ActiveRule is { } rule)
+        if (ActiveRule is { } rule)
         {
             target = rule.Kind switch
             {

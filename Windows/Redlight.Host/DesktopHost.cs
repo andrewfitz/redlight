@@ -53,7 +53,7 @@ internal sealed partial class DesktopHost : IDisposable
             try
             {
                 var version = typeof(DesktopHost).Assembly.GetName().Version?.ToString(3) ?? "development";
-                engine = new(directory, output, automation, system: new WindowsSystemSettings(), version: version);
+                engine = new(directory, output, automation, system: new WindowsSystemSettings(RequestUpdate), version: version);
                 try
                 {
                     services = new(QueueAction, OnDesktopChange, iconPath: Path.Combine(AppContext.BaseDirectory, "Redlight.ico"),
@@ -432,9 +432,11 @@ internal sealed partial class DesktopHost : IDisposable
 
     private CommandReply CheckUpdates()
     {
-        _ = updates.RequestCheck();
+        RequestUpdate();
         return new(true, engine.Snapshot());
     }
+
+    private void RequestUpdate() => _ = updates.RequestCheck();
 
     private CommandReply AutomaticUpdates(JsonElement command)
     {

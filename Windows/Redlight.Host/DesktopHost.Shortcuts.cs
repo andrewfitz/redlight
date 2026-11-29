@@ -114,15 +114,15 @@ internal sealed partial class DesktopHost
 
         var oldLevel = color ? before.Color : before.Whitepoint;
         var newLevel = color ? after.Color : after.Whitepoint;
-        var kind = RuleName(after.ActiveApp);
+        var kind = RuleName(after.CurrentApp);
         bool appRule = kind is "hold" or "shift";
         int level = appRule ? newLevel.Target : newLevel.Set;
-        var beforeRule = before.ActiveApp?.Rule.GetRawText();
-        var afterRule = after.ActiveApp?.Rule.GetRawText();
+        var beforeRule = before.CurrentApp?.Rule.GetRawText();
+        var afterRule = after.CurrentApp?.Rule.GetRawText();
         bool changed = appRule ? beforeRule != afterRule : oldLevel.Set != newLevel.Set;
         var band = color ? after.Limits.Color : after.Limits.Whitepoint;
         string text = $"{(color ? "Color Temp" : "White Point")} {level}%";
-        if (appRule && after.ActiveApp is { } target)
+        if (appRule && after.CurrentApp is { } target)
             text += $" · {target.Name}: {(kind == "hold" ? "Hold" : "Shift")}";
         else if (!changed && after.Adaptive && band.Min != band.Max && (delta < 0 ? band.Min > 0 : band.Max < 100))
             text += " · Adaptive limit";

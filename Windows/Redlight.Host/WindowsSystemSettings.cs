@@ -4,8 +4,11 @@ using Redlight.Services;
 
 namespace Redlight.Host;
 
-internal sealed class WindowsSystemSettings : ISystemSettings
+internal sealed class WindowsSystemSettings(Action requestUpdate) : ISystemSettings
 {
+    public bool CanUpdate => true;
+    public void RequestUpdate() => requestUpdate();
+
     public string Appearance => WindowsAppearance.IsDark ? "dark" : "light";
     public LoginStatus Login
     {

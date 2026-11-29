@@ -263,6 +263,11 @@ static void RulesAndPause(string path)
         Check(shortcut.Color == new LevelStatus(100, 23), "Foreground shortcut must edit the Hold, not the global slider.");
         var cli = Send(engine, """{"command":"step","channel":"color","value":-5}""");
         Check(cli.Color == new LevelStatus(95, 23), "CLI step must remain global under an app rule.");
+        Send(engine, """{"command":"master","value":"off"}""");
+        var offStep = Send(engine, """{"command":"shortcutStep","channel":"color","value":5}""");
+        Check(!offStep.Enabled && offStep.ActiveApp == null && offStep.Color == new LevelStatus(95, 28),
+            "A shortcut while off must still edit the foreground Hold without changing the global color.");
+        Send(engine, """{"command":"master","value":"on"}""");
         Send(engine, """{"command":"appsSet","bundleID":"notepad.exe","rule":{"pause":{}}}""");
         clock.Advance(TimeSpan.FromSeconds(1));
         engine.Refresh();
@@ -302,6 +307,10 @@ static void RulesAndPause(string path)
     Check(!reopened.Snapshot().On && reopened.Snapshot().PausedUntil.HasValue, "Pause failed to persist across restart.");
     Send(reopened, """{"command":"peek","value":"on"}""");
     Check(Send(reopened, """{"command":"peek","value":"tap"}""").On, "Tapping Peek during pause must resume.");
+    Send(reopened, """{"command":"peek","value":"on","source":"shortcut"}""");
+    var shortcutPause = Send(reopened, """{"command":"peek","value":"tap","source":"shortcut"}""");
+    Check(shortcutPause.PausedUntil == clock.GetUtcNow().AddMinutes(30),
+        "Tapping the Pause shortcut after a custom timer must use the default duration.");
     Send(reopened, """{"command":"pauseFor","value":1}""");
     clock.Advance(TimeSpan.FromMinutes(1));
     Check(reopened.Snapshot().On, "Timed pause failed to resume automatically.");

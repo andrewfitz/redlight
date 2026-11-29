@@ -141,7 +141,7 @@ public sealed partial class ProductEngine
                 var delta = Delta(args.Get("value", "delta", "_1"));
                 if (delta == 0)
                     return (current, 0);
-                if (command == "shortcutStep" && Enabled && ActiveRule is { Kind: "hold" or "shift" } rule)
+                if (command == "shortcutStep" && ActiveRule is { Kind: "hold" or "shift" } rule)
                     return (StepRule(rule, channel, delta), 0);
                 return (Nudge(current, channel, Whole((channel == LearningChannel.Color ? set.Color : set.Whitepoint) + delta), false), 0);
             }
@@ -435,7 +435,7 @@ public sealed partial class ProductEngine
                 {
                     lease = null;
                     return active.WasPaused ? settings with { PausedUntil = null }
-                        : StartPause(shortcut ? settings.PauseMinutes : 30);
+                        : StartPause(30);
                 }
                 break;
             default:
