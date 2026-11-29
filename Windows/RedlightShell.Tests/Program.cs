@@ -5,6 +5,14 @@ static void Equal(double actual, double expected)
     if (actual != expected) throw new InvalidOperationException($"Expected {expected}, received {actual}.");
 }
 
+// An Auto Shift can reach the global baseline even while the global output
+// is still transitioning, and it can never push the global flags.
+if (EmberSliderMath.InputRange(35, 65, 50) != (35, 65) ||
+    EmberSliderMath.InputRange(35, 65, 22) != (22, 65) ||
+    EmberSliderMath.InputRange(35, 65, 77) != (35, 77) ||
+    EmberSliderMath.InputRange(55, 55, 54) != (54, 54) ||
+    EmberSliderMath.InputRange(35, 65, null) != (0, 100))
+    throw new InvalidOperationException("The slider does not match its editable output range.");
 Equal(EmberSliderMath.PointerValue(10, 114, true, true), 0);
 Equal(EmberSliderMath.PointerValue(10, 114, false, true), 3);
 Equal(EmberSliderMath.PointerValue(104, 114, true, true), 100);

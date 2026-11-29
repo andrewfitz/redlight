@@ -11,6 +11,14 @@ internal static class EmberSliderMath
         return Percent(100 * (x - 7) / Math.Max(1, width - 14));
     }
 
+    internal static (double Min, double Max) InputRange(double? low, double? high, double? shiftBaseline)
+    {
+        if (shiftBaseline is not { } baseline || low is not { } lower || high is not { } upper)
+            return (0, 100);
+        if (lower == upper) return (Percent(baseline), Percent(baseline));
+        return (Percent(Math.Min(lower, baseline)), Percent(Math.Max(upper, baseline)));
+    }
+
     // Reflect the upper-bound edit so the same gap and midpoint rules apply to both flags.
     internal static double Limit(bool upper, double proposed, double low, double high, bool step = false)
     {

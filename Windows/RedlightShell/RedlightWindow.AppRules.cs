@@ -123,6 +123,7 @@ internal sealed partial class RedlightWindow
                 sliderGestureChannel = null;
                 sliderGestureRule = null;
                 sliderGestureApp = null;
+                DispatcherQueue.TryEnqueue(() => { if (popupVisible && !level.DraggingValue) ApplyStatus(); });
             }
         };
     }

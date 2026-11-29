@@ -544,7 +544,9 @@ internal sealed partial class RedlightWindow : Window
             "dark" => true,
             _ => Application.Current.RequestedTheme == ApplicationTheme.Dark,
         };
-        var accentColor = currentLimitPreview is { Channel: "color", Value: { } limit } ? limit : shownColor;
+        var localColor = color.DraggingValue || (editingRule is null ? PendingChannel("color") : AnyAppRuleWrite("color"));
+        var accentColor = currentLimitPreview is { Channel: "color", Value: { } limit } ? limit :
+            localColor ? color.Value : shownColor;
         palette.Update(dark, on && !paused && !peeking ? accentColor : 100, highContrast);
         var root = (Grid)Content;
         root.RequestedTheme = highContrast ? ElementTheme.Default : dark ? ElementTheme.Dark : ElementTheme.Light;
@@ -623,7 +625,8 @@ internal sealed partial class RedlightWindow : Window
         arc.Update(status, connected);
         var solar = Get(status, "solarTimeline");
         var hasSolarPosition = solar.ValueKind == JsonValueKind.Array && solar.GetArrayLength() > 1;
-        var needsLocation = Number(status, "latitude") is null && !hasSolarPosition;
+        var needsLocation = inAuto && Number(status, "latitude") is null &&
+            Number(Get(status, "effectiveLocation"), "latitude") is null && !hasSolarPosition;
         location.Visibility = connected && needsLocation ? Visibility.Visible : Visibility.Collapsed;
 
         var showBand = inAuto && editingRule?.Kind != "hold";
@@ -687,7 +690,8 @@ internal sealed partial class RedlightWindow : Window
         var fixedShift = showLimits && ruleKind == "shift" && min.HasValue && min == max;
         level.Update(value, enabled && !fixedShift, vivid, ruleKind is null ? reset : resetAppSaturation,
             showLimits ? min : null, showLimits ? max : null, formatted,
-            ruleKind is null ? PendingChannel(channel) : AnyAppRuleWrite(channel));
+            ruleKind is null ? PendingChannel(channel) : AnyAppRuleWrite(channel),
+            showLimits && ruleKind == "shift" ? ReadLevel(channel) : null);
     }
 
     private string? FormatColorTemperature(double value)
@@ -763,7 +767,10 @@ internal sealed partial class RedlightWindow : Window
         if (channel == "color")
         {
             if (!palette.HighContrast)
-                palette.SetAccent(value);
+            {
+                var visible = (Bool(status, "enabled") || Bool(status, "on")) && !Paused && !Bool(status, "peeking");
+                palette.SetAccent(visible ? value : 100);
+            }
             whitepoint.Repaint();
             saturation.Repaint();
         }

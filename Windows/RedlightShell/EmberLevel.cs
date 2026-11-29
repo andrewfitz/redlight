@@ -53,6 +53,8 @@ internal sealed class EmberLevel : StackPanel
 
     public EmberToggle? Toggle { get; }
     public double Value => slider.Value;
+    public bool DraggingValue => pointerId.HasValue;
+    private bool followsPin, localPinValue;
     public bool EditingLimit => draggedFlag is not null;
 
     public event Action? SliderInteractionStarted;
@@ -138,13 +140,14 @@ internal sealed class EmberLevel : StackPanel
             args.Handled = true;
             keyFocus = true;
             Repaint();
-            slider.Value = EmberSliderMath.Percent(next);
+            slider.Value = Math.Clamp(EmberSliderMath.Percent(next), slider.Minimum, slider.Maximum);
         };
         slider.ValueChanged += (_, args) =>
         {
             if (!updating)
             {
                 alternateReadout = null;
+                localPinValue = followsPin;
                 changing(channel, args.NewValue);
             }
             Repaint();
@@ -202,7 +205,7 @@ internal sealed class EmberLevel : StackPanel
     }
 
     public void Update(double value, bool enabled, bool vivid, bool canReset, double? min,
-                       double? max, string? formattedValue, bool keepLocal)
+                       double? max, string? formattedValue, bool keepLocal, double? shiftBaseline = null)
     {
         if (!enabled || !min.HasValue || !max.HasValue)
             FinishFlag(canceled: true);
@@ -213,10 +216,17 @@ internal sealed class EmberLevel : StackPanel
         colorEnabled = vivid;
         reset.IsEnabled = enabled;
         reset.Visibility = canReset ? Visibility.Visible : Visibility.Collapsed;
-        if (!keepLocal)
+        var range = EmberSliderMath.InputRange(min, max, shiftBaseline);
+        // Grow first so a disjoint change of context never assigns an inverted range.
+        slider.Maximum = Math.Max(slider.Maximum, range.Max);
+        slider.Minimum = range.Min;
+        slider.Maximum = range.Max;
+        followsPin = shiftBaseline is null && min.HasValue && min == max;
+        if (!keepLocal && !DraggingValue)
         {
+            localPinValue = false;
             alternateReadout = formattedValue;
-            slider.Value = Percent(value);
+            slider.Value = Math.Clamp(Percent(value), range.Min, range.Max);
         }
         hasLimits = min.HasValue && max.HasValue;
         flags.Visibility = hasLimits ? Visibility.Visible : Visibility.Collapsed;
@@ -272,12 +282,15 @@ internal sealed class EmberLevel : StackPanel
                 (draggedFlag is null && highFlag.Host.FocusState == FocusState.Keyboard);
             lowFlag.Body.Visibility = pinned && showUpper ? Visibility.Collapsed : Visibility.Visible;
             highFlag.Body.Visibility = pinned && !showUpper ? Visibility.Collapsed : Visibility.Visible;
-            lowFlag.Text.Text = (pinned ? "Fixed " : "") + FormatValue(low);
-            highFlag.Text.Text = (pinned ? "Fixed " : "") + FormatValue(high);
+            var drawPinAtValue = followsPin && localPinValue && pinned && !EditingLimit;
+            var drawnLow = drawPinAtValue ? slider.Value : low;
+            var drawnHigh = drawPinAtValue ? slider.Value : high;
+            lowFlag.Text.Text = (pinned ? "Fixed " : "") + FormatValue(drawnLow);
+            highFlag.Text.Text = (pinned ? "Fixed " : "") + FormatValue(drawnHigh);
             lowFlag.Body.Width = FlagWidth(lowFlag, low);
             highFlag.Body.Width = FlagWidth(highFlag, high);
-            var left = Position(low, lowFlag.Body.Width);
-            var right = Position(high, highFlag.Body.Width);
+            var left = Position(drawnLow, lowFlag.Body.Width);
+            var right = Position(drawnHigh, highFlag.Body.Width);
             var gap = Math.Max(6, 46 - (lowFlag.Body.Width + highFlag.Body.Width) / 2);
             if (!pinned && left + lowFlag.Body.Width + gap > right)
             {
@@ -288,8 +301,8 @@ internal sealed class EmberLevel : StackPanel
             }
             AutomationProperties.SetItemStatus(lowFlag.Host, lowFlag.Text.Text);
             AutomationProperties.SetItemStatus(highFlag.Host, highFlag.Text.Text);
-            PlaceFlag(lowFlag, low, left);
-            PlaceFlag(highFlag, high, right);
+            PlaceFlag(lowFlag, drawnLow, left);
+            PlaceFlag(highFlag, drawnHigh, right);
             AutomationProperties.SetHelpText(lowFlag.Host, $"Low limit {lowFlag.Text.Text}. Drag or press Enter to edit.");
             AutomationProperties.SetHelpText(highFlag.Host, $"High limit {highFlag.Text.Text}. Drag or press Enter to edit.");
         }
@@ -361,7 +374,7 @@ internal sealed class EmberLevel : StackPanel
             var upperDistance = high == startHigh ? Math.Abs(handleX - LimitX(high, width)) : double.PositiveInfinity;
             if (Math.Min(lowerDistance, upperDistance) <= 1) next = lowerDistance <= upperDistance ? low : high;
         }
-        slider.Value = next;
+        slider.Value = Math.Clamp(next, slider.Minimum, slider.Maximum);
     }
 
     private static double? KeyValue(VirtualKey key, double current)
