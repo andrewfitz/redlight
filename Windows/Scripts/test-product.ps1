@@ -1735,10 +1735,17 @@ try {
     Invoke-Control (Wait-Control $window 'SettingsBack')
     $null = Invoke-Redlight @('adaptive', 'bedtime', '23:15')
     $null = Invoke-Redlight @('adaptive', 'wake', '06:45')
-    Invoke-Control (Wait-Control $window 'ModeAuto')
+    $manualMode = Wait-Control $window 'ModeManual'
+    $manualMode.SetFocus()
+    $null = Wait-For 'Manual mode receives keyboard focus' { $manualMode.Current.HasKeyboardFocus } { param($focused) $focused }
+    Wait-PopupForeground $window 'The mode selector receives keyboard input'
+    [RedlightAcceptance.Native]::PressKey(0x25) # VK_LEFT
     $automatic = Wait-For 'Auto mode calculates solar elevation' { Invoke-Redlight @('status') } {
         param($s) $s.adaptive -and $null -ne $s.elevation
     }
+    $null = Wait-For 'Left arrow moves keyboard focus to Auto' {
+        (Wait-Control $window 'ModeAuto').Current.HasKeyboardFocus
+    } { param($focused) $focused }
     Assert-Equal $automatic.locationSource 'manual' 'Auto location source'
     Assert-PrivateStatusRedacted $automatic
     Assert-ManualLocation $window 41.88 -87.63
