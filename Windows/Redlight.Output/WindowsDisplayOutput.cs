@@ -16,7 +16,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
 {
     private const string Backend = "Win32 layered overlay";
     internal const string GpuTintBackend = "DirectComposition tint overlay";
-    private const string GpuTintOptIn = "REDLIGHT_WINDOWS_GPU_TINT";
+    private const string GpuTintOverride = "REDLIGHT_WINDOWS_GPU_TINT";
     private const string GammaBackend = "Windows SDR gamma ramp";
     private const string MatrixBackend = "Windows desktop-wide color transform";
     private const string CompositorBackend = "Windows per-display compositor";
@@ -42,7 +42,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private readonly Dictionary<string, Rect> compositors = new(StringComparer.OrdinalIgnoreCase);
     private readonly bool forceOverlay = Environment.GetEnvironmentVariable(ForceLayeredOverlay) == "1";
     private readonly Func<DirectCompositionTint>? createTestTint;
-    private readonly bool gpuTintEnabled = Environment.GetEnvironmentVariable(GpuTintOptIn) == "1";
+    private readonly bool gpuTintEnabled = Environment.GetEnvironmentVariable(GpuTintOverride) != "0";
     private DirectCompositionTint? gpuTint;
     private string? gpuTintFailure;
     private NativeGammaOutput? gamma;
