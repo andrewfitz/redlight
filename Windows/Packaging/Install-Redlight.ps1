@@ -15,7 +15,8 @@ $installParent = Split-Path -Parent $destination
 $backup = Join-Path $installParent 'Redlight.backup'
 $packageId = 'Redlight.Windows.PerUser.37f92d88-6913-4915-b902-9dcc504215fa'
 $startMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Redlight.lnk'
-$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Redlight'
+$uninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Redlight'
+$uninstallKey = "HKCU:\$uninstallSubkey"
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $approvalKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
 $runName = 'Redlight'
@@ -191,7 +192,8 @@ function Set-Integration([string]$Version) {
 
     $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $uninstallCommand = '"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -Uninstall' -f $powerShell, $installedScript
-    if (-not (Test-Path -LiteralPath $uninstallKey)) { [void](New-Item -Path $uninstallKey) }
+    # A fresh account may have no per-user Uninstall branch yet.
+    [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($uninstallSubkey).Dispose()
     [void](New-ItemProperty -Path $uninstallKey -Name 'ProductId' -Value $packageId -PropertyType String -Force)
     $properties = @{
         DisplayName = 'Redlight'
