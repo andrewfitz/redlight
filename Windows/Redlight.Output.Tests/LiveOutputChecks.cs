@@ -69,13 +69,16 @@ internal static class LiveOutputChecks
         using (var laterTopmost = new DesktopSwatch(startOffscreen: true))
         {
             laterTopmost.SetColor(bluePatch);
-            laterTopmost.MoveBelowFilterToSamplePoint(useCompositor ? "Redlight color effect" : "Redlight display tint");
+            laterTopmost.MoveBelowFilterToSamplePoint(useCompositor ? "Redlight color effect" : "Redlight display tint",
+                Environment.ProcessId);
             laterTopmost.WaitFor(pixel => Matches(pixel, bluePatch));
             Require(DesktopSwatch.GetForegroundWindow() == foreground,
                 "Restoring the filter above a new topmost window changed the foreground window.");
         }
         swatch.WaitFor(pixel => Matches(pixel, 0xffffff));
         Console.WriteLine("A newly shown topmost window stayed filtered without changing foreground focus.");
+        if (gpuTintWarp)
+            VerifyCrossProcessClick(swatch, tint);
 
         if (testGpuTint)
         {
@@ -154,10 +157,13 @@ internal static class LiveOutputChecks
         output.SetDesktopAvailable(true);
         Require(output.GetReports().Single(entry => entry.Key == screen.Key).State == "active",
             "Returning to the desktop did not restore the effect.");
+        nint gpuWindow = gpuTintWarp ? swatch.WaitForFilterAbove("Redlight display tint", Environment.ProcessId) : 0;
         output.Dispose();
         output.Dispose();
         Require(output.ShutdownError is null && output.GetReports().Count == 0,
             "Disposal left output state or a cleanup error.");
+        if (gpuTintWarp)
+            Require(!DesktopSwatch.IsWindow(gpuWindow), "Disposal left the GPU tint window alive.");
         swatch.WaitFor(pixel => pixel == 0xffffff);
         try
         {
@@ -169,6 +175,37 @@ internal static class LiveOutputChecks
             return;
         }
         throw new InvalidOperationException("The adapter accepted an effect after disposal.");
+    }
+
+    private static void VerifyCrossProcessClick(DesktopSwatch swatch, OverlayTint tint)
+    {
+        string executable = Environment.ProcessPath ?? throw new InvalidOperationException("The fixture process path is unavailable.");
+        var start = new ProcessStartInfo(executable) { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
+        if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(typeof(DesktopSwatch).Assembly.Location);
+        start.ArgumentList.Add("--swatch-click-target");
+        start.ArgumentList.Add(Environment.ProcessId.ToString());
+        using var child = Process.Start(start) ?? throw new InvalidOperationException("The swatch process did not start.");
+        var timeout = TimeSpan.FromSeconds(8);
+        string? ReadChild() => child.StandardOutput.ReadLineAsync().WaitAsync(timeout).GetAwaiter().GetResult();
+        try
+        {
+            Require(nint.TryParse(ReadChild(), out var target) && target != 0, "The swatch child did not provide a window.");
+            swatch.WaitFor(pixel => MatchesBlend(pixel, DesktopSwatch.ClickTargetColor, tint));
+            DesktopSwatch.ClickTarget(target, () => Require(ReadChild() == "1", "The swatch child did not receive one mouse click."));
+            Require(child.WaitForExit(timeout) && child.ExitCode == 0, "The swatch child did not exit cleanly.");
+            Require(!DesktopSwatch.IsWindow(target), "The swatch child left its window alive.");
+            swatch.WaitFor(pixel => MatchesBlend(pixel, 0xffffff, tint));
+            Console.WriteLine("The DirectComposition tint stayed above a separate topmost process and delivered a real mouse click to it.");
+        }
+        finally
+        {
+            if (!child.HasExited)
+            {
+                child.Kill();
+                child.WaitForExit(timeout);
+            }
+        }
     }
 
     private static void VerifySharedRefresh(WindowsDisplayOutput output, DesktopSwatch primary, DisplayEffect first)

@@ -2,6 +2,14 @@ using System.Diagnostics;
 using Redlight.Engine;
 using Redlight.Output;
 
+if (args is ["--swatch-click-target", var filterProcess])
+{
+    if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
+        throw new PlatformNotSupportedException("The click target requires a Windows desktop.");
+    DesktopSwatch.RunClickTarget(int.Parse(filterProcess));
+    return;
+}
+
 DesktopColorTransformTests.Run();
 MonitorColorMatrixTests.Run();
 

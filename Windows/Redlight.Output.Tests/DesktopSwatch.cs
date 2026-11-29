@@ -16,6 +16,8 @@ internal sealed class DesktopSwatch : IDisposable
     private readonly nint window;
     private readonly int originX, originY;
     private uint color = 0xffffff;
+    private bool leftDown;
+    private int clicks;
 
     internal DesktopSwatch(bool startOffscreen = false, int originX = Origin, int originY = Origin)
     {
@@ -43,7 +45,7 @@ internal sealed class DesktopSwatch : IDisposable
         UpdateWindow(window);
     }
 
-    internal void MoveBelowFilterToSamplePoint(string filterTitle)
+    internal nint WaitForFilterAbove(string filterTitle, int processId)
     {
         var timer = Stopwatch.StartNew();
         var title = new System.Text.StringBuilder(64);
@@ -53,17 +55,52 @@ internal sealed class DesktopSwatch : IDisposable
             for (nint above = GetWindow(window, 3); above != 0 && visited.Add(above); above = GetWindow(above, 3))
             {
                 GetWindowThreadProcessId(above, out uint process);
-                if (process != Environment.ProcessId || GetWindowText(above, title, title.Capacity) == 0 ||
+                if (process != processId || GetWindowText(above, title, title.Capacity) == 0 ||
                     title.ToString() != filterTitle)
                     continue;
-                const uint noActivateOrReorder = 0x0014;
-                if (!SetWindowPos(window, 0, originX, originY, Size, Size, noActivateOrReorder))
-                    throw new InvalidOperationException("The offscreen swatch could not move into the sample.");
-                return;
+                return above;
             }
             Thread.Sleep(25);
         } while (timer.Elapsed < TimeSpan.FromSeconds(4));
         throw new InvalidOperationException("The filter did not regain its position above an offscreen topmost swatch.");
+    }
+
+    internal void MoveBelowFilterToSamplePoint(string filterTitle, int processId)
+    {
+        WaitForFilterAbove(filterTitle, processId);
+        const uint noActivateOrReorder = 0x0014;
+        if (!SetWindowPos(window, 0, originX, originY, Size, Size, noActivateOrReorder))
+            throw new InvalidOperationException("The offscreen swatch could not move into the sample.");
+    }
+
+    internal static void RunClickTarget(int filterProcess)
+    {
+        using var swatch = new DesktopSwatch(startOffscreen: true);
+        swatch.SetColor(ClickTargetColor);
+        swatch.MoveBelowFilterToSamplePoint("Redlight display tint", filterProcess);
+        Console.WriteLine(swatch.window);
+        while (swatch.clicks == 0 && GetMessage(out var message, 0, 0, 0) > 0)
+            DispatchMessage(in message);
+        Console.WriteLine(swatch.clicks);
+    }
+
+    internal const uint ClickTargetColor = 0x00dca050;
+
+    internal static void ClickTarget(nint target, Action waitForDelivery)
+    {
+        var point = new Point(Origin + Size / 2, Origin + Size / 2);
+        if (!GetCursorPos(out var previous))
+            throw new InvalidOperationException("The fixture could not read the cursor position.");
+        try
+        {
+            if (WindowFromPoint(point) != target || !SetCursorPos(point.X, point.Y))
+                throw new InvalidOperationException("The tint changed the cross-process swatch hit-test target.");
+            const uint leftButtonDown = 0x0002, leftButtonUp = 0x0004;
+            mouse_event(leftButtonDown, 0, 0, 0, 0);
+            mouse_event(leftButtonUp, 0, 0, 0, 0);
+            waitForDelivery();
+        }
+        finally { SetCursorPos(previous.X, previous.Y); }
     }
 
     internal void SetColor(uint colorRef)
@@ -75,6 +112,14 @@ internal sealed class DesktopSwatch : IDisposable
 
     private nint WindowProc(nint handle, uint message, nuint wParam, nint lParam)
     {
+        const uint leftButtonDown = 0x0201, leftButtonUp = 0x0202;
+        if (message == leftButtonDown)
+            leftDown = true;
+        if (message == leftButtonUp && leftDown)
+        {
+            leftDown = false;
+            clicks++;
+        }
         if (message == WmEraseBackground)
         {
             nint dc = (nint)wParam;
@@ -135,6 +180,20 @@ internal sealed class DesktopSwatch : IDisposable
 
     [DllImport("user32.dll")]
     internal static extern nint GetForegroundWindow();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct Point(int X, int Y);
+
+    [DllImport("user32.dll")]
+    internal static extern bool IsWindow(nint window);
+    [DllImport("user32.dll")]
+    private static extern nint WindowFromPoint(Point point);
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")]
+    private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")]
+    private static extern void mouse_event(uint flags, uint x, uint y, uint data, nuint extraInfo);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowText(nint window, System.Text.StringBuilder title, int count);
