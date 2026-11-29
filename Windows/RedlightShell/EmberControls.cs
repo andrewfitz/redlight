@@ -35,18 +35,19 @@ internal sealed class EmberPalette
 
     public EmberPalette() => Update(true, 70);
 
-    public void SetAccent(double level)
+    public bool SetAccent(double level)
     {
         if (HighContrast)
-            return;
+            return false;
         var tint = Tint(level);
         if (lastTint == tint)
-            return;
+            return false;
         lastTint = tint;
         Accent.Color = tint;
         ActionFill.Color = IsDark ? Lift(tint, Rgb(255, 226, 180),
             fill => ContrastScore(Microsoft.UI.Colors.Black, fill) >= 4.6) : Rgb(35, 31, 28);
         ActionInk.Color = IsDark ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.White;
+        return true;
     }
 
     public Color PresetMark(Color swatch)

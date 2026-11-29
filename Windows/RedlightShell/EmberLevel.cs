@@ -50,6 +50,7 @@ internal sealed class EmberLevel : StackPanel
     private bool hasLimits;
     private bool colorEnabled;
     private string? alternateReadout;
+    private FlagPaint? lastFlagPaint;
 
     public EmberToggle? Toggle { get; }
     public double Value => slider.Value;
@@ -144,12 +145,11 @@ internal sealed class EmberLevel : StackPanel
         };
         slider.ValueChanged += (_, args) =>
         {
-            if (!updating)
-            {
-                alternateReadout = null;
-                localPinValue = followsPin;
-                changing(channel, args.NewValue);
-            }
+            if (updating)
+                return;
+            alternateReadout = null;
+            localPinValue = followsPin;
+            changing(channel, args.NewValue);
             Repaint();
         };
         track.Children.Add(slider);
@@ -265,28 +265,52 @@ internal sealed class EmberLevel : StackPanel
                 ? Visibility.Visible : Visibility.Collapsed;
             handle.Margin = new Thickness(x - handle.Width / 2, 0, 0, 0);
         }
-        paint.Color = palette.HighContrast ? palette.Accent.Color : colorEnabled
+        RepaintTint(value);
+        RepaintFlags();
+    }
+
+    public void RepaintTint() => RepaintTint(limitPreviewValue ?? slider.Value);
+
+    private void RepaintTint(double value)
+    {
+        var pressed = pointerId.HasValue;
+        var tint = palette.HighContrast ? palette.Accent.Color : colorEnabled
             ? channel == "whitepoint" ? palette.WhitepointFill(value) : palette.Accent.Color
             : palette.QuietSlider.Color;
-        mark.Color = (keyFocus || pressed) && !palette.HighContrast ? EmberPalette.BestInk(paint.Color)
-            : palette.Grabber(paint.Color, quiet: !colorEnabled);
+        paint.Color = tint;
+        mark.Color = (keyFocus || pressed) && !palette.HighContrast ? EmberPalette.BestInk(tint)
+            : palette.Grabber(tint, quiet: !colorEnabled);
         fill.BorderThickness = new Thickness(!palette.IsDark && !palette.HighContrast &&
-            Math.Min(EmberPalette.Contrast(paint.Color, palette.Surface.Color),
-                EmberPalette.Contrast(paint.Color, palette.Band.Color)) < 1.45 ? 1 : 0);
-        if (hasLimits && flags.ActualWidth >= 96)
+            Math.Min(EmberPalette.Contrast(tint, palette.Surface.Color),
+                EmberPalette.Contrast(tint, palette.Band.Color)) < 1.45 ? 1 : 0);
+    }
+
+    private void RepaintFlags()
+    {
+        var width = flags.ActualWidth;
+        if (hasLimits && width >= 96)
         {
             var pinned = low == high;
             // Preserve the capturing or focused chip through a merge. The other chip
             // leaves both the tab order and the automation tree until the band reopens.
-            var showUpper = draggedFlag == highFlag.Host ||
-                (draggedFlag is null && highFlag.Host.FocusState == FocusState.Keyboard);
-            lowFlag.Body.Visibility = pinned && showUpper ? Visibility.Collapsed : Visibility.Visible;
-            highFlag.Body.Visibility = pinned && !showUpper ? Visibility.Collapsed : Visibility.Visible;
+            var showUpper = pinned && (draggedFlag == highFlag.Host ||
+                draggedFlag is null && highFlag.Host.FocusState == FocusState.Keyboard);
             var drawPinAtValue = followsPin && localPinValue && pinned && !EditingLimit;
             var drawnLow = drawPinAtValue ? slider.Value : low;
             var drawnHigh = drawPinAtValue ? slider.Value : high;
-            lowFlag.Text.Text = (pinned ? "Fixed " : "") + FormatValue(drawnLow);
-            highFlag.Text.Text = (pinned ? "Fixed " : "") + FormatValue(drawnHigh);
+            var lowText = valueFormatter?.Invoke(drawnLow);
+            var highText = valueFormatter?.Invoke(drawnHigh);
+            var next = new FlagPaint(width, low, high, drawnLow, drawnHigh, showUpper,
+                valueFormatter is not null, lowText, highText);
+            // Mutating the polygon points invalidates its geometry even when the tip has not moved.
+            if (lastFlagPaint == next)
+                return;
+            lastFlagPaint = next;
+
+            lowFlag.Body.Visibility = pinned && showUpper ? Visibility.Collapsed : Visibility.Visible;
+            highFlag.Body.Visibility = pinned && !showUpper ? Visibility.Collapsed : Visibility.Visible;
+            lowFlag.Text.Text = (pinned ? "Fixed " : "") + (lowText ?? $"{drawnLow:0}%");
+            highFlag.Text.Text = (pinned ? "Fixed " : "") + (highText ?? $"{drawnHigh:0}%");
             lowFlag.Body.Width = FlagWidth(lowFlag, low);
             highFlag.Body.Width = FlagWidth(highFlag, high);
             var left = Position(drawnLow, lowFlag.Body.Width);
@@ -374,7 +398,9 @@ internal sealed class EmberLevel : StackPanel
             var upperDistance = high == startHigh ? Math.Abs(handleX - LimitX(high, width)) : double.PositiveInfinity;
             if (Math.Min(lowerDistance, upperDistance) <= 1) next = lowerDistance <= upperDistance ? low : high;
         }
-        slider.Value = Math.Clamp(next, slider.Minimum, slider.Maximum);
+        next = Math.Clamp(next, slider.Minimum, slider.Maximum);
+        if (slider.Value != next)
+            slider.Value = next;
     }
 
     private static double? KeyValue(VirtualKey key, double current)
@@ -587,6 +613,9 @@ internal sealed class EmberLevel : StackPanel
         EmberSliderMath.Limit(upper, value, low, high);
 
     private static double Percent(double value) => EmberSliderMath.Percent(value);
+
+    private readonly record struct FlagPaint(double Width, double Low, double High, double DrawnLow, double DrawnHigh,
+        bool ShowUpper, bool UsesFormatter, string? LowText, string? HighText);
 
     private sealed record Flag(Grid Body, TextBlock Text, Polygon Tip, EmberLimitThumb Host);
 

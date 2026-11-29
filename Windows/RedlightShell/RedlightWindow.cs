@@ -675,9 +675,11 @@ internal sealed partial class RedlightWindow : Window
         if (channel == "color" && !palette.HighContrast)
         {
             var visible = (Bool(status, "enabled") || Bool(status, "on")) && !Paused && !Bool(status, "peeking");
-            palette.SetAccent(visible ? value ?? ReadLevel("color") : 100);
-            whitepoint.Repaint();
-            saturation.Repaint();
+            if (palette.SetAccent(visible ? value ?? ReadLevel("color") : 100))
+            {
+                whitepoint.RepaintTint();
+                saturation.RepaintTint();
+            }
         }
     }
 
@@ -706,15 +708,14 @@ internal sealed partial class RedlightWindow : Window
             if (channel == "saturation" && saturationPreviewActive && pending.ContainsKey(SaturationPreviewKey))
                 pending[SaturationPreviewKey] = new SaturationPreviewCommand(value);
         }
-        if (channel == "color")
+        if (channel == "color" && !palette.HighContrast)
         {
-            if (!palette.HighContrast)
+            var visible = (Bool(status, "enabled") || Bool(status, "on")) && !Paused && !Bool(status, "peeking");
+            if (palette.SetAccent(visible ? value : 100))
             {
-                var visible = (Bool(status, "enabled") || Bool(status, "on")) && !Paused && !Bool(status, "peeking");
-                palette.SetAccent(visible ? value : 100);
+                whitepoint.RepaintTint();
+                saturation.RepaintTint();
             }
-            whitepoint.Repaint();
-            saturation.Repaint();
         }
         ScheduleInputWrite();
     }
