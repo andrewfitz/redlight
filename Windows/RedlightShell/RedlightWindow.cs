@@ -592,7 +592,7 @@ internal sealed partial class RedlightWindow : Window
         var canWriteLevels = connected && !capturingAppRuleContext;
         var output = GetLevelOutput();
         bool desktopWideSaturation = Bool(capabilities, "desktopWideColorTransform") && !Bool(capabilities, "saturation");
-        bool canSaturate = canWriteLevels && (output.Saturation.Supported || desktopWideSaturation && output.HasEnabledDisplays);
+        bool canSaturate = canWriteLevels && (output.Saturation.Supported || desktopWideSaturation);
         color.SetAppRuleContext(editingRule?.Name, false);
         whitepoint.SetAppRuleContext(editingRule?.Name, false);
         color.SetValueFormatter(ShellPreferences.UseKelvin ? FormatColorTemperature : null);
