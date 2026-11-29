@@ -12,6 +12,7 @@ internal sealed unsafe class DirectCompositionTint : IDisposable
     private static readonly Guid DCompDevice = new("c37ea93a-e7aa-450d-b16f-9746cb0407f3");
 
     private nint d3d, context, composition;
+    internal string Adapter { get; }
 
     internal DirectCompositionTint(bool useWarp = false)
     {
@@ -24,8 +25,7 @@ internal sealed unsafe class DirectCompositionTint : IDisposable
             nint dxgi = Query(d3d, DxgiDevice);
             try
             {
-                if (!useWarp)
-                    RequireHardwareAdapter(dxgi);
+                Adapter = ReadAdapter(dxgi, requireHardware: !useWarp);
                 Check(DCompositionCreateDevice(dxgi, in DCompDevice, out composition),
                     "Create DirectComposition device");
             }
@@ -152,7 +152,7 @@ internal sealed unsafe class DirectCompositionTint : IDisposable
 
     private static readonly Guid D3DTexture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
 
-    private static void RequireHardwareAdapter(nint dxgi)
+    private static string ReadAdapter(nint dxgi, bool requireHardware)
     {
         nint adapter = 0, adapter1 = 0;
         try
@@ -162,15 +162,27 @@ internal sealed unsafe class DirectCompositionTint : IDisposable
             var description = new AdapterDescription();
             Check(((delegate* unmanaged[Stdcall]<nint, AdapterDescription*, int>)Slot(adapter1, 10))(
                 adapter1, &description), "Get DXGI adapter description");
-            const uint software = 2;
-            if ((description.Flags & software) != 0)
-                throw new COMException("DirectComposition tint requires a hardware DXGI adapter.");
+            string name = new string(description.Name, 0, 128).TrimEnd('\0', ' ');
+            string identity = $"{name} ({description.VendorId:X4}:{description.DeviceId:X4}, flags 0x{description.Flags:X})";
+            if (requireHardware && !IsHardwareAdapter(name, description.VendorId, description.DeviceId, description.Flags))
+                throw new COMException($"The selected DXGI adapter is software or remote: {identity}.");
+            return identity;
         }
         finally
         {
             Release(ref adapter1);
             Release(ref adapter);
         }
+    }
+
+    internal static bool IsHardwareAdapter(string name, uint vendorId, uint deviceId, uint flags)
+    {
+        const uint remoteOrSoftware = 0x3;
+        // The primary Microsoft Basic Render Driver may have attached outputs and omit the SOFTWARE flag.
+        const uint microsoft = 0x1414, basicRender = 0x008C;
+        return (flags & remoteOrSoftware) == 0 && (vendorId != microsoft || deviceId != basicRender) &&
+            !name.StartsWith("Microsoft Basic Render Driver", StringComparison.OrdinalIgnoreCase) &&
+            !name.StartsWith("Microsoft Basic Display Adapter", StringComparison.OrdinalIgnoreCase);
     }
 
     public void Dispose()
@@ -212,8 +224,9 @@ internal sealed unsafe class DirectCompositionTint : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct AdapterDescription
     {
-        private fixed char description[128];
-        private uint vendorId, deviceId, subSysId, revision;
+        internal fixed char Name[128];
+        internal uint VendorId, DeviceId;
+        private uint subSysId, revision;
         private nuint dedicatedVideoMemory, dedicatedSystemMemory, sharedSystemMemory;
         private uint adapterLuidLow;
         private int adapterLuidHigh;

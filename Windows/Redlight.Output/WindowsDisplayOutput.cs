@@ -802,11 +802,13 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                 if (captureError is not null)
                     reportDetail = reportDetail is null ? captureError : reportDetail + " " + captureError;
                 kept.Add(key);
+                string detail = reportDetail ?? (matrixActive
+                    ? "Composited tint and dimming with verified desktop-wide color effect readback."
+                    : "Composited tint and dimming. Tone curve and capture behavior may differ from hardware output.");
+                if (tintBackend == GpuTintBackend)
+                    detail += " DXGI adapter " + gpuTint!.Adapter + ".";
                 updated.Add(Report(screen, matrixRestorePending ? "error" : unsupported is null && captureError is null ? "active" : "partial",
-                    reportDetail ?? (matrixActive
-                        ? "Composited tint and dimming with verified desktop-wide color effect readback."
-                        : "Composited tint and dimming. Tone curve and capture behavior may differ from hardware output."),
-                    matrixActive ? tintBackend + " + " + MatrixBackend : tintBackend, canComposite));
+                    detail, matrixActive ? tintBackend + " + " + MatrixBackend : tintBackend, canComposite));
             }
             catch (Win32Exception error)
             {

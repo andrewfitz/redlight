@@ -13,6 +13,18 @@ if (args is ["--swatch-click-target", var filterProcess])
 DesktopColorTransformTests.Run();
 MonitorColorMatrixTests.Run();
 
+Require(!DirectCompositionTint.IsHardwareAdapter("Microsoft Basic Render Driver", 0x1414, 0x008c, 0),
+    "An unflagged Basic Render adapter must never select the hardware tint.");
+Require(!DirectCompositionTint.IsHardwareAdapter("Unspecified adapter name", 0x1414, 0x008c, 0) &&
+    !DirectCompositionTint.IsHardwareAdapter("Microsoft Basic Display Adapter", 0, 0, 0) &&
+    !DirectCompositionTint.IsHardwareAdapter("Microsoft Basic Render Driver", 0, 0, 0) &&
+    !DirectCompositionTint.IsHardwareAdapter("Software render adapter", 0, 0, 2) &&
+    !DirectCompositionTint.IsHardwareAdapter("Remote adapter", 0, 0, 1),
+    "Software and remote DXGI adapters must use layered fallback.");
+Require(DirectCompositionTint.IsHardwareAdapter("Hardware adapter", 0x1414, 0x008d, 0) &&
+    DirectCompositionTint.IsHardwareAdapter("Hardware adapter", 0x10de, 0x008c, 0),
+    "Hardware tint must not exclude an entire vendor or a device ID belonging to a different vendor.");
+
 foreach (uint connector in new uint[] { 6, 11, 13, 0x80000000 })
     Require(DisplayConfiguration.InternalPanel(connector) == true, $"Built-in connector {connector} was not recognized.");
 foreach (uint connector in new uint[] { 0, 1, 2, 3, 4, 5, 8, 9, 10, 12, 14, 18 })
