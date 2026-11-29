@@ -267,19 +267,46 @@ namespace RedlightAcceptance
         private static bool dragging;
         private static Point dragOrigin;
 
+        [DllImport("user32.dll")]
+        private static extern int GetSystemMetrics(int index);
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int key);
+
+        private static bool LeftButtonDown()
+        {
+            return (GetAsyncKeyState(1) & 0x8000) != 0;
+        }
+
+        private static bool MoveAbsolute(int x, int y)
+        {
+            int left = GetSystemMetrics(76), top = GetSystemMetrics(77);
+            int width = GetSystemMetrics(78), height = GetSystemMetrics(79);
+            if (x < left || y < top || x >= left + width || y >= top + height) return false;
+            // Aim at the pixel center in the 16-bit virtual-desktop coordinate space.
+            uint nx = (uint)(((x - left) * 65536L + 32768) / width);
+            uint ny = (uint)(((y - top) * 65536L + 32768) / height);
+            mouse_event(0x8000 | 0x4000 | 0x2000 | 1, nx, ny, 0, UIntPtr.Zero);
+            return System.Threading.SpinWait.SpinUntil(delegate {
+                Point point;
+                return GetCursorPos(out point) && point.X == x && point.Y == y;
+            }, 200);
+        }
+
         public static bool BeginDrag(uint processId, int x, int y)
         {
             uint owner;
             GetWindowThreadProcessId(HitWindow(x, y), out owner);
-            if (dragging || owner != processId || !GetCursorPos(out dragOrigin) || !SetCursorPos(x, y)) return false;
+            if (dragging || LeftButtonDown() || owner != processId || !GetCursorPos(out dragOrigin) || !MoveAbsolute(x, y)) return false;
             mouse_event(2, 0, 0, 0, UIntPtr.Zero);
             dragging = true;
-            return true;
+            if (System.Threading.SpinWait.SpinUntil(LeftButtonDown, 200)) return true;
+            EndDrag();
+            return false;
         }
 
         public static bool DragTo(int x, int y)
         {
-            return dragging && SetCursorPos(x, y);
+            return dragging && LeftButtonDown() && MoveAbsolute(x, y) && LeftButtonDown();
         }
 
         public static void EndDrag()
@@ -287,7 +314,10 @@ namespace RedlightAcceptance
             if (!dragging) return;
             mouse_event(4, 0, 0, 0, UIntPtr.Zero);
             dragging = false;
-            SetCursorPos(dragOrigin.X, dragOrigin.Y);
+            if (!System.Threading.SpinWait.SpinUntil(delegate { return !LeftButtonDown(); }, 200))
+                throw new InvalidOperationException("The injected left mouse button did not release.");
+            if (!MoveAbsolute(dragOrigin.X, dragOrigin.Y))
+                throw new InvalidOperationException("Windows did not restore the test pointer position.");
         }
 
         public static void PressEscape()
