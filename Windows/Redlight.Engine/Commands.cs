@@ -88,7 +88,11 @@ public sealed partial class ProductEngine
                 if (transition == 0 && command is "color" or "colorKelvin" or "whitepoint" or "step"
                     or "saturation" or "saturationStep" or "displayOverride" or "shortcutStep")
                     fade = null;
-                RefreshCore(wasPreviewing && command is ("limits" or "limitsKelvin") ? 0 : transition);
+                if (command == "adaptive" && formerSettings.Adaptive && !candidate.Adaptive && transition == 0)
+                    fade = null;
+                bool globalLevels = command is "adaptive" or "limits" or "limitsKelvin" or "reset" or "location"
+                    or "wake" or "bedtime" or "learn" or "preset";
+                RefreshCore(wasPreviewing && command is ("limits" or "limitsKelvin") ? 0 : transition, globalLevels);
                 return new(true, SnapshotCore());
             }
             catch (CommandFailure error)
@@ -181,13 +185,23 @@ public sealed partial class ProductEngine
                 var enabled = Switch(args.Value, current.Adaptive);
                 if (enabled == current.Adaptive)
                     return (current, 0);
+                bool freeze = !enabled && fade is { GlobalLevels: true } && !Paused && !Peeking && ActiveRule is null;
+                if (freeze)
+                {
+                    // Freeze the displayed Auto frame. Per-display overrides are independent
+                    // of the global sliders, so sample only channels displaying global output.
+                    var visible = Render(clock.GetTimestamp()).Where(effect => Preference(effect.Key).Enabled).ToArray();
+                    var color = visible.FirstOrDefault(effect => Preference(effect.Key).ColorOverride == null);
+                    var whitepoint = visible.FirstOrDefault(effect => Preference(effect.Key).WhitepointOverride == null);
+                    set = set with { Color = color?.Color ?? set.Color, Whitepoint = whitepoint?.Whitepoint ?? set.Whitepoint };
+                }
                 return (current with
                 {
                     Adaptive = enabled,
                     ActivePreset = enabled ? null : current.ActivePreset,
                     Color = set.Color,
                     Whitepoint = set.Whitepoint
-                }, 2);
+                }, freeze ? 0 : 2);
             }
             case "limits":
             case "limitsKelvin":

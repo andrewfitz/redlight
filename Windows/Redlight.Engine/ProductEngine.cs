@@ -37,7 +37,7 @@ public sealed partial class ProductEngine : IDisposable
     private sealed record LimitPreview(long Timestamp, LearningChannel Channel, int Value);
     private sealed record SaturationPreview(long Timestamp, int Value);
     private sealed record PeekLease(long Timestamp, bool WasPaused);
-    private sealed record Fade(long Timestamp, TimeSpan Duration, DisplayEffect[] From);
+    private sealed record Fade(long Timestamp, TimeSpan Duration, DisplayEffect[] From, bool GlobalLevels);
     private readonly record struct Levels(int Color, int Whitepoint, int Saturation);
 
     public ProductEngine(string settingsDirectory, IDisplayOutput output, IAutoCalculator? auto = null,
@@ -134,7 +134,7 @@ public sealed partial class ProductEngine : IDisposable
                 return;
             TrySave(settings with { LastLatitude = latitude, LastLongitude = longitude });
             InvalidateAuto(resetSunrise: true);
-            RefreshCore(2);
+            RefreshCore(2, globalLevels: true);
         }
     }
 
@@ -186,7 +186,7 @@ public sealed partial class ProductEngine : IDisposable
         }
     }
 
-    private void RefreshCore(double transitionSeconds = 0)
+    private void RefreshCore(double transitionSeconds = 0, bool globalLevels = false)
     {
         var timestamp = clock.GetTimestamp();
         var now = Now;
@@ -242,9 +242,9 @@ public sealed partial class ProductEngine : IDisposable
             var current = Render(timestamp);
             targetEffects = desired;
             fade = transitionSeconds > 0
-                ? new(timestamp, TimeSpan.FromSeconds(transitionSeconds), current)
+                ? new(timestamp, TimeSpan.FromSeconds(transitionSeconds), current, globalLevels)
                 : fade is { } previous
-                    ? new(timestamp, previous.Duration - clock.GetElapsedTime(previous.Timestamp, timestamp), current)
+                    ? new(timestamp, previous.Duration - clock.GetElapsedTime(previous.Timestamp, timestamp), current, previous.GlobalLevels)
                     : null;
         }
         var rendered = Render(timestamp);

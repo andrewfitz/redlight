@@ -346,6 +346,13 @@ static void AutoAndSunrise(string path)
         && automatic.Whitepoint.Set == 63 && automatic.SolarTimeline.Count > 0, "Auto band or location failed.");
     Check(automatic.SolarTimeline.All(point => point.Color == 42 && point.Whitepoint == 63),
         "The solar timeline should carry both Auto channels.");
+    clock.Advance(TimeSpan.FromSeconds(1));
+    engine.Refresh();
+    var midpoint = output.Effects.First();
+    var manual = Send(engine, """{"command":"adaptive","value":false}""");
+    Check(!manual.Fading && midpoint.Color > 42 && midpoint.Color < 100 && manual.Color.Set == midpoint.Color &&
+        manual.Whitepoint.Set == midpoint.Whitepoint, "Manual must freeze the visible mid-fade Auto levels.");
+    Send(engine, """{"command":"adaptive","value":true}""");
     var dimmed = Send(engine, """{"command":"whitepoint","value":57}""");
     Check(dimmed.Whitepoint.Set == 57 && dimmed.SolarTimeline.All(point => point.Whitepoint == 57),
         "Changing the Auto white point should retint the cached solar timeline immediately.");
