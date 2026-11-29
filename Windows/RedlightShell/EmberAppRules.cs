@@ -316,7 +316,7 @@ internal sealed class EmberAppRules : UserControl
         row.Height = 24;
         EmberControls.Column(row, EmberControls.Label(title, palette.Muted, 12), 0);
         var minus = CreateStep("−", "Decrease", -Step, amount > minimum);
-        var value = EmberControls.Label(amount.ToString(signed ? "+0;-0;0" : "0", CultureInfo.InvariantCulture) + "%", palette.Text, 12, true);
+        var value = EmberControls.Label(amount.ToString(signed ? "+0;−0;0" : "0", CultureInfo.InvariantCulture) + "%", palette.Text, 12, true);
         value.Width = 38;
         value.TextAlignment = TextAlignment.Center;
         var plus = CreateStep("+", "Increase", Step, amount < 100);
@@ -487,15 +487,7 @@ internal sealed class EmberAppRules : UserControl
             var min = (int)(Number(band, "min") ?? 0);
             var max = (int)(Number(band, "max") ?? 100);
             var adaptive = Bool(status, "adaptive");
-            var shown = old.Kind switch
-            {
-                "hold" => configured,
-                "shift" when adaptive && min == max => baseline,
-                "shift" when adaptive => Math.Clamp(baseline + configured, Math.Min(min, baseline), Math.Max(max, baseline)),
-                "shift" => Math.Clamp(baseline + configured, 0, 100),
-                _ => baseline,
-            };
-            return kind == "hold" ? shown : adaptive && min == max ? 0 : shown - baseline;
+            return AppRuleAmounts.Convert(old.Kind, kind, configured, baseline, adaptive, min, max);
         }
 
         var saturation = DisplaySaturation(old);

@@ -24,3 +24,14 @@ if (!EmberSliderMath.ResolvePinned(50, 2, false) || EmberSliderMath.ResolvePinne
     || !EmberSliderMath.ResolvePinned(2, -2, false) || EmberSliderMath.ResolvePinned(98, 2, true))
     throw new InvalidOperationException("Pinned flag did not hand over to the movable limit.");
 Console.WriteLine("Ember slider pointer, pin and keyboard checks passed.");
+
+Equal(AppRuleAmounts.Convert("hold", "shift", 95, 60, true, 40, 75), 15);
+Equal(AppRuleAmounts.Convert("hold", "shift", 10, 60, true, 40, 75), -20);
+Equal(AppRuleAmounts.Convert("hold", "shift", 85, 90, true, 40, 75), -5);
+Equal(AppRuleAmounts.Convert("hold", "shift", 95, 90, true, 40, 75), 0);
+Equal(AppRuleAmounts.Convert("hold", "shift", 95, 60, true, 50, 50), 0);
+Equal(AppRuleAmounts.Convert("hold", "shift", 95, 60, false, 40, 75), 35);
+Equal(AppRuleAmounts.Convert("shift", "hold", 35, 60, true, 40, 75), 75);
+Equal(AppRuleAmounts.Convert("shift", "hold", 35, 60, true, 50, 50), 60);
+Equal(AppRuleAmounts.Convert("pause", "hold", 0, 60, true, 40, 75), 60);
+Console.WriteLine("Per-app Hold and Shift conversion checks passed.");

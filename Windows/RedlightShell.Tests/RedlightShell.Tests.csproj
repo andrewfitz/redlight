@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../RedlightShell/AppRuleAmounts.cs" Link="AppRuleAmounts.cs" />
     <Compile Include="../RedlightShell/EmberSliderMath.cs" Link="EmberSliderMath.cs" />
   </ItemGroup>
 </Project>
