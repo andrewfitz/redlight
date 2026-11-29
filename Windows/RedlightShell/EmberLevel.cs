@@ -513,12 +513,13 @@ internal sealed class EmberLevel : StackPanel
         if (!flagMoved && Math.Abs(distance) < 2) return;
         flagMoved = true;
         var handleX = LimitX(dragFrom) + distance;
-        if (low == high) dragUpper = EmberSliderMath.ResolvePinned(low, handleX - LimitX(low), dragUpper);
         var proposed = EmberSliderMath.PointerValue(handleX, flags.ActualWidth, distance < 0, distance > 0);
-        var next = ClampLimit(dragUpper, proposed);
-        if (next == (dragUpper ? high : low)) return;
-        SetLocalLimit(dragUpper, next);
-        Preview(next);
+        var next = EmberSliderMath.DragLimit(low, high, dragUpper, proposed);
+        dragUpper = next.Upper;
+        if (next.Low == low && next.High == high) return;
+        low = next.Low;
+        high = next.High;
+        Preview(dragUpper ? high : low);
     }
 
     private void FinishFlag(bool canceled)

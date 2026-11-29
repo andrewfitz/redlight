@@ -41,6 +41,30 @@ internal static class EmberSliderMath
         return Percent(edited);
     }
 
+    internal static (double Low, double High, bool Upper) DragLimit(
+        double low, double high, bool upper, double proposed)
+    {
+        if (low == high) upper = ResolvePinned(low, proposed - low, upper);
+        var value = Limit(upper, proposed, low, high);
+        if (upper) high = value;
+        else low = value;
+
+        // A coalesced move can cross the entire pin in one sample. Consume the
+        // rest of the movement immediately, even when the pointer stops there.
+        if (low == high)
+        {
+            var nextUpper = ResolvePinned(low, proposed - low, upper);
+            if (nextUpper != upper)
+            {
+                upper = nextUpper;
+                var reopened = Limit(upper, proposed, low, high);
+                if (upper) high = reopened;
+                else low = reopened;
+            }
+        }
+        return (low, high, upper);
+    }
+
     internal static bool ResolvePinned(double pin, double delta, bool upper)
     {
         if (delta == 0) return upper;

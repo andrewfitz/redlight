@@ -31,6 +31,13 @@ Equal(EmberSliderMath.Limit(false, 48, 49, 50, step: true), 45);
 if (!EmberSliderMath.ResolvePinned(50, 2, false) || EmberSliderMath.ResolvePinned(50, -2, true)
     || !EmberSliderMath.ResolvePinned(2, -2, false) || EmberSliderMath.ResolvePinned(98, 2, true))
     throw new InvalidOperationException("Pinned flag did not hand over to the movable limit.");
+// The OS may coalesce a fast sweep into one move. A stationary pointer at
+// the far side must already have reopened the opposite bound.
+if (EmberSliderMath.DragLimit(35, 75, false, 89) != (75, 89, true) ||
+    EmberSliderMath.DragLimit(75, 89, true, 0) != (0, 75, false) ||
+    EmberSliderMath.DragLimit(35, 75, false, 76) != (75, 75, true) ||
+    EmberSliderMath.DragLimit(75, 75, true, 73) != (75, 75, false))
+    throw new InvalidOperationException("A single pointer move did not consume the crossing.");
 Console.WriteLine("Ember slider pointer, pin and keyboard checks passed.");
 
 Equal(AppRuleAmounts.Convert("hold", "shift", 95, 60, true, 40, 75), 15);
