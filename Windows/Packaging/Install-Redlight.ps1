@@ -173,8 +173,10 @@ function Move-SetupDirectory([string]$From, [string]$To) {
             return
         }
         catch {
-            if ($attempt -eq 19 -or ($_.Exception.InnerException -isnot [IO.IOException] -and
-                    $_.Exception.InnerException -isnot [UnauthorizedAccessException])) { throw }
+            $cause = $_.Exception.GetBaseException()
+            if ($attempt -eq 19 -or ($cause -isnot [IO.IOException] -and
+                    $cause -isnot [UnauthorizedAccessException])) { throw }
+            if ($From -eq $destination) { Stop-StreamDeckCli }
             Start-Sleep -Milliseconds 100
         }
     }
