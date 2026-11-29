@@ -58,6 +58,22 @@ The HDR run exercises warmth, dimming, desaturation and inversion independently 
 
 If the test fails and a generated profile is still active, leave the tested monitor connected, quit the packaged Redlight instance, and run `redlight.exe restore-hdr` from the extracted package directory retained with the evidence. Recheck the profile list and panel baseline before reopening Redlight or rerunning the test.
 
+### HDR fallback without profile changes
+
+For an HDR display that lacks MHC2 support or uses system-wide color profiles, run `Auto` to test the fallback selected by the packaged app. Use `ScRgb` if the test must require the DirectComposition scRGB renderer.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -HdrDisplay '\\.\DISPLAY1' -HdrFallback Auto -ObserveHdr
+```
+
+Use `Layered` on any eligible HDR display to request the layered renderer explicitly. Use that route if `Auto` reports that it could activate hardware calibration. These modes use the same monitor selection and optional PQ reference as the HDR calibration test. Leave your Windows profile settings as they are.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -HdrDisplay '\\.\DISPLAY1' -HdrFallback Layered -ObserveHdr
+```
+
+The fallback check exercises warm tint and dimming, verifies the active renderer on the selected display, and checks Pause, Peek, Off, display disable and Quit. It checks Windows SDR and HDR profile associations and defaults in both scopes for every active display. The report identifies `scRGB` or `layered` for each active phase. Add `-ObserveHdr` to record whether you can see those changes and the restoration on the reference pattern.
+
 ## Opt-in physical CI
 
 The **Windows physical qualification** workflow runs by manual dispatch on a dedicated, operator-controlled physical AMD64 Windows 11 24H2 or newer PC. Use the dedicated `redlight-physical` runner label, or set `REDLIGHT_PHYSICAL_RUNNER_LABEL` to a site-specific label. GitHub requires the workflow file on the repository's default branch before dispatch is available. Dispatch targets the default branch unless the repository variable `REDLIGHT_PHYSICAL_BRANCH` names a trusted port branch.
