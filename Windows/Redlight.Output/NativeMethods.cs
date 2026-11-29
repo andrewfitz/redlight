@@ -8,6 +8,7 @@ internal static class NativeMethods
     internal const uint WmEraseBackground = 0x0014;
     internal const uint WmSettingChange = 0x001A;
     internal const uint WmDisplayChange = 0x007E;
+    internal const uint WmNcHitTest = 0x0084;
     internal const uint WmMouseActivate = 0x0021;
     internal const uint WmTimer = 0x0113;
     internal const uint WmDeviceChange = 0x0219;
@@ -21,6 +22,9 @@ internal static class NativeMethods
     internal const uint CheckWindowOrder = 0x8005;
     internal const uint Popup = 0x80000000;
     internal const uint OverlayStyle = 0x00080000 | 0x00000020 | 0x00000008 | 0x00000080 | 0x08000000;
+    internal const int SmRemoteSession = 0x1000;
+    internal const int SmRemoteControl = 0x2001;
+    internal const uint NoRedirectionBitmap = 0x00200000;
     internal const uint ShowWithoutActivating = 0x0040 | 0x0010 | 0x0200;
     internal static readonly nint Topmost = -1;
 
@@ -110,6 +114,13 @@ internal static class NativeMethods
 
     [DllImport("kernel32.dll", EntryPoint = "GetModuleHandleW")]
     internal static extern nint GetModuleHandle(nint name);
+
+    [DllImport("user32.dll")]
+    internal static extern int GetSystemMetrics(int index);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool ValidateRect(nint window, nint rect);
 
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern nint SetThreadDpiAwarenessContext(nint context);

@@ -15,6 +15,8 @@ public sealed record DisplayOutputReport(string Key, string State, string Backen
 public sealed class WindowsDisplayOutput : IDisplayOutput
 {
     private const string Backend = "Win32 layered overlay";
+    internal const string GpuTintBackend = "DirectComposition tint overlay";
+    private const string GpuTintOptIn = "REDLIGHT_WINDOWS_GPU_TINT";
     private const string GammaBackend = "Windows SDR gamma ramp";
     private const string MatrixBackend = "Windows desktop-wide color transform";
     private const string CompositorBackend = "Windows per-display compositor";
@@ -39,6 +41,10 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private readonly DisplayColorProfiles profiles = new();
     private readonly Dictionary<string, Rect> compositors = new(StringComparer.OrdinalIgnoreCase);
     private readonly bool forceOverlay = Environment.GetEnvironmentVariable(ForceLayeredOverlay) == "1";
+    private readonly Func<DirectCompositionTint>? createTestTint;
+    private readonly bool gpuTintEnabled = Environment.GetEnvironmentVariable(GpuTintOptIn) == "1";
+    private DirectCompositionTint? gpuTint;
+    private string? gpuTintFailure;
     private NativeGammaOutput? gamma;
     private DesktopColorTransform? matrix;
     private WindowsDesktopColorTransform? matrixNative;
@@ -59,9 +65,11 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
 
     private sealed record Screen(DisplayDescriptor Descriptor, string Source, Rect Bounds, bool Shared, bool Sdr);
     private sealed record OutputRequest(Action Work, TaskCompletionSource Completion);
-    private sealed class Overlay(nint handle)
+    private sealed class Overlay(nint handle, bool gpu)
     {
         internal nint Handle { get; } = handle;
+        internal bool Gpu { get; } = gpu;
+        internal DirectCompositionTint.Surface? Composition { get; set; }
         internal bool RequestedExclusion { get; set; }
         internal string? CaptureError { get; set; }
         internal OverlayTint Tint { get; set; }
@@ -70,7 +78,14 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
 
     public WindowsDisplayOutput(bool? preferSdrGamma = null, bool? allowDesktopColorTransform = null,
         bool? useMonitorCompositor = null, bool excludeCompositorFromCapture = false)
+        : this(preferSdrGamma, allowDesktopColorTransform, useMonitorCompositor, excludeCompositorFromCapture, null)
     {
+    }
+
+    internal WindowsDisplayOutput(bool? preferSdrGamma, bool? allowDesktopColorTransform, bool? useMonitorCompositor,
+        bool excludeCompositorFromCapture, Func<DirectCompositionTint>? createTestTint)
+    {
+        this.createTestTint = createTestTint;
         this.preferSdrGamma = preferSdrGamma ?? (Environment.GetEnvironmentVariable(NativeGammaOutput.OptInVariable) == "1");
         this.allowDesktopColorTransform = allowDesktopColorTransform ?? (Environment.GetEnvironmentVariable(MatrixOptIn) == "1");
         this.useMonitorCompositor = useMonitorCompositor;
@@ -92,9 +107,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         get
         {
             var current = GetReports();
-            return current.Any(report => report.Backend == CompositorBackend)
+            return current.Any(report => report.Backend is CompositorBackend or GpuTintBackend)
                 && current.All(report => report.State == "inactive" ||
-                    report is { State: "active", Backend: CompositorBackend });
+                    report is { State: "active", Backend: CompositorBackend or GpuTintBackend });
         }
     }
     public event Action? DisplaysChanged;
@@ -260,6 +275,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             StopWindowOrderWatch();
             foreach (string key in overlays.Keys.ToArray())
                 Close(key);
+            gpuTint?.Dispose();
             ShutdownNativeBackends();
             if (watcher != 0)
                 DestroyWindow(watcher);
@@ -387,6 +403,13 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                     return 1;
                 case WmMouseActivate:
                     return 3; // MA_NOACTIVATE
+                case WmNcHitTest when surfaces.TryGetValue(window, out var overlay) && overlay.Gpu:
+                    return -1; // HTTRANSPARENT
+                case WmPaint when surfaces.TryGetValue(window, out var overlay) && overlay.Gpu:
+                    ValidateRect(window, 0);
+                    if (gpuTintFailure is null && gpuTint?.IsValid() == false)
+                        DisableGpuTint("Windows lost the DirectComposition tint device.");
+                    return 0;
                 case WmPaint when surfaces.TryGetValue(window, out var overlay):
                     PaintOverlay(overlay);
                     return 0;
@@ -773,7 +796,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
 
             try
             {
-                string? captureError = Show(screen, tint);
+                string? captureError = Show(screen, tint, out string tintBackend);
+                if (gpuTintFailure is { } fallback && tintBackend == Backend)
+                    reportDetail = (reportDetail is null ? "" : reportDetail + " ") + "DirectComposition tint fallback. " + fallback;
                 if (captureError is not null)
                     reportDetail = reportDetail is null ? captureError : reportDetail + " " + captureError;
                 kept.Add(key);
@@ -781,7 +806,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                     reportDetail ?? (matrixActive
                         ? "Composited tint and dimming with verified desktop-wide color effect readback."
                         : "Composited tint and dimming. Tone curve and capture behavior may differ from hardware output."),
-                    matrixActive ? Backend + " + " + MatrixBackend : Backend, canComposite));
+                    matrixActive ? tintBackend + " + " + MatrixBackend : tintBackend, canComposite));
             }
             catch (Win32Exception error)
             {
@@ -806,6 +831,11 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         {
             if (!keptCompositors.Contains(source))
                 CloseCompositor(source);
+        }
+        if (gpuTintFailure is not null && !overlays.Values.Any(overlay => overlay.Gpu))
+        {
+            gpuTint?.Dispose();
+            gpuTint = null;
         }
         UpdateWindowOrderWatch();
         Volatile.Write(ref compositorAvailable, updated.Any(report => report.SupportsSaturation));
@@ -839,26 +869,67 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             compositor!.Close(source);
     }
 
-    private string? Show(Screen screen, OverlayTint tint)
+    private string? Show(Screen screen, OverlayTint tint, out string backend)
+    {
+        string key = screen.Descriptor.Key;
+        bool useGpu = !forceOverlay && gpuTintFailure is null && (createTestTint is not null ||
+            (gpuTintEnabled && screen.Sdr && GetSystemMetrics(SmRemoteSession) == 0 && GetSystemMetrics(SmRemoteControl) == 0));
+        if (overlays.TryGetValue(key, out var existing) && existing.Gpu != useGpu)
+            Close(key);
+
+        if (useGpu)
+        {
+            try
+            {
+                gpuTint ??= createTestTint?.Invoke() ?? new DirectCompositionTint();
+                string? captureError = PresentTint(screen, tint, useGpu: true);
+                if (captureError is null)
+                {
+                    backend = GpuTintBackend;
+                    return null;
+                }
+                DisableGpuTint(captureError);
+            }
+            catch (Exception error) when (error is COMException or Win32Exception or DllNotFoundException or EntryPointNotFoundException)
+            {
+                DisableGpuTint(error.Message);
+            }
+            Close(key);
+        }
+
+        backend = Backend;
+        return PresentTint(screen, tint, useGpu: false);
+    }
+
+    private void DisableGpuTint(string detail)
+    {
+        gpuTintFailure = detail;
+        System.Diagnostics.Trace.TraceWarning("DirectComposition tint fallback. " + detail);
+        ScheduleRefresh();
+    }
+
+    private string? PresentTint(Screen screen, OverlayTint tint, bool useGpu)
     {
         string key = screen.Descriptor.Key;
         Rect bounds = screen.Bounds;
         bool created = !overlays.TryGetValue(key, out var overlay);
         if (overlay is null)
         {
-            nint handle = CreateWindowEx(OverlayStyle, windowClass, "Redlight display tint", Popup,
+            uint style = OverlayStyle | (useGpu ? NoRedirectionBitmap : 0);
+            nint handle = CreateWindowEx(style, windowClass, "Redlight display tint", Popup,
                 bounds.Left, bounds.Top, bounds.Width, bounds.Height, 0, 0, instance, 0);
             if (handle == 0)
                 throw NativeError("CreateWindowEx");
-            overlay = new Overlay(handle);
+            overlay = new Overlay(handle, useGpu);
             overlays.Add(key, overlay);
             surfaces.Add(handle, overlay);
         }
 
         bool moved = created || overlay.Bounds != bounds;
         bool recolored = created || overlay.Tint.ColorRef != tint.ColorRef;
-        if ((created || overlay.Tint.Alpha != tint.Alpha) &&
-            !SetLayeredWindowAttributes(overlay.Handle, 0, tint.Alpha, 2))
+        bool alphaChanged = created || overlay.Tint.Alpha != tint.Alpha;
+        if ((created || (!useGpu && alphaChanged)) &&
+            !SetLayeredWindowAttributes(overlay.Handle, 0, useGpu ? byte.MaxValue : tint.Alpha, 2))
             throw NativeError("SetLayeredWindowAttributes");
 
         if (overlay.RequestedExclusion != excludeCompositorFromCapture)
@@ -867,13 +938,20 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             overlay.RequestedExclusion = excludeCompositorFromCapture;
         }
 
+        if (useGpu)
+        {
+            if (overlay.CaptureError is not null)
+                return overlay.CaptureError;
+            overlay.Composition ??= gpuTint!.Create(overlay.Handle);
+            overlay.Composition.Update(bounds, tint, moved, recolored, alphaChanged);
+        }
         overlay.Tint = tint;
         overlay.Bounds = bounds;
         if (moved && !SetWindowPos(overlay.Handle, Topmost, bounds.Left, bounds.Top,
             bounds.Width, bounds.Height, ShowWithoutActivating))
             throw NativeError("SetWindowPos");
 
-        if (moved || recolored)
+        if (!useGpu && (moved || recolored))
         {
             InvalidateRect(overlay.Handle, 0, false);
             UpdateWindow(overlay.Handle);
@@ -898,6 +976,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             return;
         surfaces.Remove(overlay.Handle);
         DestroyWindow(overlay.Handle);
+        overlay.Composition?.Dispose();
     }
 
     private static Win32Exception NativeError(string operation)
