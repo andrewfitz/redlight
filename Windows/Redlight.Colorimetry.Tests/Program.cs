@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Redlight.Colorimetry;
@@ -32,6 +33,39 @@ invalid[16] = (byte)'C';
 Require(KelvinScale.FromIcc(invalid) is null, "Non-RGB profile");
 Require(new DisplayColorProfiles().Get(@"\\.\DISPLAY65535") is null, "Missing display");
 Console.WriteLine("Colorimetry references and invalid inputs passed.");
+
+if (args.Length > 1 && args[0] == "--inventory-benchmark")
+{
+    Require(OperatingSystem.IsWindows(), "The DXGI inventory benchmark requires Windows.");
+    string[] names = args[1..].Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    var profiles = new DisplayColorProfiles();
+    var batchedDescriptions = DxgiDisplay.ReadOutputs(names.ToHashSet(StringComparer.OrdinalIgnoreCase));
+    foreach (string name in names)
+    {
+        var single = DxgiDisplay.Find(name);
+        Require(single is not null && batchedDescriptions.TryGetValue(name, out var batched) && single == batched,
+            $"The batched DXGI metadata differs or is unavailable for {name}.");
+    }
+
+    var batchedScales = profiles.GetForDisplays(names);
+    foreach (string name in names)
+        Require(ReferenceEquals(batchedScales[name], profiles.Get(name)), $"The profile cache differed for {name}.");
+
+    const int iterations = 100;
+    var clock = Stopwatch.StartNew();
+    for (int iteration = 0; iteration < iterations; iteration++)
+    {
+        foreach (string name in names)
+            profiles.Get(name);
+    }
+    var individual = clock.Elapsed;
+    clock.Restart();
+    for (int iteration = 0; iteration < iterations; iteration++)
+        profiles.GetForDisplays(names);
+    Console.WriteLine($"{iterations} warm inventories of {names.Length} DXGI outputs: " +
+        $"individual {individual.TotalMilliseconds:F2} ms, batched {clock.Elapsed.TotalMilliseconds:F2} ms.");
+    return;
+}
 
 if (args.Length > 0)
 {

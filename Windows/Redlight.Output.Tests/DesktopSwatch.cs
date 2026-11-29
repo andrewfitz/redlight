@@ -14,10 +14,13 @@ internal sealed class DesktopSwatch : IDisposable
     private readonly nint instance = GetModuleHandle(0);
     private readonly nint previousDpiContext;
     private readonly nint window;
+    private readonly int originX, originY;
     private uint color = 0xffffff;
 
-    internal DesktopSwatch(bool startOffscreen = false)
+    internal DesktopSwatch(bool startOffscreen = false, int originX = Origin, int originY = Origin)
     {
+        this.originX = originX;
+        this.originY = originY;
         procedure = WindowProc;
         previousDpiContext = SetThreadDpiAwarenessContext(-4);
         if (previousDpiContext == 0)
@@ -29,10 +32,10 @@ internal sealed class DesktopSwatch : IDisposable
         if (RegisterClass(in registration) == 0)
             throw new InvalidOperationException("The white patch could not register a window.");
         const uint showWithoutFocus = 0x08000080;
-        int x = startOffscreen ? -30000 : Origin;
+        int x = startOffscreen ? -30000 : originX;
         window = CreateWindowEx(showWithoutFocus, name, "Redlight output white patch", Popup,
-            x, Origin, Size, Size, 0, 0, instance, 0);
-        if (window == 0 || !SetWindowPos(window, Topmost, x, Origin, Size, Size, ShowWithoutActivating))
+            x, originY, Size, Size, 0, 0, instance, 0);
+        if (window == 0 || !SetWindowPos(window, Topmost, x, originY, Size, Size, ShowWithoutActivating))
         {
             Dispose();
             throw new InvalidOperationException("The white patch could not be shown.");
@@ -54,7 +57,7 @@ internal sealed class DesktopSwatch : IDisposable
                     title.ToString() != filterTitle)
                     continue;
                 const uint noActivateOrReorder = 0x0014;
-                if (!SetWindowPos(window, 0, Origin, Origin, Size, Size, noActivateOrReorder))
+                if (!SetWindowPos(window, 0, originX, originY, Size, Size, noActivateOrReorder))
                     throw new InvalidOperationException("The offscreen swatch could not move into the sample.");
                 return;
             }
@@ -99,7 +102,7 @@ internal sealed class DesktopSwatch : IDisposable
         throw new InvalidOperationException($"Desktop capture did not show the expected effect. Last COLORREF was 0x{pixel:X8}.");
     }
 
-    private static uint Capture()
+    private uint Capture()
     {
         nint desktop = GetDC(0);
         nint copy = CreateCompatibleDC(desktop);
@@ -108,8 +111,8 @@ internal sealed class DesktopSwatch : IDisposable
         try
         {
             const uint captureLayeredWindows = 0x40CC0020;
-            int point = Origin + Size / 2;
-            if (!BitBlt(copy, 0, 0, 1, 1, desktop, point, point, captureLayeredWindows))
+            int x = originX + Size / 2, y = originY + Size / 2;
+            if (!BitBlt(copy, 0, 0, 1, 1, desktop, x, y, captureLayeredWindows))
                 throw new InvalidOperationException("CAPTUREBLT could not sample the white patch.");
             return GetPixel(copy, 0, 0);
         }

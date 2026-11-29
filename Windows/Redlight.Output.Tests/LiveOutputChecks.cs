@@ -1,13 +1,15 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using Redlight.Engine;
 using Redlight.MonitorEffects;
 using Redlight.Output;
+using static Redlight.Output.NativeMethods;
 
 [SupportedOSPlatform("windows10.0.15063")]
 internal static class LiveOutputChecks
 {
-    internal static void Run(bool useCompositor, bool testCaptureExclusion)
+    internal static void Run(bool useCompositor, bool testCaptureExclusion, bool testMultipleDisplays)
     {
         using var swatch = new DesktopSwatch();
         Require(swatch.WaitFor(pixel => pixel == 0xffffff) == 0xffffff, "The baseline white patch was obscured.");
@@ -64,6 +66,12 @@ internal static class LiveOutputChecks
             "Identical requests unexpectedly changed the native output.");
         Console.WriteLine($"{report.Backend}: 25,000 identical requests in {clock.Elapsed.TotalMilliseconds:F2} ms.");
 
+        if (testMultipleDisplays)
+        {
+            Require(useCompositor, "The multiple display test requires --compositor.");
+            VerifySharedRefresh(output, swatch, active[0]);
+        }
+
         if (testCaptureExclusion)
         {
             output.Configure(false, false, useCompositor, excludeCompositorFromCapture: true);
@@ -117,6 +125,46 @@ internal static class LiveOutputChecks
             return;
         }
         throw new InvalidOperationException("The adapter accepted an effect after disposal.");
+    }
+
+    private static void VerifySharedRefresh(WindowsDisplayOutput output, DesktopSwatch primary, DisplayEffect first)
+    {
+        var displays = output.GetDisplays();
+        Require(displays.Count == 2, "Use Extend mode with two SDR displays for --multi-monitor.");
+        var secondary = displays.Single(display => !display.Primary);
+        var bounds = new List<Rect>();
+        MonitorProcedure callback = (handle, _, _, _) =>
+        {
+            var info = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
+            if (GetMonitorInfo(handle, ref info) && (info.Flags & 1) == 0)
+                bounds.Add(info.Bounds);
+            return 1;
+        };
+        Require(EnumDisplayMonitors(0, 0, callback, 0) && bounds.Count == 1,
+            "The physical bounds of the secondary display could not be resolved.");
+        using var secondSwatch = new DesktopSwatch(originX: bounds[0].Left + 48, originY: bounds[0].Top + 48);
+        secondSwatch.WaitFor(pixel => pixel == 0xffffff);
+
+        DisplayEffect second = new(secondary.Key, true, 45, 73, 65, false);
+        var coefficients = new float[MonitorColorMatrix.CoefficientCount];
+        MonitorColorMatrix.Write(second, coefficients);
+        output.Apply([first, second]);
+        Require(output.GetReports().Count(report => report.State == "active" &&
+            report.Backend == "Windows per-display compositor") == 2, "Both displays require an active compositor.");
+        const uint changed = 0x00dca050;
+        secondSwatch.SetColor(changed);
+        secondSwatch.WaitFor(pixel => MatchesMatrix(pixel, changed, coefficients));
+
+        output.Apply([second]);
+        primary.WaitFor(pixel => pixel == 0xffffff);
+        secondSwatch.SetColor(0);
+        secondSwatch.WaitFor(pixel => pixel == 0);
+        secondSwatch.SetColor(0xffffff);
+        secondSwatch.WaitFor(pixel => MatchesMatrix(pixel, 0xffffff, coefficients));
+
+        output.Apply([first]);
+        secondSwatch.WaitFor(pixel => pixel == 0xffffff);
+        Console.WriteLine("The second compositor kept refreshing after the first closed and restored its source on removal.");
     }
 
     private static void Require(bool result, string message)

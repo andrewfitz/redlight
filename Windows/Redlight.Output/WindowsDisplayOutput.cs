@@ -606,14 +606,15 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             throw callbackError ?? NativeError("EnumDisplayMonitors");
 
         // A shared or overlapping desktop region cannot display independent effects.
-        return output.Select(screen => screen with
+        var classified = output.Select(screen => screen with
+        {
+            Shared = screen.Shared || output.Any(other => !ReferenceEquals(screen, other) &&
+                (Overlap(screen.Bounds, other.Bounds) || screen.Descriptor.Key == other.Descriptor.Key))
+        }).ToArray();
+        var scales = profiles.GetForDisplays(classified.Where(screen => !screen.Shared).Select(screen => screen.Source));
+        return classified.Select(screen =>
             {
-                Shared = screen.Shared || output.Any(other => !ReferenceEquals(screen, other) &&
-                    (Overlap(screen.Bounds, other.Bounds) || screen.Descriptor.Key == other.Descriptor.Key))
-            })
-            .Select(screen =>
-            {
-                var scale = screen.Shared ? null : profiles.Get(screen.Source);
+                var scale = screen.Shared ? null : scales.GetValueOrDefault(screen.Source);
                 return scale is null ? screen : screen with
                 {
                     Descriptor = screen.Descriptor with { Kelvins = scale.Kelvins, KelvinSource = scale.Source }

@@ -15,9 +15,35 @@ internal static unsafe class DxgiDisplay
 
     internal static Description? Find(string deviceName)
     {
+        Description? match = null;
+        Scan((name, description) =>
+        {
+            if (!StringComparer.OrdinalIgnoreCase.Equals(name, deviceName))
+                return false;
+            match = description;
+            return true;
+        });
+        return match;
+    }
+
+    internal static Dictionary<string, Description> ReadOutputs(HashSet<string> devices)
+    {
+        var outputs = new Dictionary<string, Description>(devices.Count, StringComparer.OrdinalIgnoreCase);
+        if (devices.Count != 0)
+            Scan((name, description) =>
+            {
+                if (devices.Contains(name))
+                    outputs.TryAdd(name, description);
+                return outputs.Count == devices.Count;
+            });
+        return outputs;
+    }
+
+    private static void Scan(Func<string, Description, bool> stopAfterOutput)
+    {
         var id = FactoryId;
         if (CreateDXGIFactory(ref id, out var factory) < 0)
-            return null;
+            return;
 
         try
         {
@@ -29,8 +55,8 @@ internal static unsafe class DxgiDisplay
                     {
                         try
                         {
-                            if (Describe(output, deviceName) is { } result)
-                                return result;
+                            if (Describe(output) is { } result && stopAfterOutput(result.Name, result.Value))
+                                return;
                         }
                         finally
                         {
@@ -43,8 +69,6 @@ internal static unsafe class DxgiDisplay
                     Release(adapter);
                 }
             }
-
-            return null;
         }
         finally
         {
@@ -68,7 +92,7 @@ internal static unsafe class DxgiDisplay
         return status >= 0 && result != 0;
     }
 
-    private static Description? Describe(nint output, string deviceName)
+    private static (string Name, Description Value)? Describe(nint output)
     {
         nint output6;
         var id = Output6Id;
@@ -80,12 +104,11 @@ internal static unsafe class DxgiDisplay
         {
             OutputDesc1 desc;
             var getDesc = (delegate* unmanaged[Stdcall]<nint, OutputDesc1*, int>)Method(output6, GetDesc1Slot);
-            if (getDesc(output6, &desc) < 0 || desc.Attached == 0 ||
-                !string.Equals(deviceName, new string(desc.DeviceName), StringComparison.OrdinalIgnoreCase))
+            if (getDesc(output6, &desc) < 0 || desc.Attached == 0)
                 return null;
 
-            return new(new(new(desc.Red[0], desc.Red[1]), new(desc.Green[0], desc.Green[1]),
-                new(desc.Blue[0], desc.Blue[1]), new(desc.White[0], desc.White[1])), desc.ColorSpace == SdrRgb);
+            return (new string(desc.DeviceName), new(new(new(desc.Red[0], desc.Red[1]), new(desc.Green[0], desc.Green[1]),
+                new(desc.Blue[0], desc.Blue[1]), new(desc.White[0], desc.White[1])), desc.ColorSpace == SdrRgb));
         }
         finally
         {

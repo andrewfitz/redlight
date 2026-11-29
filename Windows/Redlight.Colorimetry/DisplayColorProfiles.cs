@@ -16,27 +16,52 @@ public sealed class DisplayColorProfiles
             return dxgi is null ? null : KelvinScale.FromChromaticities(dxgi);
 
         lock (gate)
+            return ReadScale(gdiDeviceName, DxgiDisplay.Find(gdiDeviceName), dxgi);
+    }
+
+    /// <summary>Looks up scales from one DXGI inventory snapshot for a set of display sources.</summary>
+    public IReadOnlyDictionary<string, KelvinScale?> GetForDisplays(IEnumerable<string> gdiDeviceNames)
+    {
+        ArgumentNullException.ThrowIfNull(gdiDeviceNames);
+        var devices = gdiDeviceNames.Where(name => !string.IsNullOrWhiteSpace(name))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var scales = new Dictionary<string, KelvinScale?>(devices.Count, StringComparer.OrdinalIgnoreCase);
+        if (!OperatingSystem.IsWindows() || devices.Count == 0)
+            return scales;
+
+        lock (gate)
         {
-            var output = DxgiDisplay.Find(gdiDeviceName);
-            if (output is { Sdr: false })
+            var outputs = DxgiDisplay.ReadOutputs(devices);
+            foreach (string device in devices)
             {
-                cache.Remove(gdiDeviceName);
-                return null;
+                DxgiDisplay.Description? output = outputs.TryGetValue(device, out var physical) ? physical : null;
+                scales.Add(device, ReadScale(device, output));
             }
-
-            // DXGI can return synthetic sRGB primaries for missing or invalid EDID.
-            // There is no flag to distinguish those from identical measured primaries.
-            dxgi ??= output is { } available && !available.Colors.IsDefaultSrgb() ? available.Colors : null;
-            var profile = FindProfile(gdiDeviceName);
-            if (cache.TryGetValue(gdiDeviceName, out var cached) && cached.Profile == profile && cached.Dxgi == dxgi)
-                return cached.Scale;
-
-            var scale = profile is null ? null : ReadProfile(profile);
-            if (scale is null && dxgi is not null)
-                scale = KelvinScale.FromChromaticities(dxgi);
-            cache[gdiDeviceName] = new(profile, dxgi, scale);
-            return scale;
         }
+        return scales;
+    }
+
+    private KelvinScale? ReadScale(string gdiDeviceName, DxgiDisplay.Description? output,
+        DisplayChromaticities? dxgi = null)
+    {
+        if (output is { Sdr: false })
+        {
+            cache.Remove(gdiDeviceName);
+            return null;
+        }
+
+        // DXGI can return synthetic sRGB primaries for missing or invalid EDID.
+        // There is no flag to distinguish those from identical measured primaries.
+        dxgi ??= output is { } available && !available.Colors.IsDefaultSrgb() ? available.Colors : null;
+        var profile = FindProfile(gdiDeviceName);
+        if (cache.TryGetValue(gdiDeviceName, out var cached) && cached.Profile == profile && cached.Dxgi == dxgi)
+            return cached.Scale;
+
+        var scale = profile is null ? null : ReadProfile(profile);
+        if (scale is null && dxgi is not null)
+            scale = KelvinScale.FromChromaticities(dxgi);
+        cache[gdiDeviceName] = new(profile, dxgi, scale);
+        return scale;
     }
 
     /// <summary>Observes Windows color-profile association changes. The callback runs off the UI thread.</summary>

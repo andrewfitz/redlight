@@ -15,6 +15,7 @@ public sealed class MonitorColorOutput : IDisposable
     private const uint Popup = 0x80000000;
     private const uint VisibleChild = 0x50000000;
     private const uint ShowWithoutActivating = 0x0050;
+    private static readonly nint MessageOnlyWindow = -3; // HWND_MESSAGE
     private const uint AlphaBlend = 2;
     private const uint ReceivesInput = 6;
     private const uint WmTimer = 0x0113;
@@ -23,11 +24,12 @@ public sealed class MonitorColorOutput : IDisposable
     private const string ActiveDetail = "Per-display compositor. Whitepoint uses a linear channel gain.";
     private readonly int thread = Environment.CurrentManagedThreadId;
     private readonly Dictionary<string, Surface> surfaces = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<nint, string> surfaceSources = new();
     private readonly string hostClass = $"Redlight.MonitorEffects.{Guid.NewGuid():N}";
     private readonly WindowProcedure procedure;
     private readonly nint instance = GetModuleHandle(0);
     private Mutex? mutex;
+    private nint refreshWindow;
+    private bool refreshTimerRunning;
     private bool ownsMutex, registered, initialized, disposed, excludeFromCapture;
     private string? permanentFailure;
 
@@ -125,8 +127,7 @@ public sealed class MonitorColorOutput : IDisposable
                 SetEffect(surface, effect);
                 if (surface.Effect is null)
                 {
-                    surfaceSources.Add(surface.Host, source);
-                    Require(SetTimer(surface.Host, RefreshTimer, RefreshIntervalMs, 0) != 0, "Start compositor refresh");
+                    StartRefreshTimer();
                     Require(SetWindowPos(surface.Host, -1, x, y, width, height, ShowWithoutActivating), "Show compositor");
                 }
                 surface.Effect = effect;
@@ -157,7 +158,7 @@ public sealed class MonitorColorOutput : IDisposable
         VerifyOwner();
         if (surfaces.Remove(source, out var surface))
         {
-            DestroySurface(surface);
+            DestroyWindow(surface.Host);
             // Never retain handles of closed transparent hosts in any filter list.
             try { RefreshExclusions(); }
             catch (Win32Exception error)
@@ -170,7 +171,14 @@ public sealed class MonitorColorOutput : IDisposable
 
     private void ReleaseIfIdle()
     {
-        if (surfaces.Count == 0 && ownsMutex)
+        if (surfaces.Count != 0)
+            return;
+        if (refreshTimerRunning)
+        {
+            refreshTimerRunning = false;
+            KillTimer(refreshWindow, RefreshTimer);
+        }
+        if (ownsMutex)
         {
             mutex!.ReleaseMutex();
             ownsMutex = false;
@@ -184,6 +192,8 @@ public sealed class MonitorColorOutput : IDisposable
         VerifyOwner();
         CloseAll();
         mutex?.Dispose();
+        if (refreshWindow != 0)
+            DestroyWindow(refreshWindow);
         if (registered)
             UnregisterClass(hostClass, instance);
         if (initialized)
@@ -264,44 +274,65 @@ public sealed class MonitorColorOutput : IDisposable
             Require(MagSetColorEffect(surface.Control, values), "Set compositor color effect");
     }
 
-    private void DestroySurface(Surface surface)
+    private void StartRefreshTimer()
     {
-        surfaceSources.Remove(surface.Host);
-        KillTimer(surface.Host, RefreshTimer);
-        DestroyWindow(surface.Host);
+        if (refreshTimerRunning)
+            return;
+        if (refreshWindow == 0)
+        {
+            nint window = CreateWindowEx(0, hostClass, "", 0, 0, 0, 0, 0, MessageOnlyWindow, 0, instance, 0);
+            Require(window != 0, "Create compositor refresh window");
+            refreshWindow = window;
+        }
+        Require(SetTimer(refreshWindow, RefreshTimer, RefreshIntervalMs, 0) != 0, "Start compositor refresh");
+        refreshTimerRunning = true;
     }
 
     private void CloseAll()
     {
         foreach (var surface in surfaces.Values)
-            DestroySurface(surface);
+            DestroyWindow(surface.Host);
         surfaces.Clear();
         ReleaseIfIdle();
     }
 
-    private nint WindowProc(nint window, uint message, nuint wParam, nint lParam) => message switch
+    private nint WindowProc(nint window, uint message, nuint wParam, nint lParam)
     {
-        WmTimer when wParam == RefreshTimer => RefreshSource(window),
-        0x0084 => -1, // WM_NCHITTEST, HTTRANSPARENT
-        0x0021 => 3, // WM_MOUSEACTIVATE, MA_NOACTIVATE
-        _ => DefWindowProc(window, message, wParam, lParam)
-    };
+        if (window == refreshWindow && message == WmTimer && wParam == RefreshTimer)
+        {
+            if (refreshTimerRunning)
+                RefreshSources();
+            return 0;
+        }
 
-    private nint RefreshSource(nint host)
+        return message switch
+        {
+            0x0084 => -1, // WM_NCHITTEST, HTTRANSPARENT
+            0x0021 => 3, // WM_MOUSEACTIVATE, MA_NOACTIVATE
+            _ => DefWindowProc(window, message, wParam, lParam)
+        };
+    }
+
+    private void RefreshSources()
     {
-        if (!surfaceSources.TryGetValue(host, out string? source))
-            return 0;
-        var surface = surfaces[source];
-        // Re-submit the same physical rectangle and redraw the control. A fixed source can
-        // accumulate stale content until explicitly refreshed, especially in virtual desktops.
-        if (MagSetWindowSource(surface.Control, surface.Bounds) && InvalidateRect(surface.Control, 0, true))
-            return 0;
+        // A fixed source can accumulate stale content until explicitly refreshed,
+        // especially in virtual desktops. Each display still refreshes every tick.
+        foreach (var surface in surfaces.Values)
+        {
+            if (MagSetWindowSource(surface.Control, surface.Bounds) && InvalidateRect(surface.Control, 0, true))
+                continue;
 
+            FailRefresh();
+            return;
+        }
+    }
+
+    private void FailRefresh()
+    {
         permanentFailure = "Windows stopped refreshing the per-display compositor.";
         CloseAll();
         try { RefreshFailed?.Invoke(); }
         catch (Exception error) { Trace.TraceError(error.ToString()); }
-        return 0;
     }
 
     private static void Require(bool result, string operation)
