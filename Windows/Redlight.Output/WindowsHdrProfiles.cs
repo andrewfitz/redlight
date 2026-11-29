@@ -26,7 +26,6 @@ internal sealed class WindowsHdrProfiles : IHdrProfiles
     private const int Icc = 0;
     private const int Extended = 8;
     private const int MicrosoftHardwareColorV2 = 2;
-    private const int NotFound = unchecked((int)0x80070490);
     internal const int MaximumProfileBytes = 16 * 1024 * 1024;
 
     public HdrProfileTarget? Resolve(string monitorPath, bool requireHdr) =>
@@ -49,13 +48,18 @@ internal sealed class WindowsHdrProfiles : IHdrProfiles
         return caps.Supported != 0 && caps.LutEntries >= 2 && caps.MatrixRows >= 3 && caps.MatrixColumns >= 3;
     }
 
+    // Build 26100 returns HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) for an empty
+    // default. Some configurations use ERROR_NOT_FOUND. Other failures must propagate.
+    internal static bool IsMissingDefault(int result) =>
+        result is unchecked((int)0x80070002) or unchecked((int)0x80070490);
+
     public string? Default(HdrProfileTarget target, bool currentUser = true)
     {
         int hr = ColorProfileGetDisplayDefault(currentUser ? CurrentUser : SystemWide, target.TargetAdapter,
             target.SourceId, Icc, Extended, out nint name);
         try
         {
-            if (hr == NotFound)
+            if (name == 0 && IsMissingDefault(hr))
                 return null;
             Check(hr);
             string? value = Marshal.PtrToStringUni(name);

@@ -9,6 +9,11 @@ internal static class HdrProfileSessionTests
 
     internal static void Run()
     {
+        Require(WindowsHdrProfiles.IsMissingDefault(unchecked((int)0x80070002)) &&
+            WindowsHdrProfiles.IsMissingDefault(unchecked((int)0x80070490)) &&
+            !WindowsHdrProfiles.IsMissingDefault(unchecked((int)0x80070005)) &&
+            !WindowsHdrProfiles.IsMissingDefault(0), "Recognize empty Windows defaults without suppressing policy errors");
+
         WithProfiles((api, session, directory) =>
         {
             Require(session.TryGetBaseline(Target, out var baseline) && baseline!.SequenceEqual(Bytes(1)),
