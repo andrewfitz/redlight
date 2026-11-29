@@ -120,7 +120,10 @@ internal sealed class EmberAppRules : UserControl
             candidates = ReadCandidates(list);
             candidatesUnavailable = !Bool(reply, "ok") || list.ValueKind != JsonValueKind.Array;
         }
-        catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException)
+        // The click handler is async void, so anything that escapes here ends the shell. A slow
+        // host throws TimeoutException and a mismatched one InvalidDataException or JsonException.
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException
+            or TimeoutException or InvalidDataException or JsonException)
         {
             if (request == capture)
                 candidatesUnavailable = true;
