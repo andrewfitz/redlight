@@ -357,9 +357,13 @@ namespace RedlightAcceptance
 
         public static void PressEscape()
         {
-            const byte Escape = 0x1b;
-            keybd_event(Escape, 0, 0, UIntPtr.Zero);
-            keybd_event(Escape, 0, 2, UIntPtr.Zero);
+            PressKey(0x1b); // VK_ESCAPE
+        }
+
+        public static void PressKey(byte key)
+        {
+            keybd_event(key, 0, 0, UIntPtr.Zero);
+            keybd_event(key, 0, 2, UIntPtr.Zero);
         }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]

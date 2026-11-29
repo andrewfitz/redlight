@@ -1797,9 +1797,13 @@ try {
     }
     $day = Wait-Control $window 'Preset-day'
     $null = Wait-For 'The preset chooser returns to applying presets' { $day.Current.Name } { param($name) $name -eq 'Day' }
-    $day.SetFocus()
-    Invoke-Control $day
-    $null = Wait-For 'Selecting Day retains the focused preset button' { $day.Current } {
+    $warmPreset = Wait-Control $window 'Preset-warm'
+    $null = Wait-For 'Warm is the selected radio stop' { $warmPreset.Current.Name } { param($name) $name -eq 'Warm, selected preset' }
+    $warmPreset.SetFocus()
+    $null = Wait-For 'The selected preset receives keyboard focus' { $warmPreset.Current.HasKeyboardFocus } { param($focused) $focused }
+    Wait-PopupForeground $window 'The preset chooser receives keyboard input'
+    [RedlightAcceptance.Native]::PressKey(0x25) # VK_LEFT
+    $null = Wait-For 'Left arrow selects and focuses Day' { $day.Current } {
         param($info) $info.Name -eq 'Day, selected preset' -and $info.HasKeyboardFocus
     }
     Invoke-Control (Wait-Control $window 'SavePreset')
