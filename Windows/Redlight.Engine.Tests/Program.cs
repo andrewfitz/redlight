@@ -335,7 +335,12 @@ static void AutoAndSunrise(string path)
         engine.Snapshot().Fading, "Clearing a finished drag must not interrupt a different fade.");
     Check(TryPreview(engine, """{"command":"limitPreview","channel":"color","value":5}""") &&
         engine.Snapshot().Fading, "A late preview tick in Manual must not interrupt a fade.");
-    Send(engine, """{"command":"location","value":"device","latitude":35,"longitude":-110}""");
+    var located = Send(engine, """{"command":"location","value":"device","latitude":35,"longitude":-110}""");
+    Check(!located.Adaptive && located.Latitude is null && located.EffectiveLocation == new GeoCoordinate(35, -110),
+        "Manual mode must report the effective device location separately from a manual override.");
+    engine.SetAutomaticLocation(36, -109);
+    Check(engine.Snapshot().EffectiveLocation == new GeoCoordinate(36, -109),
+        "A new device fix must refresh Settings immediately.");
     var automatic = Send(engine, """{"command":"adaptive","value":true}""");
     Check(automatic.Adaptive && automatic.LocationSource == "auto" && automatic.Color.Set == 42
         && automatic.Whitepoint.Set == 63 && automatic.SolarTimeline.Count > 0, "Auto band or location failed.");

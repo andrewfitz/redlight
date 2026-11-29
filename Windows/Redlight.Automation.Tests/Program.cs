@@ -28,7 +28,11 @@ var narrow = calculator.Calculate(input with { Limits = new(new(30, 80), new(50,
 Check(Math.Abs((narrow.BandedColor ?? -1) - (30 + automatic.Color * .5)) < 1e-8
     && Math.Abs((narrow.BandedWhitepoint ?? -1) - (50 + automatic.Whitepoint * .5)) < 1e-8,
     "The Swift bridge did not scale the plain curve into the user limits.");
-Check(calculator.NextSunrise(input) > evening, "The next sunrise was missing.");
+var resolved = calculator.ResolveSunrise(input);
+Check(resolved.Sunrise > evening && resolved.Location is { Latitude: > 41 and < 43, Longitude: > -89 and < -86 },
+    "The sunrise lookup did not report its Chicago time-zone coordinate.");
+var polar = calculator.ResolveSunrise(input with { Latitude = 90, Longitude = 0 });
+Check(polar.Location == new GeoCoordinate(90, 0), "The effective coordinate was lost in polar daylight.");
 var manual = calculator.Calculate(input with { Latitude = 41.88, Longitude = -87.63 });
 Check(manual.LocationSource == "manual" && manual.Elevation is > 0, "Manual location did not reach Swift.");
 var bedtime = calculator.Calculate(input with { Now = new(2025, 6, 21, 3, 30, 0, TimeSpan.Zero), Bedtime = "22:30" });

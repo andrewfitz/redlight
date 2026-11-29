@@ -1,6 +1,6 @@
 import Foundation
 
-private struct Coordinate: Equatable {
+private struct Coordinate: Equatable, Encodable {
     let latitude: Double
     let longitude: Double
 }
@@ -158,6 +158,7 @@ private struct LearnedResponse: Encodable {
 private struct AutomationResponse: Encodable {
     var sample: AutomationSample?
     var sunrise: Double?
+    var location: Coordinate?
     var learned: LearnedResponse?
     var timeline: TimelinePrediction?
     var error: String?
@@ -318,7 +319,7 @@ private final class AutomationSession {
                 color: target.intensity, whitepoint: WhitepointScale.shown(target.whitepoint),
                 target: banded, includeBanded: true))
         case .sunrise:
-            return AutomationResponse(sunrise: moment.sunrise)
+            return AutomationResponse(sunrise: moment.sunrise, location: moment.coordinate)
         case .learn:
             guard let action = request.action else { return AutomationResponse(error: "Missing learning action.") }
             return AutomationResponse(learned: try learn(

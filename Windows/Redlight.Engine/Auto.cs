@@ -44,7 +44,10 @@ public sealed partial class ProductEngine
     {
         nextAutoRefresh = default;
         if (resetSunrise)
+        {
             nextSunriseRefresh = nextTimelineRefresh = default;
+            effectiveLocation = null;
+        }
     }
 
     private void RefreshAuto(DateTimeOffset now)
@@ -76,7 +79,7 @@ public sealed partial class ProductEngine
             wasLearningActive = learningActive;
             if (now >= nextSunriseRefresh || now < nextSunriseRefresh.AddMinutes(-10))
             {
-                sunrise = auto.NextSunrise(input);
+                (sunrise, effectiveLocation) = auto.ResolveSunrise(input);
                 nextSunriseRefresh = now.AddMinutes(10);
                 if (sunrise > now && sunrise < nextSunriseRefresh)
                     nextSunriseRefresh = sunrise.Value.AddSeconds(1);

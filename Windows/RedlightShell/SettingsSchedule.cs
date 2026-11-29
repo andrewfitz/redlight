@@ -241,7 +241,7 @@ internal sealed partial class SettingsPage
         }
     }
 
-    private static readonly string[] LocationFields = ["LocationSource", "Latitude", "Longitude"];
+    private static readonly string[] LocationFields = ["LocationSource", "Latitude", "Longitude", "LocationError"];
 
     private void AddLocation(StackPanel parent)
     {
@@ -298,11 +298,15 @@ internal sealed partial class SettingsPage
         validation.Visibility = Visibility.Collapsed;
         validation.Foreground = palette.Warning;
         AutomationProperties.SetLiveSetting(validation, AutomationLiveSetting.Polite);
+        var validationKey = DraftKey("LocationError");
         void ShowValidation(string text)
         {
+            SaveDraft(validationKey, text, "");
             validation.Text = text;
             validation.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
+        if (drafts.TryGetValue(validationKey, out var priorError) && priorError is string text)
+            ShowValidation(text);
 
         object? SetCoordinates()
         {
@@ -405,7 +409,7 @@ internal sealed partial class SettingsPage
     }
 
     private string CoordinateText(string field) =>
-        Number(status, field)?.ToString("G", CultureInfo.CurrentCulture) ?? "";
+        (Number(status, field) ?? Number(Field(status, "effectiveLocation"), field))?.ToString("0.####", CultureInfo.CurrentCulture) ?? "";
 
     private static bool ReadCoordinate(string value, double limit, out double coordinate) =>
         (double.TryParse(value, NumberStyles.Float, CultureInfo.CurrentCulture, out coordinate) ||

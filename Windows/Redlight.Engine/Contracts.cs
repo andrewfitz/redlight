@@ -80,6 +80,7 @@ public sealed record ProductStatus
     public DateTimeOffset? PausedUntil { get; init; }
     public int PauseMinutes { get; init; } = 30;
     public bool Peeking { get; init; }
+    public GeoCoordinate? EffectiveLocation { get; init; }
     public string LocationSource { get; init; } = "timeZone";
     public double? Latitude { get; init; }
     public double? Longitude { get; init; }
@@ -132,10 +133,14 @@ public interface ISolarTimelinePredictor
     SolarTimelinePrediction? PredictTimeline(AutoInput input, string? state, LearningAction context);
 }
 
+public sealed record GeoCoordinate(double Latitude, double Longitude);
+
 public interface IAutoCalculator
 {
     AutoSample Calculate(AutoInput input);
     DateTimeOffset? NextSunrise(AutoInput input);
+    (DateTimeOffset? Sunrise, GeoCoordinate? Location) ResolveSunrise(AutoInput input) =>
+        (NextSunrise(input), input.Latitude is double lat && input.Longitude is double lon ? new(lat, lon) : null);
 }
 
 public interface ISystemSettings

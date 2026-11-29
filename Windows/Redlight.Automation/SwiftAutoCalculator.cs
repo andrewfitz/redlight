@@ -36,8 +36,13 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
     public AutoSample Calculate(AutoInput input) =>
         Call("calculate", input).Sample ?? throw new InvalidOperationException("Missing solar sample.");
 
-    public DateTimeOffset? NextSunrise(AutoInput input) =>
-        Call("sunrise", input).Sunrise is { } seconds ? DateTimeOffset.UnixEpoch.AddSeconds(seconds) : null;
+    public DateTimeOffset? NextSunrise(AutoInput input) => ResolveSunrise(input).Sunrise;
+
+    public (DateTimeOffset? Sunrise, GeoCoordinate? Location) ResolveSunrise(AutoInput input)
+    {
+        var reply = Call("sunrise", input);
+        return (reply.Sunrise is { } seconds ? DateTimeOffset.UnixEpoch.AddSeconds(seconds) : null, reply.Location);
+    }
 
     public LearnedAutoResult EvaluateLearning(AutoInput input, string? state, LearningAction action) =>
         Call("learn", input, state, action).Learned ?? throw new InvalidOperationException("Missing learning result.");
@@ -117,7 +122,7 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
         string? Bedtime, string? Wake, IReadOnlyList<WirePreset> Presets, LimitStatus Limits);
     private sealed record WirePreset(string Name, int ColorPercent, int WhitepointPercent);
     private sealed record WireReply(AutoSample? Sample, double? Sunrise, LearnedAutoResult? Learned, string? Error,
-        WireTimeline? Timeline);
+        WireTimeline? Timeline, GeoCoordinate? Location);
     private sealed record WireTimeline(IReadOnlyList<WirePoint> Points, double? NextSunset);
     private sealed record WirePoint(double EpochSeconds, double Elevation, double Color, double Whitepoint);
 

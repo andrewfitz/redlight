@@ -100,7 +100,7 @@ internal sealed partial class SettingsPage : StackPanel
                 + Fingerprint(status, "capabilities")
             : section switch
             {
-                "location" => Fingerprint(status, "latitude", "longitude", "locationSource", "deviceLocationEnabled"),
+                "location" => Fingerprint(status, "latitude", "longitude", "effectiveLocation", "locationSource", "deviceLocationEnabled"),
                 "rules" => string.Join("\n", Items(status, "appRules").Select(item => Fingerprint(item, "bundleID", "name", "rule")))
                     + Fingerprint(status, "capabilities"),
                 "presets" => Fingerprint(status, "presets", "activePreset"),
@@ -110,7 +110,7 @@ internal sealed partial class SettingsPage : StackPanel
                     + Fingerprint(Field(status, "saturation"), "set"),
                 "about" => Fingerprint(status, "version", "canUpdate"),
                 _ => Fingerprint(status, "bedtime", "wake", "learning", "login", "latitude", "longitude",
-                    "locationSource", "deviceLocationEnabled", "updates"),
+                    "effectiveLocation", "locationSource", "deviceLocationEnabled", "updates", "kelvinSource"),
             };
         var key = $"{section}:{status.ValueKind}:{view}";
         if (lastView == key)
@@ -286,7 +286,12 @@ internal sealed partial class SettingsPage : StackPanel
             Children.Add(Body("Connect to the Redlight engine to change display and schedule settings."));
 
         var units = Card("Units", compact: true);
-        var calibrated = Body("Calibrated to your display's color profile");
+        var calibrated = Body(Value(status, "kelvinSource") switch
+        {
+            "icc" => "Calibrated to your display's color profile",
+            "dxgi" => "Estimated from the color primaries reported by your display",
+            _ => "Kelvin is unavailable for the current display",
+        });
         calibrated.FontSize = 11;
         calibrated.Margin = new Thickness(0, 0, 0, 6);
         calibrated.Visibility = ShellPreferences.UseKelvin ? Visibility.Visible : Visibility.Collapsed;
@@ -554,7 +559,7 @@ internal sealed partial class SettingsPage : StackPanel
     }
 
     private SettingsDraftKey DraftKey(string id) =>
-        new(displayKey, id is "LocationSource" or "Latitude" or "Longitude" ? "location" : section, id);
+        new(displayKey, id is "LocationSource" or "Latitude" or "Longitude" or "LocationError" ? "location" : section, id);
 
     private void SaveDraft(SettingsDraftKey key, object value, object initial)
     {

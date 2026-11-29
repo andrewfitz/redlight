@@ -23,6 +23,7 @@ public sealed partial class ProductEngine : IDisposable
     private string? settingsError;
     private bool disposed;
     private DateTimeOffset? sunrise;
+    private GeoCoordinate? effectiveLocation;
     private DateTimeOffset nextSunriseRefresh;
     private DateTimeOffset nextAutoRefresh;
     private AutoSample? sample;
@@ -132,7 +133,7 @@ public sealed partial class ProductEngine : IDisposable
                 || settings.LastLatitude == latitude && settings.LastLongitude == longitude)
                 return;
             TrySave(settings with { LastLatitude = latitude, LastLongitude = longitude });
-            InvalidateAuto();
+            InvalidateAuto(resetSunrise: true);
             RefreshCore(2);
         }
     }
@@ -390,6 +391,7 @@ public sealed partial class ProductEngine : IDisposable
             PausedUntil = Paused ? settings.PausedUntil : null,
             PauseMinutes = settings.PauseMinutes,
             Peeking = Peeking,
+            EffectiveLocation = effectiveLocation,
             LocationSource = settings.Latitude.HasValue ? "manual" :
                 settings.DeviceLocationEnabled && settings.LastLatitude.HasValue ? "auto" : "timeZone",
             DeviceLocationEnabled = settings.DeviceLocationEnabled,
