@@ -413,18 +413,39 @@ function Wait-PrimaryOnly {
 function Test-MainSliderDrag($Popup,[string]$Channel,[int[]]$Stops,[int]$Ceiling=100) {
     $slider = Wait-Control $Popup "Slider-$Channel"
     $range = $slider.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
-    $box = $slider.Current.BoundingRectangle
-    $inset = 7 * $Popup.Current.BoundingRectangle.Width / 300
-    function TrackX([double]$Percent) {
+    function Read-DragGeometry {
+        [ordered]@{ slider=$slider.Current.BoundingRectangle; popup=$Popup.Current.BoundingRectangle }
+    }
+    # UI Automation exposes the new mode before the 320 ms slide and native
+    # popup resize finish. Wait for both bounds to stay still through a slide.
+    $geometry = Read-DragGeometry
+    $settling = [Diagnostics.Stopwatch]::StartNew()
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        Start-Sleep -Milliseconds 100
+        $current = Read-DragGeometry
+        if ($current.slider -ne $geometry.slider -or $current.popup -ne $geometry.popup) {
+            $geometry = $current
+            $settling.Restart()
+        }
+        if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+            throw "Slider-$Channel bounds did not settle. Slider $($geometry.slider), popup $($geometry.popup)."
+        }
+    } while ($settling.ElapsedMilliseconds -lt 400)
+    function TrackX([double]$Percent,$Geometry) {
+        $inset = 7 * $Geometry.popup.Width / 300
+        $box = $Geometry.slider
         [int]($box.Left + $inset + $Percent / 100 * ($box.Width - 2 * $inset))
     }
-    $y = [int]($box.Top + $box.Height/2)
-    $x = TrackX $range.Current.Value
+    $y = [int]($geometry.slider.Top + $geometry.slider.Height/2)
+    $initialValue = $range.Current.Value
+    $x = TrackX $initialValue $geometry
     $samples = [Collections.Generic.List[object]]::new()
-    Assert-True ([RedlightAcceptance.Native]::BeginDrag($slider.Current.ProcessId,$x,$y)) 'The slider must own the pointer at its current handle.'
+    $inkContrast = $center = $sampleY = $null
     try {
+        Assert-True ([RedlightAcceptance.Native]::BeginDrag($slider.Current.ProcessId,$x,$y)) 'The slider must own the pointer at its current handle.'
         foreach ($stop in $Stops) {
-            $end = TrackX $stop
+            $end = TrackX $stop $geometry
             for ($step = 1; $step -le 8; $step++) {
                 $next = [int]($x + ($end-$x) * $step/8)
                 Assert-True ([RedlightAcceptance.Native]::DragTo($next,$y)) 'The live pointer move failed.'
@@ -446,12 +467,14 @@ function Test-MainSliderDrag($Popup,[string]$Channel,[int[]]$Stops,[int]$Ceiling
         }
         # The held grabber is drawn separately from the native RangeValue peer.
         # Its contrasting ink must be present over the fill at the reported value.
-        $center = TrackX $range.Current.Value
-        $unit = $Popup.Current.BoundingRectangle.Width/300
-        $fill = [RedlightAcceptance.Native]::ScreenPixel([int]($center-10*$unit),$y)
+        $capture = Read-DragGeometry
+        $center = TrackX $range.Current.Value $capture
+        $sampleY = [int]($capture.slider.Top + $capture.slider.Height/2)
+        $unit = $capture.popup.Width/300
+        $fill = [RedlightAcceptance.Native]::ScreenPixel([int]($center-10*$unit),$sampleY)
         $inkContrast = 0
         for ($offset = -3; $offset -le 3; $offset++) {
-            $ink = [RedlightAcceptance.Native]::ScreenPixel([int]($center+$offset*$unit),$y)
+            $ink = [RedlightAcceptance.Native]::ScreenPixel([int]($center+$offset*$unit),$sampleY)
             $delta = [Math]::Abs($ink[0]-$fill[0]) + [Math]::Abs($ink[1]-$fill[1]) + [Math]::Abs($ink[2]-$fill[2])
             $inkContrast = [Math]::Max($inkContrast,$delta)
         }
@@ -460,6 +483,20 @@ function Test-MainSliderDrag($Popup,[string]$Channel,[int[]]$Stops,[int]$Ceiling
             $directory = [IO.Directory]::CreateDirectory($TrayScreenshotDirectory).FullName
             Save-TrayScreenshot $Popup (Join-Path $directory "drag-$Channel-$expected.png")
         }
+    } catch {
+        $results.sliderDragFailure = [ordered]@{
+            channel=$Channel; stops=$Stops; initialValue=$initialValue; shown=$range.Current.Value
+            initialSlider=[string]$geometry.slider; initialPopup=[string]$geometry.popup
+            currentSlider=[string]$slider.Current.BoundingRectangle; currentPopup=[string]$Popup.Current.BoundingRectangle
+            contrast=$inkContrast; center=$center; sampleY=$sampleY; samples=$samples
+        }
+        if ($TrayScreenshotDirectory) {
+            try {
+                $directory = [IO.Directory]::CreateDirectory($TrayScreenshotDirectory).FullName
+                Save-TrayScreenshot $Popup (Join-Path $directory "drag-$Channel-failure.png")
+            } catch { $results.sliderDragFailure.screenshotError = $_.Exception.Message }
+        }
+        throw
     } finally { [RedlightAcceptance.Native]::EndDrag() }
     $settled = Wait-For 'Released host value matches the last physical drag point' { Invoke-Redlight @('status') } {
         param($s) [Math]::Abs($s.$Channel.target-$expected) -le 2
@@ -1212,7 +1249,7 @@ try {
     $null = Wait-For 'Auto Shift owns the main sliders' {
         (Wait-Control $window 'SwitchRuleSliderTarget').Current.Name
     } { param($name) $name -eq 'Edit Auto instead' }
-    $results.shiftBoundedDrag = Test-MainSliderDrag $window 'color' @(95) 65
+    $results.shiftBoundedDrag = Test-MainSliderDrag $window 'color' @(40,58,95) 65
     Press-TrayEscape $window
     Assert-True ([RedlightAcceptance.Native]::ClickSwatch($swatch.Handle,$point.X,$point.Y)) 'The Shift fixture regains focus after dragging.'
     $null = Invoke-Redlight @('limits','color','0','100')
