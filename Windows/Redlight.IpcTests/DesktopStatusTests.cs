@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Redlight.Client;
 using Redlight.Engine;
 using Redlight.Host;
@@ -10,6 +11,7 @@ internal static class DesktopStatusTests
 {
     internal static async Task RunAsync(CancellationToken token)
     {
+        CheckStatusWireContract();
         CheckAppCandidates();
         await CheckBoundedDiagnostics(token);
 
@@ -90,6 +92,30 @@ internal static class DesktopStatusTests
         {
             root.Delete(recursive: true);
         }
+    }
+
+    private static void CheckStatusWireContract()
+    {
+        var snapshot = new ProductStatus
+        {
+            StatusLine = "Warm · 夜",
+            PausedUntil = DateTimeOffset.UnixEpoch,
+            AppRules = [new("app", "App", JsonSerializer.SerializeToElement(new { pause = new { } }))]
+        };
+        var binding = new HotkeyBinding(DesktopAction.Toggle, HotkeyModifiers.Control | HotkeyModifiers.Alt, 82);
+        var reply = new CommandReply(true, snapshot);
+        var baseline = JsonSerializer.SerializeToNode(reply, CommandReply.JsonOptions)!.AsObject();
+        var status = baseline["status"]!.AsObject();
+        status["hotkeys"] = JsonSerializer.SerializeToNode(new[] { binding }, DesktopStatusResponse.ShortcutJsonOptions);
+        status["hotkeyFailures"] = new JsonArray();
+        status["outputReports"] = new JsonArray();
+        status["outputPreferences"] = JsonSerializer.SerializeToNode(new OutputPreferences(), CommandReply.JsonOptions);
+        var encoded = DesktopStatusResponse.Encode(reply, [binding], [], [], new());
+        Require(JsonNode.DeepEquals(baseline, JsonNode.Parse(encoded)), "Host status changed the v9 wire contract.");
+
+        var error = new CommandReply(false, Error: new("invalidInput", "Invalid command"));
+        Require(DesktopStatusResponse.Encode(error, [], [], [], new()).AsSpan().SequenceEqual(
+            JsonSerializer.SerializeToUtf8Bytes(error, CommandReply.JsonOptions)), "Error added a status payload.");
     }
 
     private static void CheckAppCandidates()

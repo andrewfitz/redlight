@@ -26,11 +26,14 @@ internal sealed partial class DesktopHost : IDisposable
     private readonly NativeDesktopServices services;
     private readonly HotkeySettings hotkeys;
     private readonly OutputSettings outputSettings;
+    private readonly TimeSpan initialRefreshDelay;
 
     private ForegroundApp? foreground;
     private nint lastForegroundWindow;
     private long foregroundRetryAfter;
     private long checkForegroundProcessAfter;
+    private long samplePresenceAfter;
+    private long reconcileForegroundAfter;
     private bool quitting;
     private bool normalQuit;
     private volatile bool suppressUpdate;
@@ -63,7 +66,7 @@ internal sealed partial class DesktopHost : IDisposable
                     hotkeys = new(directory);
                     if (hotkeys.Load())
                         hotkeys.Register(services);
-                    Tick();
+                    initialRefreshDelay = Tick();
                     updates = new(directory, ProductProfile.IsDefault);
                 }
                 catch
@@ -120,7 +123,7 @@ internal sealed partial class DesktopHost : IDisposable
 
     private async Task RefreshAsync()
     {
-        var delay = TimeSpan.Zero;
+        var delay = initialRefreshDelay;
         try
         {
             while (!stop.IsCancellationRequested)
@@ -155,6 +158,7 @@ internal sealed partial class DesktopHost : IDisposable
 
     private TimeSpan Tick()
     {
+        bool sessionChanged = false;
         while (changes.TryDequeue(out var change))
         {
             switch (change)
@@ -168,6 +172,7 @@ internal sealed partial class DesktopHost : IDisposable
                 case DesktopChange.DisplaySleeping: displaySleeping = true; break;
                 case DesktopChange.DisplayAwake: displaySleeping = false; break;
             }
+            sessionChanged = true;
             Interlocked.Exchange(ref foregroundChanged, 1);
         }
 
@@ -184,11 +189,26 @@ internal sealed partial class DesktopHost : IDisposable
         if (Interlocked.Exchange(ref displayChanged, 0) != 0)
             engine.SetDisplays(output.GetDisplays());
 
-        RefreshForeground(away, Interlocked.Exchange(ref foregroundChanged, 0) != 0);
-
         bool presenceAway = away || displaySleeping;
-        var presence = DesktopPresence.Sample(presenceAway);
-        engine.SetPresence(presence.CountAsPresent, presence.ClearlyAway);
+        long now = Environment.TickCount64;
+        bool foregroundEvent = Interlocked.Exchange(ref foregroundChanged, 0) != 0;
+        bool desktopAction = !actions.IsEmpty || !shortcutEvents.IsEmpty;
+        bool reconcileForeground = !away && now >= reconcileForegroundAfter;
+        if (foregroundEvent || desktopAction || reconcileForeground)
+        {
+            RefreshForeground(away, foregroundEvent);
+            // A WinEvent callback can precede the visible HWND change. Recheck once
+            // promptly, then keep the fallback cadence independent of render frames.
+            reconcileForegroundAfter = foregroundEvent ? now + 100 : now + 5000;
+            if (foregroundRetryAfter != 0)
+                reconcileForegroundAfter = Math.Min(reconcileForegroundAfter, foregroundRetryAfter);
+        }
+        if (sessionChanged || foregroundEvent || desktopAction || now >= samplePresenceAfter)
+        {
+            var presence = DesktopPresence.Sample(presenceAway);
+            engine.SetPresence(presence.CountAsPresent, presence.ClearlyAway);
+            samplePresenceAfter = now + PresenceSampleInterval(presenceAway, presence.Idle);
+        }
 
         DrainShortcutEvents(away);
         while (actions.TryDequeue(out var action))
@@ -211,19 +231,25 @@ internal sealed partial class DesktopHost : IDisposable
             lastTrayStatus = trayStatus;
         }
 
-        var presenceDelay = TimeSpan.FromSeconds(5);
+        long nextSample = away ? samplePresenceAfter : Math.Min(samplePresenceAfter, reconcileForegroundAfter);
+        return engine.NextRefreshDelay(TimeSpan.FromMilliseconds(Math.Max(0, nextSample - Environment.TickCount64)));
+    }
+
+    private static long PresenceSampleInterval(bool presenceAway, TimeSpan idle)
+    {
+        var delay = TimeSpan.FromSeconds(5);
         if (!presenceAway)
         {
-            var attendedFor = TimeSpan.FromMinutes(10) - presence.Idle;
+            var attendedFor = TimeSpan.FromMinutes(10) - idle;
             // When already idle, watch for input within the current app.
             var nextPresenceChange = attendedFor > TimeSpan.Zero ? attendedFor : TimeSpan.FromSeconds(1);
-            var awayIn = TimeSpan.FromMinutes(30) - presence.Idle;
+            var awayIn = TimeSpan.FromMinutes(30) - idle;
             if (awayIn > TimeSpan.Zero && awayIn < nextPresenceChange)
                 nextPresenceChange = awayIn;
-            if (nextPresenceChange < presenceDelay)
-                presenceDelay = nextPresenceChange;
+            if (nextPresenceChange < delay)
+                delay = nextPresenceChange;
         }
-        return engine.NextRefreshDelay(presenceDelay);
+        return (long)delay.TotalMilliseconds;
     }
 
     private void OnDisplayInventory()
@@ -234,6 +260,10 @@ internal sealed partial class DesktopHost : IDisposable
 
     private void OnDesktopChange(DesktopChange change)
     {
+        // The output worker owns display discovery and signals once its inventory changes.
+        if (change == DesktopChange.DisplayChanged)
+            return;
+
         if (change == DesktopChange.SessionEnding)
         {
             // WM_ENDSESSION must return only after the native output restores the desktop.
@@ -285,6 +315,7 @@ internal sealed partial class DesktopHost : IDisposable
         if (window == 0)
         {
             lastForegroundWindow = 0;
+            foregroundRetryAfter = 0;
             return;
         }
         if (!changed && window == lastForegroundWindow &&

@@ -1,11 +1,11 @@
 using System.Globalization;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Redlight.Client;
 using Redlight.Engine;
 using Redlight.Output;
 using Redlight.Services;
+using Redlight.Updates;
 
 namespace Redlight.Host;
 
@@ -19,6 +19,25 @@ internal static class DesktopStatusResponse
     {
         Converters = { new JsonStringEnumConverter<DesktopAction>(allowIntegerValues: false) }
     };
+
+    private static readonly JsonSerializerOptions StatusJsonOptions = new(CommandReply.JsonOptions)
+    {
+        Converters = { new JsonStringEnumConverter<DesktopAction>(allowIntegerValues: false) }
+    };
+
+    private sealed record HostStatus : ProductStatus
+    {
+        internal HostStatus(ProductStatus status) : base(status) { }
+
+        public WindowsUpdateState? Updates { get; init; }
+        public required IReadOnlyList<HotkeyBinding> Hotkeys { get; init; }
+        public required IReadOnlyList<HotkeyRegistrationFailure> HotkeyFailures { get; init; }
+        public required IReadOnlyList<DisplayOutputReport> OutputReports { get; init; }
+        public required OutputPreferences OutputPreferences { get; init; }
+        public string? TrayError { get; init; }
+        public string? HotkeyError { get; init; }
+        public string? OutputPreferenceError { get; init; }
+    }
 
     private const int MaximumDiagnosticDisplays = 64;
     private const int MaximumDiagnosticReports = 128;
@@ -103,25 +122,27 @@ internal static class DesktopStatusResponse
     internal static byte[] Encode(CommandReply reply, IReadOnlyList<HotkeyBinding> shortcuts,
         IReadOnlyList<HotkeyRegistrationFailure> shortcutFailures, IReadOnlyList<DisplayOutputReport> outputReports,
         OutputPreferences outputPreferences, string? trayError = null, string? hotkeyError = null,
-        string? outputPreferenceError = null, Redlight.Updates.WindowsUpdateState? updates = null)
+        string? outputPreferenceError = null, WindowsUpdateState? updates = null)
     {
-        var options = CommandReply.JsonOptions;
-        var envelope = JsonSerializer.SerializeToNode(reply, options)!.AsObject();
-        if (envelope["status"] is JsonObject status)
+        if (reply.Status is not { } status)
+            return JsonSerializer.SerializeToUtf8Bytes(reply, CommandReply.JsonOptions);
+
+        return JsonSerializer.SerializeToUtf8Bytes(new
         {
-            if (updates is not null)
-                status["updates"] = JsonSerializer.SerializeToNode(updates, options);
-            status["hotkeys"] = JsonSerializer.SerializeToNode(shortcuts, ShortcutJsonOptions);
-            status["hotkeyFailures"] = JsonSerializer.SerializeToNode(shortcutFailures, ShortcutJsonOptions);
-            status["outputReports"] = JsonSerializer.SerializeToNode(outputReports, options);
-            status["outputPreferences"] = JsonSerializer.SerializeToNode(outputPreferences, options);
-            if (trayError is not null)
-                status["trayError"] = trayError;
-            if (hotkeyError is not null)
-                status["hotkeyError"] = hotkeyError;
-            if (outputPreferenceError is not null)
-                status["outputPreferenceError"] = outputPreferenceError;
-        }
-        return JsonSerializer.SerializeToUtf8Bytes(envelope, options);
+            reply.Ok,
+            Status = new HostStatus(status)
+            {
+                Updates = updates,
+                Hotkeys = shortcuts,
+                HotkeyFailures = shortcutFailures,
+                OutputReports = outputReports,
+                OutputPreferences = outputPreferences,
+                TrayError = trayError,
+                HotkeyError = hotkeyError,
+                OutputPreferenceError = outputPreferenceError
+            },
+            reply.Error,
+            reply.V
+        }, StatusJsonOptions);
     }
 }

@@ -48,7 +48,7 @@ public sealed record LearningStatus(bool Enabled, int Anchors, IReadOnlyList<str
     int ColorAnchors, int WhitepointAnchors, int Backups, LearnedShape? ColorShape = null, LearnedShape? WhitepointShape = null);
 public sealed record AppStatus([property: JsonPropertyName("bundleID")] string BundleID, string Name, JsonElement Rule);
 
-public sealed record ProductStatus
+public record ProductStatus
 {
     public bool Running { get; init; } = true;
     public bool On { get; init; }
