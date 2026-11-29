@@ -176,9 +176,11 @@ internal static class SettingsRecoveryTests
                 "Previously saved rules must not prevent status replies.");
             var retrieved = new List<string>();
             int? offset = 0;
+            Guid? revision = null;
             while (offset is { } start)
             {
-                var page = legacy.GetAppRulesPage(start);
+                var page = legacy.GetAppRulesPage(start, revision);
+                revision = page.Revision;
                 retrieved.AddRange(page.Rules.Select(rule => rule.BundleID));
                 offset = page.NextOffset;
                 Require(offset is null || offset > start, "App rule pagination must advance.");

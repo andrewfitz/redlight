@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -22,6 +23,7 @@ public sealed record UpdateResult(
     string Message)
 {
     public bool HasUpdateManifest { get; init; }
+    public string? ReleaseNotes { get; init; }
 }
 
 public sealed class ReleaseChecker : IDisposable
@@ -31,6 +33,7 @@ public sealed class ReleaseChecker : IDisposable
     private const string ReleaseApi = "https://api.github.com/repos/" + Repository + "/releases";
     private const int PageSize = 100;
     private const int PageLimit = 10;
+    private const int ReleaseNotesLimit = 1600;
     private readonly HttpClient client;
     private readonly Version currentVersion;
     private readonly Architecture architecture;
@@ -39,7 +42,7 @@ public sealed class ReleaseChecker : IDisposable
         : this(
             new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false },
             typeof(ReleaseChecker).Assembly.GetName().Version!,
-            RuntimeInformation.ProcessArchitecture)
+            RuntimeInformation.OSArchitecture)
     {
     }
 
@@ -77,6 +80,7 @@ public sealed class ReleaseChecker : IDisposable
 
         Version? newest = null;
         bool hasManifest = false;
+        string? releaseNotes = null;
         try
         {
             // Releases are returned in GitHub's order, which is independent of version.
@@ -107,6 +111,7 @@ public sealed class ReleaseChecker : IDisposable
                     {
                         newest = version;
                         hasManifest = HasAsset(".psd1");
+                        releaseNotes = version > currentVersion ? ReleaseNotesPreview(release.Body) : null;
                     }
                 }
 
@@ -118,7 +123,10 @@ public sealed class ReleaseChecker : IDisposable
                         _ when newest <= currentVersion => WithoutUpdate(UpdateStatus.UpToDate,
                             $"Redlight {installedVersion} is up to date."),
                         _ => new(UpdateStatus.Available, installedVersion, newest.ToString(), ReleasePageFor(newest),
-                            $"Redlight {newest} is available for Windows {assetArchitecture}.") { HasUpdateManifest = hasManifest }
+                            $"Redlight {newest} is available for Windows {assetArchitecture}.")
+                        {
+                            HasUpdateManifest = hasManifest, ReleaseNotes = releaseNotes
+                        }
                     };
             }
 
@@ -157,6 +165,33 @@ public sealed class ReleaseChecker : IDisposable
 
     private static Uri ReleasePageFor(Version version) => new($"{Releases}/tag/v{version}");
 
+    private static string? ReleaseNotesPreview(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.String || body.GetString() is not { } notes)
+            return null;
+
+        var text = notes.AsSpan().Trim();
+        bool truncated = text.Length > ReleaseNotesLimit;
+        if (truncated)
+        {
+            // Leave space for the ellipsis and avoid splitting a UTF-16 surrogate pair.
+            int length = ReleaseNotesLimit - 1;
+            if (char.IsHighSurrogate(text[length - 1]))
+                length--;
+            text = text[..length];
+        }
+
+        var preview = new StringBuilder(text.Length);
+        foreach (char character in text)
+        {
+            if (!char.IsControl(character) || character is '\r' or '\n' or '\t')
+                preview.Append(character);
+        }
+
+        var result = preview.ToString().TrimEnd();
+        return result.Length == 0 ? null : truncated ? result + "…" : result;
+    }
+
     private static bool TryParseVersion(string? value, out Version version)
     {
         if (Version.TryParse(value, out var parsed) && parsed.Build >= 0 && parsed.Revision == -1 &&
@@ -175,7 +210,8 @@ public sealed class ReleaseChecker : IDisposable
         [property: JsonPropertyName("html_url")] string? Page,
         [property: JsonPropertyName("draft")] bool? Draft,
         [property: JsonPropertyName("prerelease")] bool? Prerelease,
-        [property: JsonPropertyName("assets")] Asset?[]? Assets);
+        [property: JsonPropertyName("assets")] Asset?[]? Assets,
+        [property: JsonPropertyName("body")] JsonElement Body);
 
     private sealed record Asset(
         [property: JsonPropertyName("name")] string? Name,

@@ -1,3 +1,6 @@
+#Requires -Version 5.1
+#Requires -PSEdition Desktop
+
 # Run on an unlocked Windows desktop with the packaged ARM64 or x64 host.
 [CmdletBinding()]
 param(
@@ -6,7 +9,18 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-Add-Type @'
+$session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+if ($session -eq 0 -or ![Environment]::UserInteractive) {
+    throw 'Run in an interactive Windows desktop session.'
+}
+$competing = @(Get-Process -Name Redlight.Host, RedlightHost, RedlightShell -ErrorAction SilentlyContinue |
+    Where-Object SessionId -eq $session)
+if ($competing.Count -ne 0) {
+    throw 'Exit any existing Redlight host and shell in this session before testing.'
+}
+
+if (-not ('ShortcutInput' -as [type])) {
+    Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class ShortcutInput {
@@ -29,6 +43,10 @@ public static class ShortcutInput {
     [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr handle);
     [DllImport("user32", CharSet = CharSet.Unicode)] public static extern int GetWindowLong(IntPtr handle, int index);
     [DllImport("user32")] public static extern bool GetWindowDisplayAffinity(IntPtr handle, out uint affinity);
+    [DllImport("user32")] public static extern bool GetLayeredWindowAttributes(IntPtr handle,
+        out uint key, out byte alpha, out uint flags);
+    [DllImport("user32", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(
+        uint action, uint parameter, out int value, uint flags);
 
     public static void Key(ushort key, bool down) {
         var input = new Input { Type = 1, Data = new Payload { Keyboard = new KeyboardInput { Key = key, Flags = down ? 0u : 2u } } };
@@ -37,14 +55,18 @@ public static class ShortcutInput {
     }
 }
 '@
+}
 
-$package = (Resolve-Path $PackageDirectory).Path
+$package = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $cli = Join-Path $package 'redlight.exe'
 $hostPath = Join-Path $package 'Redlight.Host.exe'
-if (!(Test-Path $hostPath)) { $hostPath = Join-Path $package 'RedlightHost.exe' }
+if (!(Test-Path -LiteralPath $hostPath -PathType Leaf)) { $hostPath = Join-Path $package 'RedlightHost.exe' }
+foreach ($path in $cli, $hostPath) {
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing packaged executable '$path'." }
+}
 $previousProfile = $env:REDLIGHT_PROFILE_DIR
-$profile = Join-Path ([IO.Path]::GetTempPath()) ("redlight-shortcuts-" + [guid]::NewGuid().ToString("N"))
-$env:REDLIGHT_PROFILE_DIR = $profile
+$profileRoot = Join-Path ([IO.Path]::GetTempPath()) ("redlight-shortcuts-" + [guid]::NewGuid().ToString("N"))
+$hostProcess = $null
 $checks = [ordered]@{}
 
 function Status {
@@ -58,13 +80,12 @@ function Command([string[]]$Arguments) {
     return ($reply | ConvertFrom-Json)
 }
 
-function Set-Shortcut([hashtable]$Binding) {
-    # The user-facing CLI omits editing commands, so use the shell's framed pipe protocol.
+function Invoke-DesktopCommand([hashtable]$Command) {
+    # The user-facing CLI omits these commands, so use the shell's framed pipe protocol.
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
     $profileHash = [Security.Cryptography.SHA256]::Create()
     try {
-        $hash = $profileHash.ComputeHash([Text.Encoding]::UTF8.GetBytes($profile.ToUpperInvariant()))
+        $hash = $profileHash.ComputeHash([Text.Encoding]::UTF8.GetBytes($profileRoot.ToUpperInvariant()))
         $suffix = ([BitConverter]::ToString($hash) -replace '-').Substring(0, 24)
         $name = "Redlight.Command.$($identity.User.Value).$session.$suffix"
     }
@@ -76,7 +97,7 @@ function Set-Shortcut([hashtable]$Binding) {
         [IO.Pipes.PipeOptions]::None, [Security.Principal.TokenImpersonationLevel]::Identification)
     try {
         $pipe.Connect(3000)
-        $request = ConvertTo-Json -InputObject @{ v = 9; command = $Binding } -Depth 4 -Compress
+        $request = ConvertTo-Json -InputObject @{ v = 9; command = $Command } -Depth 4 -Compress
         $bytes = [Text.Encoding]::UTF8.GetBytes($request)
         $length = [BitConverter]::GetBytes($bytes.Length)
         $pipe.Write($length, 0, $length.Length)
@@ -113,11 +134,12 @@ function Release([int]$Key) {
 }
 
 try {
-    $null = New-Item -ItemType Directory $profile
+    $null = [IO.Directory]::CreateDirectory($profileRoot)
+    $env:REDLIGHT_PROFILE_DIR = $profileRoot
     @'
 [{"action":"TogglePause","modifiers":3,"virtualKey":80},
  {"action":"Warmer","modifiers":3,"virtualKey":219}]
-'@ | Set-Content -Encoding Ascii (Join-Path $profile 'hotkeys.json')
+'@ | Set-Content -Encoding Ascii -LiteralPath (Join-Path $profileRoot 'hotkeys.json')
     $hostProcess = Start-Process $hostPath -WorkingDirectory $package -PassThru
     Until 'host startup' { (Status).running }
     $state = Status
@@ -125,6 +147,9 @@ try {
     $null = Command @('on')
     $null = Command @('adaptive', 'off')
     $null = Command @('color', '80')
+    $windowsBuild = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber
+    $excludeFromCapture = [int]$windowsBuild -ge 19041
+    $null = Invoke-DesktopCommand @{ command = 'outputPreferences'; excludeCompositorFromCapture = $excludeFromCapture }
 
     $foreground = [ShortcutInput]::GetForegroundWindow()
     Press 0x50
@@ -139,17 +164,44 @@ try {
     [uint32]$affinity = 0
     $checks.captureAffinitySupported = [ShortcutInput]::GetWindowDisplayAffinity($window, [ref]$affinity)
     $checks.captureAffinity = $affinity
-    if ($checks.captureAffinitySupported -and $affinity -ne 0x11) { throw 'HUD did not request capture exclusion.' }
+    $expectedAffinity = if ($excludeFromCapture) { 0x11 } else { 0 }
+    if ($checks.captureAffinitySupported -and $affinity -ne $expectedAffinity) {
+        throw 'HUD did not apply the initial capture preference.'
+    }
     if (([ShortcutInput]::GetWindowLong($window, -20) -band 0x08080020) -ne 0x08080020) {
         throw 'HUD lacks the nonactivating, layered, click-through styles.'
     }
+    [int]$animations = 0
+    if ([ShortcutInput]::SystemParametersInfo(0x1042, 0, [ref]$animations, 0) -and $animations -ne 0) {
+        Until 'HUD fade' {
+            [uint32]$key = 0
+            [byte]$alpha = 0
+            [uint32]$flags = 0
+            [ShortcutInput]::IsWindowVisible($window) -and
+                [ShortcutInput]::GetLayeredWindowAttributes($window, [ref]$key, [ref]$alpha, [ref]$flags) -and
+                $alpha -gt 0 -and $alpha -lt 255
+        }
+        $checks.fade = $true
+    }
+    Until 'HUD auto-hide' { ![ShortcutInput]::IsWindowVisible($window) }
     Until 'pause after tap' { $s = Status; $null -ne $s.pausedUntil -and !$s.peeking }
     $checks.tapPausedWithoutFocusChange = $true
-    Until 'HUD auto-hide' { ![ShortcutInput]::IsWindowVisible($window) }
 
+    $null = Invoke-DesktopCommand @{ command = 'outputPreferences'; excludeCompositorFromCapture = $false }
     Press 0x50
     Start-Sleep -Milliseconds 120
     Release 0x50
+    Until 'resume HUD' {
+        $resume = [ShortcutInput]::FindWindow('Redlight.ValueHud', 'Resumed')
+        $resume -ne [IntPtr]::Zero -and [ShortcutInput]::IsWindowVisible($resume)
+    }
+    $resume = [ShortcutInput]::FindWindow('Redlight.ValueHud', 'Resumed')
+    if ($checks.captureAffinitySupported) {
+        if (![ShortcutInput]::GetWindowDisplayAffinity($resume, [ref]$affinity) -or $affinity -ne 0) {
+            throw 'HUD did not apply capture inclusion.'
+        }
+        $checks.captureInclusion = $true
+    }
     Until 'resume after tap' { $s = Status; $s.on -and !$s.pausedUntil -and !$s.peeking }
     $checks.tapResumed = $true
 
@@ -188,14 +240,14 @@ try {
 
     Press 0x50
     Until 'peek before rebind' { (Status).peeking }
-    $afterRebind = Set-Shortcut @{ command = 'setHotkey'; action = 'TogglePause' }
+    $afterRebind = Invoke-DesktopCommand @{ command = 'setHotkey'; action = 'TogglePause' }
     if (!$afterRebind.on -or $afterRebind.peeking -or $afterRebind.pausedUntil) {
         throw 'Rebinding left a peek or pause active.'
     }
     Release 0x50
     $checks.rebindRestoredBeforeRelease = $true
 
-    $null = Set-Shortcut @{ command = 'setHotkey'; action = 'TogglePause'; modifiers = 3; virtualKey = 80 }
+    $null = Invoke-DesktopCommand @{ command = 'setHotkey'; action = 'TogglePause'; modifiers = 3; virtualKey = 80 }
     Press 0x50
     Until 'peek before quit' { (Status).peeking }
     $null = Command @('quit')
@@ -204,14 +256,34 @@ try {
     $checks.quitWhileHeld = $true
 }
 finally {
-    Release 0x50
-    Release 0xdb
-    [ShortcutInput]::Key(0x1b, $false)
-    if ($hostProcess -and !$hostProcess.HasExited) {
-        & $cli quit --json | Out-Null
-        if (!$hostProcess.WaitForExit(5000)) { throw 'The test host did not exit after quit.' }
+    try {
+        if ($hostProcess) {
+            try {
+                Release 0x50
+                Release 0xdb
+                [ShortcutInput]::Key(0x1b, $false)
+            }
+            finally {
+                if (!$hostProcess.HasExited) {
+                    & $cli quit --json | Out-Null
+                    if (!$hostProcess.WaitForExit(5000)) {
+                        throw "The test host did not exit after quit. Its profile is '$profileRoot'."
+                    }
+                }
+            }
+        }
     }
-    $env:REDLIGHT_PROFILE_DIR = $previousProfile
+    finally {
+        $env:REDLIGHT_PROFILE_DIR = $previousProfile
+        try {
+            if ((!$hostProcess -or $hostProcess.HasExited) -and [IO.Directory]::Exists($profileRoot)) {
+                [IO.Directory]::Delete($profileRoot, $true)
+            }
+        }
+        finally {
+            if ($hostProcess) { $hostProcess.Dispose() }
+        }
+    }
 }
 
 $json = $checks | ConvertTo-Json

@@ -10,7 +10,9 @@ internal static class BackgroundUpdateTests
             bool signed = false, verified = false;
             var operations = new List<string>();
             var response = new TaskCompletionSource<UpdateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var cleaned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var current = release;
+            var clock = new TestClock();
             int checks = 0;
 
             BackgroundUpdates New(bool defaultProfile) => new(root.FullName, defaultProfile,
@@ -23,12 +25,20 @@ internal static class BackgroundUpdateTests
                 (mode, version, _) =>
                 {
                     operations.Add(mode);
-                    return Task.FromResult(mode == "Probe" ? signed : verified && version == release.AvailableVersion);
-                }, version =>
+                    if (mode == "Cleanup")
+                        cleaned.TrySetResult();
+                    return Task.FromResult(mode switch
+                    {
+                        "Probe" => signed,
+                        "Stage" => verified && version == release.AvailableVersion,
+                        "Cleanup" => true,
+                        _ => throw new InvalidOperationException($"Unexpected updater operation: {mode}")
+                    });
+                }, (version, relaunch) =>
                 {
-                    operations.Add($"Install {version}");
+                    operations.Add(relaunch ? $"Install and relaunch {version}" : $"Install {version}");
                     return true;
-                });
+                }, clock);
 
             using (var custom = New(false))
             {
@@ -41,6 +51,7 @@ internal static class BackgroundUpdateTests
                 await manual;
                 Assert(custom.Snapshot.Status == "available" && !custom.TryInstallOnQuit() && operations.Count == 0,
                     "A manual check can badge a portable profile without running helpers.");
+                Assert(custom.Snapshot.ReleaseNotes == release.ReleaseNotes, "Release notes reach the host snapshot.");
             }
 
             using (var host = New(true))
@@ -50,29 +61,74 @@ internal static class BackgroundUpdateTests
                     !host.TryInstallOnQuit() && operations.SequenceEqual(["Probe"]),
                     "Unsigned installed builds discover updates without staging.");
                 signed = true;
+                clock.Advance(TimeSpan.FromMinutes(11));
                 await host.RequestCheck();
                 Assert(host.Snapshot.CanInstallOnQuit && host.Snapshot.StagedVersion is null && !host.TryInstallOnQuit(),
                     "A failed payload verification cannot authorize install.");
                 verified = true;
                 await host.RequestCheck();
+                Assert(operations.Count(operation => operation == "Stage") == 1 && host.Snapshot.StagedVersion is null,
+                    "Repeated metadata checks cannot bypass staging backoff.");
+            }
+
+            using (var host = New(true))
+            {
+                await host.RequestCheck();
+                Assert(operations.Count(operation => operation == "Stage") == 1,
+                    "Staging backoff survives restart.");
+                clock.Advance(TimeSpan.FromDays(1));
+                await host.RequestCheck();
                 Assert(host.Snapshot.StagedVersion == release.AvailableVersion, "A verified package becomes ready.");
-                current = release with { Status = UpdateStatus.Failed, AvailableVersion = null, ReleasePage = null };
+                current = release with
+                {
+                    Status = UpdateStatus.Failed, AvailableVersion = null, ReleasePage = null, ReleaseNotes = null
+                };
+                await host.RequestCheck();
+                Assert(host.Snapshot.ReleaseNotes == release.ReleaseNotes, "A staged update keeps its notes after a failed check.");
+                Assert(host.Snapshot.CanInstallNow && host.TryInstallNow() &&
+                    operations[^1] == $"Install and relaunch {release.AvailableVersion}" && !host.TryInstallOnQuit(),
+                    "A transient metadata failure preserves the authenticated queued release.");
+            }
+
+            current = release;
+            using (var host = New(true))
+            {
                 await host.RequestCheck();
                 Assert(host.TryInstallOnQuit() && operations[^1] == $"Install {release.AvailableVersion}",
-                    "A transient metadata failure preserves the authenticated queued release.");
-                host.SetAutomatic(false);
-                Assert(!host.TryInstallOnQuit(), "Opting out disarms a previously staged install.");
+                    "A regular Quit can install a verified package without reopening Redlight.");
             }
-            current = release;
+
+            using (var host = New(true))
+            {
+                await host.RequestCheck();
+                Assert(host.Snapshot.CanInstallNow, "Automatic staging exposes the install action.");
+                host.SetAutomatic(false);
+                host.SetCheckAutomatically(false);
+                await cleaned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert(!host.Snapshot.CanInstallNow && !host.TryInstallOnQuit(),
+                    "Opting out disarms installation and requests cleanup.");
+            }
+
             using (var restarted = New(true))
             {
                 operations.Clear();
+                int previousChecks = checks;
+                restarted.Start();
+                Assert(!restarted.Snapshot.CheckAutomatically && checks == previousChecks,
+                    "Disabling automatic checks survives restart and prevents discovery on startup.");
                 await restarted.RequestCheck();
                 Assert(!restarted.Snapshot.Automatic && restarted.Snapshot.AvailableVersion == release.AvailableVersion &&
-                    operations.SequenceEqual(["Probe"]), "Opt-out survives restart while background discovery stays active.");
+                    operations.SequenceEqual(["Probe"]), "Disabling automatic staging still allows an explicit update check.");
             }
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    private sealed class TestClock : TimeProvider
+    {
+        private DateTimeOffset now = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => now;
+        internal void Advance(TimeSpan elapsed) => now += elapsed;
     }
 
     private static void Assert(bool value, string reason)

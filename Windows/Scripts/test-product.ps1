@@ -1,3 +1,6 @@
+#Requires -Version 5.1
+#Requires -PSEdition Desktop
+
 # Run with Windows PowerShell in an unlocked interactive desktop session.
 [CmdletBinding()]
 param(
@@ -158,6 +161,7 @@ function Get-RedlightIcon {
 
 function Open-FromTray {
     $icon = Get-RedlightIcon
+    $script:trayOpenedFromOverflow = !$icon
     if (!$icon) {
         $overflow = Wait-For 'Explorer notification overflow button' {
             Find-TrayButton '^SystemTray(?:\.Overflow|Overflow)|HiddenIcons|\|Show hidden icons$'
@@ -188,7 +192,7 @@ function Press-TrayEscape($Window) {
     Wait-TrayHidden 'Escape dismisses the Redlight popup without exiting'
 }
 
-function Test-TrayGeometry($Window, $Anchor) {
+function Test-TrayGeometry($Window, $Anchor, [bool]$FromOverflow) {
     $handle = [IntPtr]::new($Window.Current.NativeWindowHandle)
     $style = [RedlightAcceptance.Native]::WindowStyle($handle, -16)
     $extendedStyle = [RedlightAcceptance.Native]::WindowStyle($handle, -20)
@@ -203,13 +207,20 @@ function Test-TrayGeometry($Window, $Anchor) {
     $gapY = [Math]::Max(0, [Math]::Max($Anchor.Top - $bounds.Bottom, $bounds.Top - $Anchor.Bottom))
     Assert-True ($bounds.Left -ge $work.Left -and $bounds.Top -ge $work.Top -and
         $bounds.Right -le $work.Right -and $bounds.Bottom -le $work.Bottom) "Popup is outside the icon's monitor work area $work. $nativeDetails"
-    Assert-True ($gapX -le 32 * $scale -and $gapY -le 32 * $scale) "Popup is too far from the clicked icon $Anchor. $nativeDetails"
+    if ($FromOverflow) {
+        $workGapX = [Math]::Min($bounds.Left - $work.Left, $work.Right - $bounds.Right)
+        $workGapY = [Math]::Min($bounds.Top - $work.Top, $work.Bottom - $bounds.Bottom)
+        Assert-True ($workGapX -le 12 * $scale -and $workGapY -le 12 * $scale) "The overflow popup is away from the work-area corner. $nativeDetails"
+    } else {
+        Assert-True ($gapX -le 32 * $scale -and $gapY -le 32 * $scale) "Popup is too far from the clicked icon $Anchor. $nativeDetails"
+    }
     Assert-True ($bounds.Width / $scale -ge 280 -and $bounds.Width / $scale -le 330) "Unexpected tray popup width $($bounds.Width) at scale $scale. $nativeDetails"
     $settings = Wait-Control $Window 'OpenSettings'
     $settingsBounds = $settings.Current.BoundingRectangle
     Assert-True (!$settings.Current.IsOffscreen -and $bounds.Contains($settingsBounds)) "The tray popup clips the Settings control at $settingsBounds. $nativeDetails"
     return [ordered]@{
         icon = "$Anchor"
+        fromOverflow = $FromOverflow
         popup = "$bounds"
         workArea = "$work"
         widthDip = [Math]::Round($bounds.Width / $scale, 2)
@@ -871,6 +882,11 @@ $results = [ordered]@{
     commands = [Collections.Generic.List[object]]::new()
 }
 $previousProfile = $env:REDLIGHT_PROFILE_DIR
+$previousGammaPreference = $env:REDLIGHT_WINDOWS_SDR_GAMMA
+if ($ExpectedTintBackend -or $RequireAutomaticCompositor -or $TrayFilterOnly -or $ExerciseDisplayIsolation) {
+    # These scenarios measure software tint in screenshots or exercise a specific presenter.
+    $env:REDLIGHT_WINDOWS_SDR_GAMMA = '0'
+}
 $profileRoot = Join-Path ([IO.Path]::GetTempPath()) ("Redlight.Acceptance." + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($profileRoot)
 $env:REDLIGHT_PROFILE_DIR = $profileRoot
@@ -892,7 +908,27 @@ try {
     Assert-True ($previousDpiContext -ne [IntPtr]::Zero) 'The test could not enter Per-Monitor V2 DPI awareness.'
     $cold = [Diagnostics.Stopwatch]::StartNew()
     $shell = Start-Redlight
-    $window = Wait-For 'Redlight window' { Get-ShellWindow $shell } { param($w) $null -ne $w }
+    $masterId = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty, 'Master')
+    $shellPid = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ProcessIdProperty, $shell.Id)
+    $window = Wait-For 'Visible Redlight popup with enabled Master control' {
+        # WinUI can replace the first top-level window before its controls are ready.
+        $windowsForProcess = [Windows.Automation.AutomationElement]::RootElement.FindAll(
+            [Windows.Automation.TreeScope]::Children, $shellPid)
+        $candidates = @((Get-ShellWindow $shell)) + @($windowsForProcess | ForEach-Object { $_ })
+        foreach ($candidate in $candidates) {
+            if (!$candidate) { continue }
+            try {
+                $info = $candidate.Current
+                if ($info.Name -ne 'Redlight' -or $info.IsOffscreen) { continue }
+                $master = $candidate.FindFirst([Windows.Automation.TreeScope]::Descendants, $masterId)
+                if ($master -and $master.Current.IsEnabled) { return $candidate }
+            } catch [Windows.Automation.ElementNotAvailableException] {
+                # Query the replacement window on the next poll.
+            }
+        }
+    } { param($w) $null -ne $w }
     $results.windowObservedMs = $cold.ElapsedMilliseconds
     Assert-Equal $window.Current.Name 'Redlight' 'Window title'
     Assert-Equal $window.Current.ProcessId $shell.Id 'Window PID'
@@ -917,6 +953,7 @@ try {
     if ($ExpectedTintBackend) {
         Assert-True $supportsCaptureExclusion 'Retained tint checks require Windows capture exclusion support.'
     }
+    Assert-Equal $initial.outputPreferences.preferSdrGamma ($env:REDLIGHT_WINDOWS_SDR_GAMMA -ne '0') 'New profile SDR gamma preference'
     Assert-Equal $initial.outputPreferences.excludeCompositorFromCapture $supportsCaptureExclusion 'New profile capture preference'
     if ($supportsCaptureExclusion) {
         # The remaining baseline measurements intentionally sample the filtered desktop.
@@ -1093,6 +1130,12 @@ try {
     $results.capture.gammaReadable = $null -ne $gammaBaseline -and $null -ne $gammaActive
     $results.capture.gammaChanged = $results.capture.gammaReadable -and
         (($gammaBaseline -join ',') -ne ($gammaActive -join ','))
+    if ($primaryOutput.backend -eq 'Windows SDR gamma ramp') {
+        Assert-True $results.capture.gammaChanged 'Hardware gamma reported active without changing the readback.'
+        foreach ($channelStart in @(0, 256, 512)) {
+            Assert-True ($gammaActive[$channelStart] -le $gammaBaseline[$channelStart]) 'Hardware gamma raised the black point.'
+        }
+    }
     if (!$results.capture.gammaChanged) {
         $results.capture.active = Wait-For 'Warm, dimmed desktop pixel' { Read-Swatch $swatch } {
             param($pixel) $pixel[0] -ge 170 -and $pixel[0] -lt 250 -and
@@ -1103,6 +1146,8 @@ try {
     }
     if ($env:REDLIGHT_WINDOWS_MONITOR_COMPOSITOR -eq '1') {
         Assert-Equal $primaryOutput.backend 'Windows per-display compositor' 'Requested compositor backend'
+    }
+    if ($primaryOutput.backend -eq 'Windows per-display compositor') {
         $results.capture.blackWhileActive = Wait-For 'Compositor preserves the black swatch' { Read-Swatch $swatch 12 } {
             param($pixel) $pixel[0] -le 8 -and $pixel[1] -le 8 -and $pixel[2] -le 8
         }
@@ -1365,7 +1410,7 @@ try {
     }
     $window = Open-FromTray
     $null = Wait-Control $window 'Master'
-    $results.tray.geometry = Test-TrayGeometry $window $trayAnchor
+    $results.tray.geometry = Test-TrayGeometry $window $trayAnchor $trayOpenedFromOverflow
     $swatchClicks = [int]$swatch.Tag
     Assert-True ([RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)) 'The popup covers the outside-click fixture.'
     Wait-TrayHidden 'Clicking the desktop swatch dismisses the popup'
@@ -1385,6 +1430,14 @@ try {
     $window = Open-FromTray
     Press-TrayEscape $window
     $results.tray.escape = $true
+    $window = Open-FromTray
+    $handle = [IntPtr]::new($window.Current.NativeWindowHandle)
+    $null = Wait-For 'Redlight popup has keyboard focus before Alt+F4' {
+        [RedlightAcceptance.Native]::GetForegroundWindow()
+    } { param($foreground) $foreground -eq $handle }
+    [Windows.Forms.SendKeys]::SendWait('%{F4}')
+    Wait-TrayHidden 'Alt+F4 dismisses the Redlight popup without exiting'
+    $results.tray.altF4 = $true
     $window = Open-FromTray
     $null = Wait-For 'The reopened popup reflects its live filter' {
         $power = Wait-Control $window 'Master'
@@ -1932,6 +1985,7 @@ try {
     if ($shell) { $shell.Dispose() }
     if ($runtime) { $runtime.Dispose() }
     $env:REDLIGHT_PROFILE_DIR = $previousProfile
+    $env:REDLIGHT_WINDOWS_SDR_GAMMA = $previousGammaPreference
     if (!$results.cleanupFailure) {
         try { [IO.Directory]::Delete($profileRoot, $true) }
         catch { $results.cleanupFailure = $_.ToString(); $results.passed = $false }

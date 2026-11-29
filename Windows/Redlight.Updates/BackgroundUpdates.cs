@@ -4,70 +4,130 @@ namespace Redlight.Updates;
 
 public sealed record WindowsUpdateState(string? Status, string CurrentVersion, string? AvailableVersion,
     Uri? ReleasePage, string Message, bool Checking, bool CanInstallOnQuit, string? EligibilityReason,
-    bool Automatic, string? StagedVersion);
+    bool Automatic, string? StagedVersion)
+{
+    public bool CanCheckAutomatically { get; init; }
+    public bool CheckAutomatically { get; init; }
+    public string? ReleaseNotes { get; init; }
+    public bool CanInstallNow => StagedVersion is not null && CanInstallOnQuit;
+}
 
 /// <summary>One metadata request and at most one authenticated staging operation per host.</summary>
 public sealed class BackgroundUpdates : IDisposable
 {
     private const string Unavailable = "Automatic installation requires a signed, installed copy of Redlight.";
+    private const string StageFailed = "The update could not be downloaded and verified. Redlight will wait before retrying.";
     private readonly object gate = new();
     private readonly CancellationTokenSource stop = new();
     private readonly Timer timer;
-    private readonly string preference;
+    private readonly string automaticPreference;
+    private readonly string checkPreference;
+    private readonly string retryPath;
     private readonly bool defaultProfile;
     private readonly Func<CancellationToken, Task<UpdateResult>> check;
     private readonly Func<string, string?, CancellationToken, Task<bool>> helper;
-    private readonly Func<string, bool> install;
+    private readonly Func<string, bool, bool> install;
+    private readonly TimeProvider clock;
     private readonly ReleaseChecker? checker;
     private WindowsUpdateState state;
-    private bool automatic, disposed;
+    private bool automatic, checkAutomatically, disposed, cleanupPending, installStarted;
+    private bool eligible;
+    private DateTimeOffset probeExpires;
+    private readonly Dictionary<string, StageRetry> stageRetries;
     private Task? pending;
 
     public BackgroundUpdates(string directory, bool defaultProfile)
         : this(directory, defaultProfile, null, InstalledUpdater.RunAsync, InstalledUpdater.Install) { }
 
     internal BackgroundUpdates(string directory, bool defaultProfile, Func<CancellationToken, Task<UpdateResult>>? check,
-        Func<string, string?, CancellationToken, Task<bool>> helper, Func<string, bool> install)
+        Func<string, string?, CancellationToken, Task<bool>> helper, Func<string, bool, bool> install, TimeProvider? clock = null)
     {
         this.defaultProfile = defaultProfile;
         this.helper = helper;
         this.install = install;
+        this.clock = clock ?? TimeProvider.System;
         if (check is null)
         {
             checker = new();
             check = checker.CheckAsync;
         }
         this.check = check;
-        preference = Path.Combine(directory, "automatic-updates.txt");
-        try
-        {
-            automatic = File.ReadAllText(preference) == "on";
-        }
-        catch (FileNotFoundException) { automatic = true; }
-        catch (DirectoryNotFoundException) { automatic = true; }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { automatic = false; }
+        automaticPreference = Path.Combine(directory, "automatic-updates.txt");
+        checkPreference = Path.Combine(directory, "check-updates.txt");
+        retryPath = Path.Combine(directory, "update-retry.json");
+        automatic = ReadPreference(automaticPreference);
+        checkAutomatically = defaultProfile && ReadPreference(checkPreference);
+        stageRetries = ReadRetries();
         state = new(null, typeof(ReleaseChecker).Assembly.GetName().Version!.ToString(3), null, null, "",
-            false, false, Unavailable, false, null);
-        timer = new Timer(_ => RequestCheck(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            false, false, Unavailable, false, null)
+        {
+            CanCheckAutomatically = defaultProfile, CheckAutomatically = checkAutomatically
+        };
+        timer = new Timer(_ => Start(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     public WindowsUpdateState Snapshot { get { lock (gate) return state; } }
 
     public void Start()
     {
-        if (defaultProfile)
-            RequestCheck();
+        lock (gate)
+        {
+            if (checkAutomatically)
+                RequestCheck();
+            else if (defaultProfile && pending is null && !disposed)
+                pending = Task.Run(ProbeOnlyAsync);
+        }
     }
 
     public Task RequestCheck()
     {
         lock (gate)
         {
-            if (disposed) return Task.CompletedTask;
-            if (pending is { IsCompleted: false }) return pending;
+            if (disposed || installStarted) return Task.CompletedTask;
+            if (state.Checking) return pending!;
+            var previous = pending;
             state = state with { Checking = true };
-            return pending = Task.Run(CheckAsync);
+            return pending = Task.Run(async () =>
+            {
+                if (previous is not null) await previous.ConfigureAwait(false);
+                await CheckAsync().ConfigureAwait(false);
+            });
         }
+    }
+
+    private async Task ProbeOnlyAsync()
+    {
+        try
+        {
+            var available = await ProbeAsync(stop.Token).ConfigureAwait(false);
+            lock (gate)
+                if (!disposed)
+                    ApplyEligibility(available);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+    }
+
+    private async Task<bool> ProbeAsync(CancellationToken token)
+    {
+        if (!defaultProfile)
+            return false;
+        var now = clock.GetUtcNow();
+        if (now < probeExpires)
+            return eligible;
+        eligible = await helper("Probe", null, token).ConfigureAwait(false);
+        probeExpires = now + (eligible ? TimeSpan.FromDays(1) : TimeSpan.FromMinutes(10));
+        return eligible;
+    }
+
+    private void ApplyEligibility(bool available)
+    {
+        state = state with
+        {
+            CanInstallOnQuit = available,
+            EligibilityReason = available ? null : Unavailable,
+            Automatic = available && automatic,
+            StagedVersion = available ? state.StagedVersion : null
+        };
     }
 
     private async Task CheckAsync()
@@ -77,40 +137,53 @@ public sealed class BackgroundUpdates : IDisposable
         try
         {
             var result = await check(token).ConfigureAwait(false);
-            bool eligible = defaultProfile && await helper("Probe", null, token).ConfigureAwait(false);
-            bool stage;
+            bool available = await ProbeAsync(token).ConfigureAwait(false);
+            var version = result.AvailableVersion;
             lock (gate)
             {
-                if (disposed) return;
-                var version = result.AvailableVersion;
-                // A temporary discovery failure should not discard an already authenticated update.
-                bool preserve = result.Status == UpdateStatus.Failed && state.StagedVersion is not null && eligible;
-                var staged = preserve || eligible && version == state.StagedVersion ? state.StagedVersion : null;
+                if (disposed || installStarted) return;
+                ApplyEligibility(available);
+                // A temporary discovery failure should not discard an authenticated update.
+                bool preserve = result.Status == UpdateStatus.Failed && state.StagedVersion is not null;
                 state = state with
                 {
                     Status = preserve ? state.Status : JsonNamingPolicy.CamelCase.ConvertName(result.Status.ToString()),
                     CurrentVersion = result.CurrentVersion, Message = result.Message,
                     AvailableVersion = preserve ? state.AvailableVersion : version,
-                    ReleasePage = preserve ? state.ReleasePage : result.ReleasePage, CanInstallOnQuit = eligible,
-                    EligibilityReason = eligible ? null : Unavailable, Automatic = eligible && automatic, StagedVersion = staged
+                    ReleasePage = preserve ? state.ReleasePage : result.ReleasePage,
+                    ReleaseNotes = preserve ? state.ReleaseNotes : result.ReleaseNotes,
+                    StagedVersion = preserve || version == state.StagedVersion ? state.StagedVersion : null
                 };
-                stage = eligible && automatic && result.Status == UpdateStatus.Available &&
-                    result.HasUpdateManifest && version != null && staged == null;
-            }
-            failed = result.Status == UpdateStatus.Failed;
-            if (stage)
-            {
-                bool ready = await helper("Stage", result.AvailableVersion, token).ConfigureAwait(false);
-                lock (gate)
+                failed = result.Status == UpdateStatus.Failed;
+                if (!available || !automatic || result.Status != UpdateStatus.Available ||
+                    !result.HasUpdateManifest || version is null || state.StagedVersion is not null)
+                    return;
+                if (stageRetries.TryGetValue(version, out var retry) && clock.GetUtcNow() < retry.NextAttempt)
                 {
-                    if (disposed || !automatic) return;
-                    if (ready)
-                        state = state with { StagedVersion = result.AvailableVersion };
-                    else
-                    {
-                        failed = true;
-                        state = state with { Message = "The update could not be downloaded and verified." };
-                    }
+                    state = state with { Message = UpdateFailureMessage(version) };
+                    return;
+                }
+            }
+
+            bool ready = await helper("Stage", version, token).ConfigureAwait(false);
+            lock (gate)
+            {
+                if (disposed || !automatic) return;
+                if (ready)
+                {
+                    if (stageRetries.Remove(version))
+                        SaveRetries();
+                    state = state with { StagedVersion = version };
+                }
+                else
+                {
+                    int attempts = stageRetries.TryGetValue(version, out var retry) ? Math.Min(retry.Attempts + 1, 4) : 1;
+                    // A persistent publisher or download failure must not fetch the archive every hour.
+                    stageRetries[version] = new(attempts, clock.GetUtcNow() + TimeSpan.FromDays(1 << (attempts - 1)));
+                    if (stageRetries.Count > 16)
+                        stageRetries.Remove(stageRetries.MinBy(entry => entry.Value.NextAttempt).Key);
+                    SaveRetries();
+                    state = state with { Message = UpdateFailureMessage(version) };
                 }
             }
         }
@@ -125,11 +198,19 @@ public sealed class BackgroundUpdates : IDisposable
             lock (gate)
             {
                 state = state with { Checking = false };
-                pending = null;
-                if (!disposed && defaultProfile)
+                pending = cleanupPending && !disposed ? Task.Run(CleanupAsync) : null;
+                if (!disposed && !installStarted && checkAutomatically)
                     timer.Change(failed ? TimeSpan.FromHours(1) : TimeSpan.FromDays(1), Timeout.InfiniteTimeSpan);
             }
         }
+    }
+
+    private async Task CleanupAsync()
+    {
+        lock (gate)
+            cleanupPending = false;
+        try { await helper("Cleanup", null, stop.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
     }
 
     public void SetAutomatic(bool value)
@@ -138,23 +219,108 @@ public sealed class BackgroundUpdates : IDisposable
         {
             if (!state.CanInstallOnQuit)
                 throw new InvalidOperationException(Unavailable);
-            Directory.CreateDirectory(Path.GetDirectoryName(preference)!);
-            string temporary = preference + ".new";
-            File.WriteAllText(temporary, value ? "on" : "off");
-            File.Move(temporary, preference, true);
+            WriteSetting(automaticPreference, value ? "on" : "off");
             automatic = value;
             state = state with { Automatic = value, StagedVersion = value ? state.StagedVersion : null };
-            if (value)
+            if (value && checkAutomatically)
                 RequestCheck();
+            if (!value)
+            {
+                cleanupPending = true;
+                if (!state.Checking)
+                {
+                    var previous = pending;
+                    pending = Task.Run(async () =>
+                    {
+                        if (previous is not null) await previous.ConfigureAwait(false);
+                        await CleanupAsync().ConfigureAwait(false);
+                    });
+                }
+            }
         }
     }
 
-    public bool TryInstallOnQuit()
+    public void SetCheckAutomatically(bool value)
     {
         lock (gate)
-            return !disposed && defaultProfile && automatic && state.CanInstallOnQuit &&
-                state.StagedVersion is { } version && install(version);
+        {
+            if (!defaultProfile)
+                throw new InvalidOperationException("Scheduled update checks require the default Redlight profile.");
+            WriteSetting(checkPreference, value ? "on" : "off");
+            checkAutomatically = value;
+            state = state with { CheckAutomatically = value };
+            if (value)
+                RequestCheck();
+            else
+                timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
     }
+
+    public bool TryInstallOnQuit() => TryInstall(false);
+
+    public bool TryInstallNow() => TryInstall(true);
+
+    private bool TryInstall(bool relaunch)
+    {
+        lock (gate)
+        {
+            if (disposed || installStarted || !automatic || !state.CanInstallNow || state.StagedVersion is not { } version)
+                return false;
+            if (!install(version, relaunch))
+            {
+                state = state with { Message = "Redlight could not start the update installer." };
+                return false;
+            }
+            installStarted = true;
+            state = state with { StagedVersion = null };
+            return true;
+        }
+    }
+
+    private static string UpdateFailureMessage(string version) =>
+        InstalledUpdater.FailureLog(version) is { } log
+            ? $"The previous update installation failed. See {log} for details."
+            : StageFailed;
+
+    private static bool ReadPreference(string path)
+    {
+        try { return File.ReadAllText(path) == "on"; }
+        catch (FileNotFoundException) { return true; }
+        catch (DirectoryNotFoundException) { return true; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    private static void WriteSetting(string path, string value)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string temporary = path + ".new";
+        File.WriteAllText(temporary, value);
+        File.Move(temporary, path, true);
+    }
+
+    private Dictionary<string, StageRetry> ReadRetries()
+    {
+        try
+        {
+            var retries = JsonSerializer.Deserialize<Dictionary<string, StageRetry>>(File.ReadAllText(retryPath));
+            if (retries is { Count: <= 16 } && retries.Values.All(retry => retry is { Attempts: >= 1 and <= 4 }))
+                return retries;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        return new();
+    }
+
+    private void SaveRetries()
+    {
+        try
+        {
+            if (stageRetries.Count == 0) File.Delete(retryPath);
+            else WriteSetting(retryPath, JsonSerializer.Serialize(stageRetries));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    private sealed record StageRetry(int Attempts, DateTimeOffset NextAttempt);
 
     public void Dispose()
     {

@@ -277,12 +277,11 @@ if ($SwiftRuntimeDirectory) {
 
 $dotnetExecutable = (Get-Command dotnet -CommandType Application | Select-Object -First 1).Source
 Assert-NativeExecutable $dotnetExecutable
-$dotnetVersion = (Invoke-Checked $dotnetExecutable @('--version') | Out-String).Trim()
-Write-Host ".NET SDK $dotnetVersion"
-if ($dotnetVersion -notmatch '^10\.') { throw 'Select a .NET 10 SDK on PATH.' }
-
 Push-Location $repository
 try {
+    $dotnetVersion = (Invoke-Checked $dotnetExecutable @('--version') | Out-String).Trim()
+    Write-Host ".NET SDK $dotnetVersion"
+
     Invoke-Timed 'Portable Swift tests' {
         Invoke-Checked swift @('test', '--package-path', 'Packages/RedlightCore',
             '--parallel', '--scratch-path', (Join-Path $buildRoot 'Swift'))
@@ -317,10 +316,8 @@ try {
     Test-ManagedProject 'Update policy' 'Redlight.UpdateTests'
 
     $automationOutput = Join-Path $buildRoot 'Automation'
-    if ($IncludeSymbols) {
-        Invoke-Timed 'Crash symbol identity mismatch regression' {
-            & (Join-Path $PSScriptRoot 'tests/test-package-symbols.ps1') -TestDirectory $buildRoot -Dotnet $dotnetExecutable
-        }
+    Invoke-Timed 'Crash symbol identity mismatch regression' {
+        & (Join-Path $PSScriptRoot 'tests/test-package-symbols.ps1') -TestDirectory $buildRoot -Dotnet $dotnetExecutable
     }
     Invoke-Timed 'Production Swift automation build and policy tests' {
         $automationOptions = @{ Architecture = $Architecture; OutputDirectory = $automationOutput; Test = $true }
@@ -388,15 +385,27 @@ try {
             Test-PackagedCli $packageRoot $version
         }
         Invoke-Timed 'Packaged Swift runtime and managed automation ABI' {
-            $runtimeFiles = @($probeResult['runtime']['runtimeFiles'] | ForEach-Object { $_['name'] })
+            $report = Get-Content -LiteralPath (Join-Path $productOutput "$packageName-inventory.json") -Raw |
+                ConvertFrom-Json
+            $runtimeFiles = @($report.payload | Where-Object swiftRuntime | ForEach-Object path)
+            $missing = @($probeResult['runtime']['loadedAppLocalRuntimeFiles'] | ForEach-Object { $_['name'] } |
+                Where-Object { $_ -notin $runtimeFiles })
+            if ($missing.Count) { throw "Missing Swift DLLs used by the toolchain probe: $($missing -join ', ')." }
             Test-PackagedAutomation $packageRoot $runtimeFiles
         }
     } finally {
         if (Test-Path -LiteralPath $extracted) { Remove-Item -LiteralPath $extracted -Recurse -Force }
     }
+    $size = (Get-Item -LiteralPath $archive).Length
+    Write-Host "Product archive size: $size bytes."
+    if ($env:GITHUB_STEP_SUMMARY) {
+        Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY "`nProduct archive size: $size bytes."
+    }
     if ($env:GITHUB_OUTPUT) {
         Add-Content -LiteralPath $env:GITHUB_OUTPUT "product-directory=$productOutput"
         Add-Content -LiteralPath $env:GITHUB_OUTPUT "product-archive=$archive"
+        Add-Content -LiteralPath $env:GITHUB_OUTPUT "automation-library=$(Join-Path $automationOutput 'RedlightAutomation.dll')"
+        Add-Content -LiteralPath $env:GITHUB_OUTPUT "swift-runtime=$SwiftRuntimeDirectory"
         if ($IncludeSymbols) { Add-Content -LiteralPath $env:GITHUB_OUTPUT "symbol-archive=$symbolArchive" }
     }
 } finally {

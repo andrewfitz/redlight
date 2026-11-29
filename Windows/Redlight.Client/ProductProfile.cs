@@ -18,6 +18,7 @@ public static class ProductProfile
 
     public static string PipeName => PipeProtocol.SessionName() + PipeSuffix.Value;
     public static string InstanceScope => PipeName;
+    public static string DesktopOwnerMutex => @"Local\Redlight.DisplayOwner";
     internal static string LegacyDesktopOwnerMutex => @"Local\" + PipeProtocol.SessionName() + ".DisplayOwner";
     public static string EmergencyResetMutex => @"Local\" + PipeProtocol.SessionName() + ".EmergencyReset";
     public static string EmergencyStopEvent => @"Local\" + PipeProtocol.SessionName() + ".EmergencyStop";

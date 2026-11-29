@@ -15,21 +15,38 @@ and stop Redlight, choose Settings > Quit or run .\redlight.exe quit.
 
 Install or upgrade
 ------------------
-Extract the entire ZIP into a new folder and open Install-Redlight.cmd.
-Setup verifies the package contents and installs for your Windows user.
-Start Redlight from the Start menu. Stream Deck discovers redlight.exe
-in %LOCALAPPDATA%\Programs\Redlight on the next launch of its plugin.
+Download the release from https://github.com/andrewfitz/redlight/releases
+and extract the entire ZIP into a new folder. Open Windows PowerShell in
+that folder. Confirm that this command reports a valid signature and the
+expected publisher, Andrew Fitzgerald:
 
-Set launch at login in Redlight Settings, or run setup with
--StartAtLogin. Existing login preferences carry forward on upgrade.
-Settings shows available releases for your processor. In a signed
-installation, Update automatically downloads and verifies a signed
-release and applies it the next time you choose Quit. For manual
-upgrades or a development copy, open the release page, extract the
-matching ZIP into a new folder, and run setup.
+    Get-AuthenticodeSignature -LiteralPath .\Install-Redlight.ps1 | Format-List Status,SignerCertificate
+
+Then run:
+
+    powershell.exe -NoProfile -ExecutionPolicy AllSigned -File .\Install-Redlight.ps1
+
+Setup verifies the signed package inventory and product binaries before
+installing for your Windows user. Open Redlight from Start. To restore the
+displays in an emergency, open Redlight - Reset display from Start or run
+redlight.exe reset --force from Windows+R. Stream Deck discovers the
+installed CLI the next time its plugin launches.
+
+To use redlight.exe from other directories in PowerShell or Command Prompt,
+append -AddToPath to the setup command and open a new terminal from Start.
+Setup adds the install directory to the end of your user PATH and removes
+its entry on uninstall. An earlier redlight.exe on PATH takes precedence.
+
+Redlight starts at login after a new installation. Pass -NoStartAtLogin
+to opt out, or change the preference in Settings. Upgrades keep your
+existing preference. For a manual upgrade, extract the matching release
+into a new folder and run the same signed setup command.
 
 Uninstall from Settings > Apps > Installed apps. Your Redlight settings
 are kept. The portable and installed apps use the same per-user settings.
+If you added files to the install directory, setup prints the path to
+the folder where it preserved them.
 
-Redlight is distributed under the MIT License. See LICENSE.txt.
+Redlight is distributed under the PolyForm Shield License 1.0.0.
+See LICENSE.txt.
 The distribution also includes licenses and notices for bundled runtimes.

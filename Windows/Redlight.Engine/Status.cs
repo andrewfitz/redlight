@@ -7,6 +7,8 @@ public sealed partial class ProductEngine
     private static readonly JsonElement EmptyRule = JsonSerializer.SerializeToElement<object?>(null);
     private DisplaySnapshot? displaySnapshot;
     private AppSnapshot? appSnapshot;
+    private StoredRule[]? appRulePageSource;
+    private Guid appRulePageRevision;
     private PresetStatus[]? snapshotPresetSource;
     private IReadOnlyList<PresetStatus> snapshotPresets = [];
 
@@ -58,11 +60,22 @@ public sealed partial class ProductEngine
             page.NextOffset.HasValue);
     }
 
-    public (IReadOnlyList<AppStatus> Rules, int? NextOffset) GetAppRulesPage(int offset)
+    public (IReadOnlyList<AppStatus> Rules, int? NextOffset, Guid Revision) GetAppRulesPage(int offset,
+        Guid? expectedRevision = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         lock (gate)
-            return BuildAppRulesPage(offset, ActiveRule);
+        {
+            if (appRulePageSource != settings.Rules)
+            {
+                appRulePageSource = settings.Rules;
+                appRulePageRevision = Guid.NewGuid();
+            }
+            if (expectedRevision is { } revision && revision != appRulePageRevision)
+                throw new InvalidOperationException("App rules changed during listing. Run redlight apps list again.");
+            var page = BuildAppRulesPage(offset, ActiveRule);
+            return (page.Rules, page.NextOffset, appRulePageRevision);
+        }
     }
 
     private (IReadOnlyList<AppStatus> Rules, int? NextOffset) BuildAppRulesPage(int offset, StoredRule? activeRule)

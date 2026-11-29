@@ -16,9 +16,23 @@ The default `package-redlight.ps1` invocation produces an unsigned development b
 
 Run again with `-Architecture x64` and x64 Swift inputs from the same source revision and version. `-SignTool` can be omitted when the SDK's `signtool.exe` is on `PATH`. Use `-SigningCertificateStoreLocation LocalMachine` when the provisioned certificate is in that store. The default is `CurrentUser`.
 
-The packaging script signs the staged Redlight executables, assemblies, Swift automation DLL, and PowerShell installer with SHA-256 and an RFC 3161 timestamp. The `.cmd` launcher starts the PowerShell installer. The script requires trusted embedded signatures, the selected publisher thumbprint, and a trusted timestamp before generating the payload and ZIP checksums. Swift, .NET, and Windows App SDK runtime dependencies keep their vendor bytes and signatures. The resulting ZIP and checksums cover the signed payload. [Windows SDK SignTool](https://learn.microsoft.com/windows/win32/seccrypto/signtool)
+The packaging script signs the Redlight executables, assemblies, Swift automation DLL, PowerShell installer, updater and manifests with SHA-256 and an RFC 3161 timestamp. It retains valid embedded vendor signatures and signs unsigned PE dependencies with the configured release identity. It rejects invalid existing signatures. The separately retained `-inventory.json` report records each payload file's SHA-256, byte size, Swift runtime membership and signature treatment. It also records the final ZIP size and total installed bytes. [Windows SDK SignTool](https://learn.microsoft.com/windows/win32/seccrypto/signtool)
 
-Before distribution, extract each build on a clean supported Windows installation. Verify signatures against stock Windows trust, run the installer smoke tests, and retain the resulting archive and SHA-256 sidecar with the revision and version. Use `signtool verify /pa /all /tw` on the first-party files and require exit code `0`.
+Before distribution, verify both native builds on clean supported Windows installations with stock trust.
+
+```powershell
+./Windows/Scripts/verify-signed-package.ps1 -Archive $archive -SigningCertificateThumbprint $certificateThumbprint
+```
+
+This verifies the signed ZIP manifest, both checksum layers, the payload and the embedded publisher signatures. Use a signing identity confirmed independently of the archive. Exercise extraction, installation, first launch and login on a clean client account and keep that evidence with the exact package.
+
+## Shared macOS and Windows release
+
+`Tools/release.sh` owns creation of the shared release and publishes the DMG, release notes and Sparkle appcast. Commit the canonical three-part version in `VERSION` before creating a release that will carry Windows builds. Tag the exact reviewed revision.
+
+Configure the `windows-release-signing` runner group to allow only the reviewed Windows release workflow on protected version tags. Use isolated native x64 and ARM64 Windows runners with the toolchain in [Windows build and validation](../README.md), Windows SDK SignTool and the publisher certificate installed in the running user's Personal store. Use the `windows-release-signing` environment with required reviewers, restricted version tags and the `WINDOWS_SIGNER_THUMBPRINT` and `WINDOWS_TIMESTAMP_SERVER` variables. Restrict version tag creation and prevent tag updates. Use a separate protected `windows-release-publish` environment for release asset writes.
+
+Dispatch **Windows release** on the matching tag. The default run retains signed ZIPs, manifests, checksums and separate build evidence. With **publish** enabled, it uploads assets to the existing stable release for that tag after checking the Mac DMG and appcast. Recover partial attachment by rerunning failed jobs from the same workflow run, so the existing signatures and archive bytes match. The publish job checks any existing Windows assets byte-for-byte and uploads the signed manifests after the archives and checksums. Retain crash symbols in release storage before the workflow artifacts expire.
 
 ## Crash symbols
 
@@ -30,10 +44,10 @@ Run the Windows validation workflow manually with `retain-symbols` enabled to ex
 
 Run `./Windows/Scripts/tests/test-package-symbols.ps1 -TestDirectory $testDirectory` with the .NET 10 SDK to check that the verifier rejects a same-named portable PDB from a different build.
 
-To exercise argument validation without a signing certificate, run `./Windows/Scripts/tests/test-package-signing.ps1 -TestDirectory $testDirectory`. On Windows, pass `-SignTool $signToolPath` to include the missing-certificate check.
+Windows validation runs the signing preflight and mocked update trust regressions. Configure `WINDOWS_CI_TIMESTAMP_SERVER` and dispatch it with **signed-update** enabled to use a fresh, runner-local certificate and verify a real timestamped install and upgrade on both architectures. The test installs version `0.0.1`, probes the installed updater, rejects a tampered local ZIP, stages and installs `0.0.2`, and removes the fixture installation and trust entries. It calls the updater directly and performs no GitHub download or release write. Interactive host shutdown and relaunch require separate client validation.
 
 ## Automatic updates
 
 Publish the signed product ZIP and its matching `<archive>.zip.psd1` together under the `v<version>` GitHub release. Packaging signs the updater and generates the signed PowerShell data file after closing the archive. The manifest records the final ZIP SHA-256, filename, architecture, and version. Keep the existing `.sha256` alongside these assets for manual verification.
 
-Automatic updates require the same trusted timestamped signing certificate on the installed shell, updater, and release manifest. Certificate rotation therefore requires an intermediate trust migration or a manual installation. Staging verifies the archive before reporting it ready. Installation locks and verifies the cached bytes before extraction, runs the signed installer, and leaves Redlight closed after Quit. The per-user temporary folder holds the staged download and installation workspace.
+Automatic updates require the installed binaries and updater to share a trusted timestamped leaf certificate. A renewed release certificate can be accepted when the DER-encoded subject and issuer names match, both certificates carry the same authority key identifier, and their validated issuing certificate uses the same public key. Verify a real renewal with the selected provider before release. Use a verified manual installation for a publisher identity change. Staging verifies the signed manifest before downloading the ZIP and verifies the ZIP before reporting it ready. Installation locks and checks the cached bytes before extraction and runs the signed installer.

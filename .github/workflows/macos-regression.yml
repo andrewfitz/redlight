@@ -14,8 +14,12 @@ on:
       - 'Extensions/**'
       - 'Windows/Fixtures/**'
       - 'build.sh'
+      - 'Tools/**'
       - 'VERSION'
   push:
+    branches:
+      - master
+      - port/windows-native
     paths:
       - '.github/workflows/macos-regression.yml'
       - 'Package.swift'
@@ -27,6 +31,7 @@ on:
       - 'Extensions/**'
       - 'Windows/Fixtures/**'
       - 'build.sh'
+      - 'Tools/**'
       - 'VERSION'
 
 permissions:
@@ -35,6 +40,7 @@ permissions:
 jobs:
   swift-tests:
     name: Core and app tests
+    # GitHub-hosted macOS 27 ARM64 image.
     runs-on: xcode-27
     timeout-minutes: 30
     env:
@@ -53,3 +59,6 @@ jobs:
       - name: Test the macOS app
         if: ${{ !cancelled() }}
         run: xcrun swift test --only-use-versions-from-resolved-file
+      - name: Test build and release tooling
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s Tools/tests

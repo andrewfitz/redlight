@@ -23,14 +23,20 @@ if ($PSVersionTable.PSEdition -ne 'Desktop') {
 $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
 $installed = Join-Path $localAppData 'Programs\Redlight'
 $backup = $installed + '.backup'
+$stage = $installed + '.staging'
+$tombstone = $installed + '.uninstall'
+$launcher = Join-Path (Split-Path -Parent $installed) 'Redlight.Uninstall.ps1'
+$recoveryLauncher = Join-Path (Split-Path -Parent $installed) 'Redlight.Recover.ps1'
+$recoveryRunName = 'Redlight.SetupRecovery'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $approvalKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Redlight'
+$appPathKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\redlight.exe'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Redlight.lnk'
+$resetShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Redlight - Reset display.lnk'
 $shell = Join-Path $installed 'RedlightShell.exe'
 $hostExe = Join-Path $installed 'Redlight.Host.exe'
 $cli = Join-Path $installed 'redlight.exe'
-$setup = Join-Path $installed 'Install-Redlight.ps1'
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $packageName = [IO.Path]::GetFileNameWithoutExtension($archivePath)
 if ($packageName -notmatch '^Redlight-(\d+\.\d+\.\d+)-win-(arm64|x64)$') {
@@ -41,7 +47,7 @@ $testRoot = Join-Path ([IO.Path]::GetTempPath()) ("Redlight.InstallTest." + [Gui
 $previousProfile = $env:REDLIGHT_PROFILE_DIR
 $ownsInstallation = $false
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$testMutex = [Threading.Mutex]::new($false, "Global\Redlight.Setup.$identity")
+$testMutex = [Threading.Mutex]::new($false, "Global\Redlight.InstallTest.$identity")
 $acquired = $false
 $results = [ordered]@{
     passed = $false
@@ -102,11 +108,21 @@ function Get-OptionalRegistryValue([string]$Path) {
     }
 }
 
+function Get-RawUserPath {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+    if ($null -eq $key) { return }
+    try {
+        $value = $key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -ne $value) { return @{ Value = $value; Kind = $key.GetValueKind('Path') } }
+    }
+    finally { $key.Dispose() }
+}
+
 try {
     try { $acquired = $testMutex.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $acquired = $true }
-    Assert-True $acquired 'Another Redlight setup or test is running.'
-    foreach ($path in @($installed, $backup, $shortcut, $uninstallKey)) {
+    Assert-True $acquired 'Another Redlight installer test is running.'
+    foreach ($path in @($installed, $backup, $stage, $tombstone, $launcher, $recoveryLauncher, $shortcut, $resetShortcut, $appPathKey, $uninstallKey)) {
         Assert-True (-not (Test-Path -LiteralPath $path)) "Existing test state at $path."
     }
     $installParent = Split-Path -Parent $installed
@@ -116,6 +132,7 @@ try {
         Assert-True ($parent.PSIsContainer -and -not $redirected) 'The per-user Programs folder is redirected.'
     }
     Assert-True (-not (Get-OptionalRegistryValue $runKey)) 'A Redlight launch-at-login registration already exists.'
+    Assert-True (-not (Get-ItemPropertyValue -Path $runKey -Name $recoveryRunName -ErrorAction SilentlyContinue)) 'A Redlight recovery entry already exists.'
     $existingApproval = Get-OptionalRegistryValue $approvalKey
     Assert-True ($null -eq $existingApproval) 'A Redlight launch-at-login approval already exists.'
     $competitors = @(Get-Process -Name Redlight.Host, RedlightShell -ErrorAction SilentlyContinue |
@@ -137,6 +154,29 @@ try {
     $portableCli = Join-Path $package 'redlight.exe'
     $portableHost = Join-Path $package 'Redlight.Host.exe'
     $portableSetup = Join-Path $package 'Install-Redlight.ps1'
+    $setupOptions = @{}
+    if (-not (Test-Path -LiteralPath (Join-Path $package 'package-authenticity.psd1'))) {
+        $rejected = $false
+        try { & $portableSetup }
+        catch { $rejected = $_.Exception.Message -like '*could not verify the Authenticode signature*' }
+        Assert-True ($rejected -and -not (Test-Path -LiteralPath $installed)) 'Setup accepted an unsigned ZIP without an explicit opt-in.'
+        $setupOptions.AllowUnsignedPackage = $true
+        $results.rejectedUnsigned = $true
+    } else {
+        $inventoryPath = Join-Path $package 'SHA256SUMS.txt'
+        $inventory = [IO.File]::ReadAllBytes($inventoryPath)
+        try {
+            $modifiedInventory = [Text.Encoding]::UTF8.GetString($inventory)
+            $firstHashCharacter = if ($modifiedInventory[0] -eq '0') { '1' } else { '0' }
+            [IO.File]::WriteAllText($inventoryPath, $firstHashCharacter + $modifiedInventory.Substring(1))
+            $rejected = $false
+            try { & $portableSetup }
+            catch { $rejected = $_.Exception.Message -like '*does not match the signed manifest*' }
+            Assert-True ($rejected -and -not (Test-Path -LiteralPath $installed)) 'Setup accepted a modified signed-package inventory.'
+            $results.rejectedModifiedSignedInventory = $true
+        }
+        finally { [IO.File]::WriteAllBytes($inventoryPath, $inventory) }
+    }
     $portableVersion = (& $portableCli --version | Out-String).Trim()
     Assert-True ($LASTEXITCODE -eq 0 -and $portableVersion -eq $version) "Portable CLI version was '$portableVersion'."
 
@@ -159,20 +199,51 @@ try {
     [IO.File]::WriteAllText($unrelatedFile, 'preserve this')
     [IO.File]::WriteAllText($unrelatedInventory, 'unrelated inventory')
     $rejected = $false
-    try { & $portableSetup }
+    try { & $portableSetup @setupOptions }
     catch { $rejected = $_.Exception.Message -like '*cannot identify a Redlight installation*' }
     Assert-True ($rejected -and [IO.File]::ReadAllText($unrelatedFile) -eq 'preserve this') 'Setup modified a directory it does not own.'
     Remove-Item -LiteralPath $unrelatedFile, $unrelatedInventory
     [IO.Directory]::Delete($installed)
     $results.protectedUnrelatedDirectory = $true
 
-    & $portableSetup -StartAtLogin
-    $ownsInstallation = $true
+    $lockDirectory = Join-Path $localAppData 'Redlight.OperationLocks'
+    [void][IO.Directory]::CreateDirectory($lockDirectory)
+    $setupLockPath = Join-Path $lockDirectory 'Setup.lock'
+    $heldSetupLock = [IO.File]::Open($setupLockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        $rejected = $false
+        try { & $portableSetup @setupOptions }
+        catch { $rejected = $_.Exception.Message -like '*Another Redlight setup is running*' }
+        Assert-True ($rejected -and -not (Test-Path -LiteralPath $installed)) 'Setup ran while its per-user lock was held.'
+    }
+    finally { $heldSetupLock.Dispose() }
+
+    $previousUserPath = Get-RawUserPath
+    # A process can reserve the old global name with a different kernel object type.
+    $squatter = [Threading.EventWaitHandle]::new($false, 'ManualReset', "Global\Redlight.Setup.$identity")
+    try {
+        & $portableSetup @setupOptions
+        $ownsInstallation = $true
+    }
+    finally { $squatter.Dispose() }
+    Assert-True (Test-Path -LiteralPath $setupLockPath -PathType Leaf) 'Setup removed its lock file after release.'
+    $results.privateSetupLock = $true
+    $defaultUserPath = Get-RawUserPath
+    Assert-True (($defaultUserPath | ConvertTo-Json -Compress) -ceq ($previousUserPath | ConvertTo-Json -Compress)) 'Setup changed PATH without opt-in.'
     Assert-True (Test-Path -LiteralPath $cli -PathType Leaf) 'CLI is missing from the Stream Deck discovery path.'
     $installedVersion = (& $cli --version | Out-String).Trim()
     Assert-True ($LASTEXITCODE -eq 0 -and $installedVersion -eq $version) "Installed CLI version was '$installedVersion'."
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
     Assert-True ($link.TargetPath -eq $shell) 'Start menu shortcut points to the wrong executable.'
+    $shellFolder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path -Parent $shortcut))
+    $shellItem = $shellFolder.ParseName((Split-Path -Leaf $shortcut))
+    Assert-True ($shellItem.ExtendedProperty('System.AppUserModel.ID') -ceq 'Cinesomatic.Redlight') 'Start menu shortcut has the wrong AppUserModelID.'
+    $results.startMenuIdentity = $true
+    $reset = (New-Object -ComObject WScript.Shell).CreateShortcut($resetShortcut)
+    Assert-True ($reset.TargetPath -eq $cli -and $reset.Arguments -eq 'reset --force') 'Reset display shortcut is incorrect.'
+    $appPath = Get-Item -LiteralPath $appPathKey
+    try { Assert-True ($appPath.GetValue('') -eq $cli) 'Win+R registration points to the wrong executable.' }
+    finally { $appPath.Dispose() }
     Assert-True ((Get-ItemPropertyValue -Path $uninstallKey -Name DisplayVersion) -eq $version) 'Installed Apps version mismatch.'
     $hostCommand = '"{0}"' -f $hostExe
     Assert-True ((Get-OptionalRegistryValue $runKey) -eq $hostCommand) 'The login Run entry is incorrect.'
@@ -181,16 +252,42 @@ try {
     $unownedFile = Join-Path $installed 'user-file.txt'
     [IO.File]::WriteAllText($unownedFile, 'keep this')
     $rejected = $false
-    try { & $portableSetup }
+    try { & $portableSetup @setupOptions }
     catch { $rejected = $_.Exception.Message -like '*Move this file or folder*' }
     Assert-True ($rejected -and [IO.File]::ReadAllText($unownedFile) -eq 'keep this') 'Setup did not preserve an unowned file.'
     Remove-Item -LiteralPath $unownedFile
     [IO.Directory]::Move($installed, $backup)
-    & $portableSetup
+    [void][IO.Directory]::CreateDirectory($stage)
+    & $portableSetup @setupOptions -AddToPath
     Assert-True ((Test-Path -LiteralPath $cli) -and -not (Test-Path -LiteralPath $backup)) 'Setup did not recover an interrupted upgrade.'
+    Assert-True (-not (Test-Path -LiteralPath $stage)) 'Setup did not recover an abandoned staging directory.'
+    Assert-True (-not (Test-Path -LiteralPath $recoveryLauncher)) 'Successful setup retained an upgrade recovery launcher.'
+    Assert-True (-not (Get-ItemPropertyValue -Path $runKey -Name $recoveryRunName -ErrorAction SilentlyContinue)) 'Successful setup retained an upgrade recovery entry.'
     $results.protectedUnownedFiles = $true
     $results.recoveredInterruptedUpgrade = $true
     Assert-True ((Get-OptionalRegistryValue $runKey) -eq $hostCommand) 'Upgrade lost the login preference.'
+    $updatedUserPath = Get-RawUserPath
+    $expectedUserPath = if ($null -eq $previousUserPath -or $previousUserPath.Value -eq '') { $installed }
+                        else { "$($previousUserPath.Value);$installed" }
+    Assert-True ($updatedUserPath.Value -ceq $expectedUserPath) 'Setup did not append to the user PATH as requested.'
+    if ($null -ne $previousUserPath) {
+        Assert-True ($updatedUserPath.Kind -eq $previousUserPath.Kind) 'Setup changed the user PATH registry type.'
+    }
+    $originalProcessPath = $env:Path
+    Push-Location -LiteralPath $testRoot
+    try {
+        $env:Path = ([Environment]::GetEnvironmentVariable('Path', 'Machine'),
+            [Environment]::GetEnvironmentVariable('Path', 'User')) -join ';'
+        $command = Get-Command redlight.exe -CommandType Application
+        Assert-True ($command.Source -eq $cli) 'PATH resolved redlight.exe to a different executable.'
+        $pathVersion = (& redlight.exe --version | Out-String).Trim()
+        Assert-True ($LASTEXITCODE -eq 0 -and $pathVersion -eq $version) 'PATH-discovered CLI returned an unexpected version.'
+    }
+    finally {
+        $env:Path = $originalProcessPath
+        Pop-Location
+    }
+    $results.cliOnPath = $true
 
     if (-not $Headless) {
         $window = Start-Process -FilePath $link.TargetPath -WorkingDirectory $link.WorkingDirectory -PassThru
@@ -200,7 +297,7 @@ try {
         $null = $before.Handle
         $null = Wait-Status $cli
         $null = Invoke-Cli $cli @('off')
-        & $portableSetup
+        & $portableSetup @setupOptions
         Assert-True ($before.HasExited -and $before.ExitCode -eq 0) 'The original host survived upgrade or failed on shutdown.'
         Assert-True ($window.WaitForExit(10000)) 'The shell survived upgrade.'
         Assert-True ((Get-OptionalRegistryValue $runKey) -eq $hostCommand) 'Upgrade lost the login preference.'
@@ -212,16 +309,63 @@ try {
         $results.reinstallWhileRunning = $true
     }
 
-    & $setup -Uninstall
+    [IO.File]::WriteAllText($unownedFile, 'keep this')
+    $savedPrefix = 'Redlight.saved-*'
+    $savedBefore = @(Get-ChildItem -LiteralPath $installParent -Filter $savedPrefix -Directory |
+        ForEach-Object { $_.FullName })
+    $uninstall = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name QuietUninstallString
+    if ($uninstall -notmatch '^"([^"]+)" (.+)$') { throw 'QuietUninstallString is malformed.' }
+    $testMutex.ReleaseMutex()
+    $acquired = $false
+    try {
+        $uninstaller = Start-Process -FilePath $Matches[1] -ArgumentList $Matches[2] -Wait -PassThru
+    }
+    finally {
+        try { $acquired = $testMutex.WaitOne(15000) }
+        catch [Threading.AbandonedMutexException] { $acquired = $true }
+        Assert-True $acquired 'Could not reacquire the test mutex after uninstall.'
+    }
+    Assert-True ($uninstaller.ExitCode -eq 0) "Registered uninstall returned $($uninstaller.ExitCode)."
+    $savedAfter = @(Get-ChildItem -LiteralPath $installParent -Filter $savedPrefix -Directory |
+        Where-Object { $_.FullName -notin $savedBefore })
+    Assert-True ($savedAfter.Count -eq 1) 'Uninstall did not move the folder containing unmanaged files to safety.'
+    $savedFile = Join-Path $savedAfter[0].FullName 'user-file.txt'
+    Assert-True ([IO.File]::ReadAllText($savedFile) -eq 'keep this') 'Uninstall did not preserve the unmanaged file.'
+    [IO.Directory]::Delete($savedAfter[0].FullName, $true)
     if (-not $Headless) {
         Assert-True ($after.HasExited -and $after.ExitCode -eq 0) 'Uninstall did not stop the host cleanly.'
     }
-    foreach ($path in @($installed, $shortcut, $uninstallKey)) {
+    foreach ($path in @($installed, $tombstone, $launcher, $shortcut, $resetShortcut, $appPathKey, $uninstallKey)) {
         Assert-True (-not (Test-Path -LiteralPath $path)) "Uninstall left behind $path."
     }
     Assert-True (-not (Get-OptionalRegistryValue $runKey)) 'Uninstall left behind the login Run entry.'
+    $finalUserPath = Get-RawUserPath
+    Assert-True (($finalUserPath | ConvertTo-Json -Compress) -ceq ($previousUserPath | ConvertTo-Json -Compress)) 'Uninstall did not restore the original user PATH.'
+    $results.restoredUserPath = $true
     Assert-True ((Get-ChildItem -LiteralPath $env:REDLIGHT_PROFILE_DIR -File | Measure-Object).Count -gt 0) 'Uninstall removed settings.'
     $results.uninstall = $true
+    & $portableSetup @setupOptions -NoStartAtLogin
+    Assert-True (-not (Get-OptionalRegistryValue $runKey)) 'Setup did not respect -NoStartAtLogin.'
+    $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $recoveryCommand = '"{0}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "{1}" -RecoveryOnly' -f $windowsPowerShell, $recoveryLauncher
+    [IO.File]::Copy((Join-Path $installed 'Install-Redlight.ps1'), $recoveryLauncher)
+    [void](New-ItemProperty -LiteralPath $runKey -Name $recoveryRunName -Value $recoveryCommand -PropertyType String)
+    [IO.Directory]::Move($installed, $backup)
+    & $recoveryLauncher -RecoveryOnly
+    Assert-True ((Test-Path -LiteralPath $cli) -and -not (Test-Path -LiteralPath $backup)) 'Login recovery did not restore the previous install.'
+    Assert-True (-not (Test-Path -LiteralPath $recoveryLauncher)) 'Login recovery retained its launcher.'
+    Assert-True (-not (Get-ItemPropertyValue -Path $runKey -Name $recoveryRunName -ErrorAction SilentlyContinue)) 'Login recovery did not remove its startup registration.'
+    Assert-True (-not (Get-OptionalRegistryValue $runKey)) 'Login recovery ignored the previous launch-at-login preference.'
+    $recoveredProcesses = @(Get-Process -Name Redlight.Host -ErrorAction SilentlyContinue |
+        Where-Object { $_.SessionId -eq $session -and $_.Path -eq $hostExe })
+    Assert-True ($recoveredProcesses.Count -eq 0) 'Login recovery launched Redlight despite -NoStartAtLogin.'
+    $results.recoveredAtLogin = $true
+    [IO.Directory]::Move($installed, $tombstone)
+    Remove-Item -LiteralPath (Join-Path $tombstone 'Install-Redlight.ps1') -Force
+    & $launcher -Uninstall
+    Assert-True (-not (Test-Path -LiteralPath $tombstone)) 'Setup did not finish an interrupted uninstall.'
+    Assert-True (-not (Test-Path -LiteralPath $uninstallKey)) 'Interrupted uninstall left its Installed Apps entry.'
+    $results.recoveredInterruptedUninstall = $true
     $results.passed = $true
 }
 catch {
@@ -230,7 +374,8 @@ catch {
 }
 finally {
     try {
-        if ($ownsInstallation -and ((Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $backup))) {
+        if ($ownsInstallation -and ((Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $backup) -or
+                (Test-Path -LiteralPath $tombstone) -or (Test-Path -LiteralPath $uninstallKey))) {
             & $portableSetup -Uninstall
         }
         if (-not $Headless -and $null -ne (Get-Variable portableCli -ErrorAction SilentlyContinue) -and

@@ -21,12 +21,14 @@ internal static class ProductCommand
 
         List<JsonElement> rules = [];
         int offset = 0;
+        Guid? revision = null;
         while (true)
         {
-            var page = await client.SendAsync(new { command = "appRulesPage", offset }, startIfMissing: false);
+            var page = await client.SendAsync(new { command = "appRulesPage", offset, revision }, startIfMissing: false);
             if (!page.GetProperty("ok").GetBoolean())
                 return page;
             var status = page.GetProperty("status");
+            revision = status.GetProperty("revision").GetGuid();
             rules.AddRange(status.GetProperty("appRules").EnumerateArray());
             var next = status.GetProperty("nextOffset");
             if (next.ValueKind == JsonValueKind.Null)

@@ -59,10 +59,17 @@ if ($parseErrors) { throw $parseErrors[0] }
 foreach ($definition in $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     . ([scriptblock]::Create($definition.Extent.Text))
 }
-$publisher = 'expected'
-$certificate = @{ Thumbprint = $publisher }
+$publisher = @{
+    Thumbprint = 'installed'
+    SubjectName = @{ RawData = [byte[]]@(1) }
+    IssuerName = @{ RawData = [byte[]]@(2) }
+    Extensions = @{ '2.5.29.35' = @{ RawData = [byte[]]@(3) } }
+    IssuerPublicKey = 'expected key'
+}
+$certificate = $publisher.Clone()
 $mockSignature = @{ Status = 'Valid'; SignatureType = 'Authenticode'; SignerCertificate = $certificate; TimeStamperCertificate = 'timestamp' }
 function Get-AuthenticodeSignature([string]$LiteralPath) { return $mockSignature }
+function Get-IssuerPublicKey($Certificate) { return $Certificate.IssuerPublicKey }
 $Version = '2.1.0'
 $architecture = 'arm64'
 $fileName = 'Redlight-2.1.0-win-arm64.zip'
@@ -70,7 +77,10 @@ $fileName = 'Redlight-2.1.0-win-arm64.zip'
 $zip = Join-Path $output $fileName
 $manifest = "$zip.psd1"
 function Assert-VerifierRejects([string]$Expected) {
-    try { Assert-VerifiedArchive $output }
+    try {
+        $verified = Get-VerifiedManifest $manifest
+        Assert-VerifiedArchive $zip $verified.SHA256
+    }
     catch { if ($_.Exception.Message.Contains($Expected)) { return }; throw }
     throw "Expected rejection: $Expected"
 }
@@ -79,10 +89,18 @@ try {
     $hash = (Get-FileHash -LiteralPath $zip).Hash
     $metadata = "@{ Version = '$Version'; Architecture = '$architecture'; FileName = '$fileName'; SHA256 = '$hash' }"
     [IO.File]::WriteAllText($manifest, $metadata, [Text.Encoding]::Unicode)
-    Assert-VerifiedArchive $output
-    $certificate.Thumbprint = 'unexpected'
+    $verified = Get-VerifiedManifest $manifest
+    Assert-VerifiedArchive $zip $verified.SHA256
+    $certificate.Thumbprint = 'renewed'
+    if ((Get-VerifiedManifest $manifest).Thumbprint -ne 'renewed') { throw 'Expected renewal to be accepted.' }
+    foreach ($field in @('SubjectName', 'IssuerName', 'Extensions')) {
+        $certificate[$field] = if ($field -eq 'Extensions') { @{} } else { @{ RawData = [byte[]]@(9) } }
+        Assert-VerifierRejects 'publisher mismatch'
+        $certificate[$field] = $publisher[$field]
+    }
+    $certificate.IssuerPublicKey = 'unexpected key'
     Assert-VerifierRejects 'publisher mismatch'
-    $certificate.Thumbprint = $publisher
+    $certificate.IssuerPublicKey = $publisher.IssuerPublicKey
     $mockSignature.Status = 'NotSigned'
     Assert-VerifierRejects 'Missing trusted'
     $mockSignature.Status = 'Valid'

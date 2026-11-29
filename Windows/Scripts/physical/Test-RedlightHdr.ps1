@@ -1,3 +1,6 @@
+#Requires -Version 5.1
+#Requires -PSEdition Desktop
+
 # Invoked by the physical kit after package and desktop validation.
 [CmdletBinding(DefaultParameterSetName = 'Profile')]
 param(

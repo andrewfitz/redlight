@@ -1,3 +1,6 @@
+#Requires -Version 5.1
+#Requires -PSEdition Desktop
+
 # Run in an unlocked local Windows PowerShell 5.1 desktop on physical AMD64 hardware.
 [CmdletBinding(DefaultParameterSetName = 'Sdr')]
 param(

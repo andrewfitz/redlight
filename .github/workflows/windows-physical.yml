@@ -10,10 +10,14 @@ on:
       backend:
         description: Redlight backend to exercise
         type: choice
-        options: [Default, MonitorCompositor]
+        options: [Default, MonitorCompositor, GpuTint, Layered]
         default: Default
       desktop_ready:
         description: Operator confirms dedicated physical AMD64 Windows 11, local unlocked SDR desktop and idle input
+        type: boolean
+        default: false
+      test_install:
+        description: Also exercise install, running-host upgrade and uninstall on a disposable local account
         type: boolean
         default: false
 
@@ -37,12 +41,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TRUSTED_BRANCH: ${{ vars.REDLIGHT_PHYSICAL_BRANCH || github.event.repository.default_branch }}
+          RUNNER_GROUP: ${{ vars.REDLIGHT_PHYSICAL_RUNNER_GROUP }}
           DESKTOP_READY: ${{ inputs.desktop_ready }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
         shell: bash
         run: |
           if [[ "$DESKTOP_READY" != true || "$GITHUB_REF" != "refs/heads/$TRUSTED_BRANCH" ]]; then
             echo "::error::Dispatch from the trusted branch with operator confirmation."
+            exit 1
+          fi
+          if [[ -z "$RUNNER_GROUP" ]]; then
+            echo "::error::Configure REDLIGHT_PHYSICAL_RUNNER_GROUP with a restricted organization runner group."
             exit 1
           fi
           if [[ ! "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
@@ -73,7 +82,9 @@ jobs:
     name: AMD64 physical desktop (${{ inputs.backend }})
     needs: provenance
     environment: windows-physical
-    runs-on: [self-hosted, Windows, X64, '${{ vars.REDLIGHT_PHYSICAL_RUNNER_LABEL || ''redlight-physical'' }}']
+    runs-on:
+      group: ${{ vars.REDLIGHT_PHYSICAL_RUNNER_GROUP }}
+      labels: [self-hosted, Windows, X64, '${{ vars.REDLIGHT_PHYSICAL_RUNNER_LABEL || ''redlight-physical'' }}']
     concurrency:
       group: windows-physical-desktop
       cancel-in-progress: false
@@ -86,6 +97,7 @@ jobs:
         shell: powershell
     env:
       BACKEND: ${{ inputs.backend }}
+      TEST_INSTALL: ${{ inputs.test_install }}
       VALIDATION_RUN: ${{ needs.provenance.outputs.run-id }}
       ARTIFACT_ID: ${{ needs.provenance.outputs.id }}
       ARTIFACT_DIGEST: ${{ needs.provenance.outputs.digest }}
@@ -178,10 +190,23 @@ jobs:
               sha256 = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
               osBuild = [int]$os.BuildNumber
               passed = $false
+              shortcuts = 'not-run'
+              installer = 'not-requested'
           }
           try {
               $parameters = @{ ProductZip = $archive.FullName; Backend = $env:BACKEND; EvidenceRoot = $localEvidence }
               & ./Windows/Scripts/physical/Test-RedlightPhysical.ps1 @parameters *> "$localEvidence/console.txt"
+              $productName = [IO.Path]::GetFileNameWithoutExtension($archive.Name)
+              $productReport = Get-ChildItem -Path "$localEvidence/*/product.json" -File | Select-Object -First 1
+              $package = Join-Path $productReport.DirectoryName "package/$productName"
+              $summary.shortcuts = 'failed'
+              & ./Windows/Scripts/test-shortcuts.ps1 -PackageDirectory $package -EvidencePath "$localEvidence/shortcuts.json" *> "$localEvidence/shortcuts-console.txt"
+              $summary.shortcuts = 'passed'
+              if ($env:TEST_INSTALL -eq 'true') {
+                  $summary.installer = 'failed'
+                  & ./Windows/Scripts/test-install.ps1 -Archive $archive.FullName -EvidencePath "$localEvidence/installer.json" *> "$localEvidence/installer-console.txt"
+                  $summary.installer = 'passed'
+              }
               $summary.passed = $true
           } catch {
               ($_ | Format-List * -Force | Out-String) |
@@ -192,6 +217,8 @@ jobs:
               if ($report.Count -eq 1) {
                   $product = Get-Content -LiteralPath $report[0].FullName -Raw | ConvertFrom-Json
                   $summary.passed = $summary.passed -and ($product.passed -eq $true)
+                  $summary.activeBackends = @($product.activeOutput |
+                      Where-Object state -eq 'active' | Select-Object -ExpandProperty backend -Unique)
                   $summary.capture = [ordered]@{
                       baseline = [int[]]$product.capture.baseline
                       active = [int[]]$product.capture.active
@@ -231,5 +258,5 @@ jobs:
           - Backend requested **$env:BACKEND**
           - Harness step **$env:HARNESS_OUTCOME**
 
-          Scope is the portable x64 archive and the automated digital desktop checks on this physical Windows 11 AMD64 SDR configuration. See qualification.json for the swatch and isolation summary and the local product.json for full results. Optical appearance, installer, updates, ARM64, HDR and the additional scenarios in Windows/PHYSICAL-PRODUCT.md require separate evidence.
+          Scope is the x64 package on this physical Windows 11 AMD64 SDR configuration. See qualification.json for the swatch, isolation, shortcuts and opt-in installer results and the local product.json for full desktop results. Optical appearance, updates, ARM64, HDR and the additional scenarios in Windows/PHYSICAL-PRODUCT.md require separate evidence.
           "@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

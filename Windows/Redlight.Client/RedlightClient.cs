@@ -49,8 +49,8 @@ public sealed class RedlightClient : IProductClient
         var pipeName = ProductProfile.PipeName;
         var payload = Encode(command);
 
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(StartupTimeout);
+        using var startup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        startup.CancelAfter(StartupTimeout);
         using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
             PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
 
@@ -62,7 +62,7 @@ public sealed class RedlightClient : IProductClient
                 {
                     if (!IsOwned(ProductProfile.ProfileOwnerMutex) && WindowsPipeAccess.IsMissing(pipeName))
                         throw new HostUnavailableException();
-                    await ConnectWhileOwnedAsync(pipe, pipeName, timeout.Token).ConfigureAwait(false);
+                    await ConnectWhileOwnedAsync(pipe, pipeName, startup.Token).ConfigureAwait(false);
                 }
                 else
                 {
@@ -71,12 +71,12 @@ public sealed class RedlightClient : IProductClient
                     if (commandWhenStarting is not null)
                         payload = Encode(commandWhenStarting);
                     using var launched = StartHost();
-                    await ConnectAfterLaunchAsync(pipe, launched, timeout.Token).ConfigureAwait(false);
+                    await ConnectAfterLaunchAsync(pipe, launched, startup.Token).ConfigureAwait(false);
                 }
             }
             else
             {
-                await pipe.ConnectAsync(timeout.Token).ConfigureAwait(false);
+                await pipe.ConnectAsync(startup.Token).ConfigureAwait(false);
             }
             if (!WindowsPipeAccess.IsOwnedByCurrentUser(pipe))
                 throw new UnauthorizedAccessException("The Redlight command endpoint belongs to a different Windows user.");
@@ -84,12 +84,14 @@ public sealed class RedlightClient : IProductClient
             if (hostProcess is null)
                 throw new UnauthorizedAccessException("A different executable owns the Redlight command endpoint. Quit the other Redlight copy.");
 
-            timeout.CancelAfter(ExchangeTimeout);
+            using var exchange = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            exchange.CancelAfter(ExchangeTimeout);
             // A transport failure after writing may leave the command applied.
-            await PipeProtocol.WriteAsync(pipe, payload, timeout.Token).ConfigureAwait(false);
-            var reply = await PipeProtocol.ReadAsync(pipe, timeout.Token).ConfigureAwait(false);
-            try { await pipe.WriteAsync(new byte[] { 0 }, timeout.Token).ConfigureAwait(false); }
+            await PipeProtocol.WriteAsync(pipe, payload, exchange.Token).ConfigureAwait(false);
+            var reply = await PipeProtocol.ReadAsync(pipe, exchange.Token).ConfigureAwait(false);
+            try { await pipe.WriteAsync(new byte[] { 0 }, exchange.Token).ConfigureAwait(false); }
             catch (IOException) { } // The complete reply has already arrived.
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
             using var document = JsonDocument.Parse(reply, new JsonDocumentOptions { MaxDepth = 32 });
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object ||
@@ -105,8 +107,9 @@ public sealed class RedlightClient : IProductClient
             if (startIfMissing && mayRetryAfterQuit && IsQuittingReply(root, ok))
             {
                 pipe.Dispose();
-                timeout.CancelAfter(StartupTimeout);
-                await WindowsPipeAccess.WaitForExitAsync(hostProcess, timeout.Token).ConfigureAwait(false);
+                using var retiring = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                retiring.CancelAfter(StartupTimeout);
+                await WindowsPipeAccess.WaitForExitAsync(hostProcess, retiring.Token).ConfigureAwait(false);
                 return await SendCoreAsync(command, startIfMissing, commandWhenStarting, cancellationToken,
                     mayRetryAfterQuit: false).ConfigureAwait(false);
             }
@@ -220,7 +223,8 @@ public sealed class RedlightClient : IProductClient
         if (!File.Exists(path))
             throw new FileNotFoundException("Redlight's command host is missing from its installation.", path);
 
-        HostAuthenticode.VerifySibling(path);
+        using var host = File.OpenRead(path);
+        HostAuthenticode.VerifySibling(path, host);
 
         try
         {

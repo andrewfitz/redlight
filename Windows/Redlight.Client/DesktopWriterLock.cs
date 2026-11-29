@@ -9,7 +9,7 @@ namespace Redlight.Client;
 public sealed class DesktopWriterLock : IDisposable
 {
     // Local named objects are already scoped to the Terminal Services session.
-    private const string SessionMutexName = @"Local\Redlight.DisplayOwner";
+    private static string SessionMutexName => ProductProfile.DesktopOwnerMutex;
     private const MutexRights WriterRights = MutexRights.Synchronize | MutexRights.Modify;
     private readonly Mutex sessionMutex;
     private readonly Mutex legacyMutex;

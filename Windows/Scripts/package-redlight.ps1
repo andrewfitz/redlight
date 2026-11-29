@@ -12,6 +12,8 @@ param(
     [string]$SwiftRuntimeDirectory,
     [string]$Dotnet = 'dotnet',
     [string]$NuGetSource,
+    [ValidatePattern('\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z')]
+    [string]$PackageVersion,
     [switch]$IncludeSymbols,
     [switch]$SignRelease,
     [ValidatePattern('\A[0-9A-Fa-f]{40}\z')]
@@ -54,15 +56,16 @@ if ($SignRelease) {
 }
 
 $source = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
-$version = (Get-Content -LiteralPath (Join-Path $source 'VERSION') -Raw).Trim()
-if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid product version: $version" }
+$version = if ($PackageVersion) { $PackageVersion } else { (Get-Content -LiteralPath (Join-Path $source 'VERSION') -Raw).Trim() }
+if ($version -notmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') { throw "Invalid product version: $version" }
 
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 $package = "Redlight-$version-win-$Architecture"
 $zipPath = Join-Path $output "$package.zip"
 $rootPath = Join-Path $output $package
 $symbolZip = Join-Path $output "$package-symbols.zip"
-$destinations = @($zipPath, $rootPath, "$zipPath.sha256")
+$reportPath = Join-Path $output "$package-inventory.json"
+$destinations = @($zipPath, $rootPath, "$zipPath.sha256", $reportPath)
 if ($SignRelease) { $destinations += "$zipPath.psd1" }
 if ($IncludeSymbols) { $destinations += $symbolZip }
 foreach ($destination in $destinations) {
@@ -70,6 +73,13 @@ foreach ($destination in $destinations) {
 }
 $automation = Get-Item -LiteralPath $AutomationLibrary
 $swiftRuntime = (Resolve-Path -LiteralPath $SwiftRuntimeDirectory).Path
+if ($Dotnet -match '[/\\]' -and ![IO.Path]::IsPathRooted($Dotnet)) {
+    $Dotnet = (Resolve-Path -LiteralPath $Dotnet).Path
+}
+if ($NuGetSource -and ![Uri]::IsWellFormedUriString($NuGetSource, [UriKind]::Absolute) -and
+    (Test-Path -LiteralPath $NuGetSource -PathType Container)) {
+    $NuGetSource = (Resolve-Path -LiteralPath $NuGetSource).Path
+}
 [void][IO.Directory]::CreateDirectory($output)
 $work = Join-Path $output ('.build-' + [Guid]::NewGuid().ToString('N'))
 $stage = Join-Path $work 'stage'
@@ -78,6 +88,7 @@ $symbolStage = Join-Path $work 'symbols'
 $stagedPaths = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
 $productBinaries = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $managedSymbols = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+$runtimeFiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
 function Assert-PeMachine([string]$Path) {
     $file = [IO.File]::OpenRead($Path)
@@ -164,9 +175,9 @@ function Add-ReleaseSignature([string]$Path) {
         '/fd', 'SHA256', '/tr', $TimestampServer.AbsoluteUri, '/td', 'SHA256')
     if ($SigningCertificateStoreLocation -eq 'LocalMachine') { $signingOptions += '/sm' }
 
-    & $signToolPath @signingOptions $path
+    & $signToolPath @signingOptions $path | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Signing or timestamping failed for $path (exit $LASTEXITCODE)." }
-    & $signToolPath verify /pa /all /tw $path
+    & $signToolPath verify /pa /all /tw $path | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Signature or timestamp verification failed for $path (exit $LASTEXITCODE)." }
     $signature = Get-AuthenticodeSignature -LiteralPath $path
     if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
@@ -176,10 +187,24 @@ function Add-ReleaseSignature([string]$Path) {
     }
 }
 
+function Test-PeImage([string]$Path) {
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
+    try {
+        if ($reader.BaseStream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5a4d) { return $false }
+        $reader.BaseStream.Position = 0x3c
+        $offset = $reader.ReadUInt32()
+        if ($offset -lt 64 -or $offset -gt ($reader.BaseStream.Length - 4)) { return $false }
+        $reader.BaseStream.Position = $offset
+        return $reader.ReadUInt32() -eq 0x4550
+    } finally {
+        $reader.Dispose()
+    }
+}
+
 function Add-PackageNotices([string]$PackageRoot, [string]$PackagePath) {
     $directory = Join-Path $PackageRoot $PackagePath
     foreach ($file in Get-ChildItem -LiteralPath $directory -File) {
-        if ($file.Name -match '^(licen[cs]e|notice|third[-_ ]?party[-_ ]?notices)(\.txt|\.md)?$') {
+        if ($file.Name -match '^(licen[cs]es?|notices?|third[-_ ]?party[-_ ]?notices)(\.txt|\.md)?$') {
             Add-PayloadFile $file.FullName "ThirdParty/$PackagePath/$($file.Name)"
         }
     }
@@ -200,15 +225,19 @@ function Add-RuntimeNotices([string]$AssetsPath, [string]$Rid) {
         }
     }
     foreach ($packagePath in $packagePaths) {
+        $found = $false
         foreach ($folder in $assets.packageFolders.Keys) {
             if (Test-Path -LiteralPath (Join-Path $folder $packagePath)) {
                 Add-PackageNotices $folder $packagePath
+                $found = $true
                 break
             }
         }
+        if (!$found) { throw "Restored package not found for notice collection: $packagePath" }
     }
 }
 
+Push-Location $source
 try {
     $rid = "win-$Architecture"
     $platform = if ($Architecture -eq 'arm64') { 'ARM64' } else { 'x64' }
@@ -219,7 +248,8 @@ try {
         $projectPath = Join-Path $projectDirectory "$project.csproj"
         $projectOutput = Join-Path $work $project
         $debugType = if ($IncludeSymbols) { 'portable' } else { 'None' }
-        $options = @('publish', $projectPath, '-c', 'Release', '-r', $rid, '--self-contained', 'true',
+        # Preserve both NuGet lock-file RIDs during restore while publishing only the selected RID.
+        $options = @('publish', $projectPath, '-c', 'Release', "-p:RuntimeIdentifier=$rid", '--self-contained', 'true',
             '--artifacts-path', $artifacts, '-o', $projectOutput,
             "-p:Version=$version", "-p:Platform=$platform", "-p:DebugType=$debugType")
         if ($IncludeSymbols) { $options += '-p:CopyOutputSymbolsToPublishDirectory=true' }
@@ -250,36 +280,76 @@ try {
     [void]$productBinaries.Add('RedlightAutomation.dll')
     Assert-PeMachine (Join-Path $swiftRuntime 'swiftCore.dll')
     foreach ($file in (Get-RelativeFiles $swiftRuntime)) {
-        if ([IO.Path]::GetExtension($file) -notin @('.exe', '.pdb', '.lib', '.exp', '.obj')) {
-            Add-PayloadFile (Join-Path $swiftRuntime $file) $file
-        }
+        if ([IO.Path]::GetExtension($file) -in @('.exe', '.pdb', '.lib', '.exp', '.obj')) { continue }
+        # The product imports Foundation for local dates and policy, without FoundationNetworking.
+        if ([IO.Path]::GetFileName($file) -match '^(FoundationNetworking|libcurl(?:[-_].*)?|curl)\.dll$') { continue }
+        $runtimeFile = Join-Path $swiftRuntime $file
+        if (Test-PeImage $runtimeFile) { Assert-PeMachine $runtimeFile }
+        Add-PayloadFile $runtimeFile $file
+        [void]$runtimeFiles.Add($file)
     }
     foreach ($exe in @('RedlightShell.exe', 'Redlight.Host.exe', 'redlight.exe')) {
         Assert-PeMachine (Join-Path $stage $exe)
     }
-    foreach ($file in @('Install-Redlight.ps1', 'Install-Redlight.cmd', 'Redlight.ico', 'LICENSE.txt', 'README.txt', 'PACKAGE-ID')) {
+    foreach ($file in @('Install-Redlight.ps1', 'Redlight.ico', 'LICENSE.txt', 'README.txt', 'PACKAGE-ID')) {
         Add-PayloadFile (Join-Path $source "Windows/Packaging/$file") $file
     }
     foreach ($file in Get-ChildItem -LiteralPath (Join-Path $source 'Windows/Packaging/SwiftRuntimeLicenses') -File) {
         Add-PayloadFile $file.FullName "ThirdParty/Swift/$($file.Name)"
     }
-    Add-PayloadFile (Join-Path $source 'VERSION') 'VERSION'
+    foreach ($requiredNotice in @('LICENSE-Swift.txt', 'LICENSE-Foundation.txt', 'LICENSE-FoundationICU.txt')) {
+        if (!$stagedPaths.ContainsKey("ThirdParty/Swift/$requiredNotice")) {
+            throw "Missing Swift runtime notice: $requiredNotice"
+        }
+    }
+    [IO.File]::WriteAllText((Join-Path $stage 'VERSION'), "$version`n")
     [IO.File]::WriteAllText((Join-Path $stage 'ARCHITECTURE'), "$Architecture`n")
 
     if ($SignRelease) {
         Add-PayloadFile (Join-Path $source 'Windows/Packaging/Update-Redlight.ps1') 'Update-Redlight.ps1'
-        foreach ($file in (Get-RelativeFiles $stage)) {
-            if ($productBinaries.Contains($file) -or $file -in 'Install-Redlight.ps1', 'Update-Redlight.ps1') {
-                Add-ReleaseSignature (Join-Path $stage $file)
-            }
-        }
     }
 
-    $inventory = foreach ($file in (Get-RelativeFiles $stage)) {
-        $hash = (Get-FileHash -LiteralPath (Join-Path $stage $file)).Hash.ToLowerInvariant()
-        "$hash  $file"
+    $payload = @(foreach ($file in (Get-RelativeFiles $stage)) {
+        $path = Join-Path $stage $file
+        $isPe = Test-PeImage $path
+        $signing = if ($isPe) { 'unchecked' } else { 'not-applicable' }
+        if ($SignRelease) {
+            if ($productBinaries.Contains($file) -or $file -in 'Install-Redlight.ps1', 'Update-Redlight.ps1') {
+                Add-ReleaseSignature $path
+                $signing = 'publisher'
+            } elseif ($isPe) {
+                $signature = Get-AuthenticodeSignature -LiteralPath $path
+                if ($signature.Status -eq 'NotSigned') {
+                    Add-ReleaseSignature $path
+                    $signing = 'publisher-signed-dependency'
+                } else {
+                    & $signToolPath verify /pa /all $path | Out-Host
+                    if ($LASTEXITCODE -ne 0 -or $signature.Status -ne 'Valid' -or
+                        $signature.SignatureType -ne 'Authenticode' -or !$signature.SignerCertificate) {
+                        throw "Expected a valid embedded vendor signature on $path."
+                    }
+                    $signing = 'vendor'
+                }
+            }
+        }
+        [pscustomobject]@{
+            path = $file
+            bytes = (Get-Item -LiteralPath $path).Length
+            sha256 = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
+            swiftRuntime = $runtimeFiles.Contains($file)
+            pe = $isPe
+            signature = $signing
+        }
+    })
+    $inventory = foreach ($entry in $payload) { "$($entry.sha256)  $($entry.path)" }
+    $inventoryPath = Join-Path $stage 'SHA256SUMS.txt'
+    [IO.File]::WriteAllText($inventoryPath, (($inventory -join "`n") + "`n"))
+    if ($SignRelease) {
+        $packageAuthenticity = Join-Path $stage 'package-authenticity.psd1'
+        $inventoryHash = (Get-FileHash -LiteralPath $inventoryPath).Hash.ToLowerInvariant()
+        [IO.File]::WriteAllText($packageAuthenticity, "@{ SHA256 = '$inventoryHash' }`r`n", [Text.UTF8Encoding]::new($true))
+        Add-ReleaseSignature $packageAuthenticity
     }
-    [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS.txt'), (($inventory -join "`n") + "`n"))
 
     $tempZip = Join-Path $work "$package.zip"
     $archive = [IO.Compression.ZipFile]::Open($tempZip, [IO.Compression.ZipArchiveMode]::Create)
@@ -307,18 +377,34 @@ try {
         Add-ReleaseSignature $manifest
     }
     if ($IncludeSymbols) { New-SymbolBundle $zipHash }
+    $report = [ordered]@{
+        schemaVersion = 1
+        version = $version
+        architecture = $Architecture
+        sourceRevision = $env:GITHUB_SHA
+        signed = [bool]$SignRelease
+        archiveSha256 = $zipHash
+        archiveBytes = (Get-Item -LiteralPath $tempZip).Length
+        unpackedBytes = (Get-ChildItem -LiteralPath $stage -File -Recurse -Force | Measure-Object -Property Length -Sum).Sum
+        swiftRuntimeBytes = ($payload | Where-Object swiftRuntime | Measure-Object -Property bytes -Sum).Sum
+        payload = $payload
+    }
+    $inventoryReport = Join-Path $work 'inventory.json'
+    [IO.File]::WriteAllText($inventoryReport, (($report | ConvertTo-Json -Depth 4) + "`n"))
     [IO.File]::WriteAllText((Join-Path $work 'archive.sha256'), "$zipHash  $package.zip`n")
     [IO.Directory]::Move($stage, $rootPath)
     [IO.File]::Move($tempZip, $zipPath)
     if ($SignRelease) { [IO.File]::Move($manifest, "$zipPath.psd1") }
     [IO.File]::Move((Join-Path $work 'archive.sha256'), "$zipPath.sha256")
+    [IO.File]::Move($inventoryReport, $reportPath)
     if ($IncludeSymbols) {
         [IO.File]::Move((Join-Path $work "$package-symbols.zip"), $symbolZip)
         Write-Host "Retained matching crash symbols at $symbolZip"
     }
     $buildType = if ($SignRelease) { 'signed release' } else { 'unsigned development' }
-    Write-Host "Packaged $buildType build at $zipPath"
+    Write-Host "Packaged $buildType build at $zipPath ($($report.archiveBytes) ZIP bytes, $($report.unpackedBytes) installed bytes, $($report.swiftRuntimeBytes) Swift runtime bytes)."
 }
 finally {
+    Pop-Location
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }

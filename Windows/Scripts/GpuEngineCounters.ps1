@@ -1,3 +1,5 @@
+#Requires -Version 5.1
+
 # Read cumulative per-engine times at the edges of a workload. A desktop manager
 # instance also includes the rest of that Windows session's composition work.
 function Get-GpuEngineSample($HostProcess, $ShellProcess) {

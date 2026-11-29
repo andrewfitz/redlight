@@ -565,12 +565,19 @@ internal sealed partial class DesktopHost : IDisposable
                     if (!command.TryGetProperty("offset", out var start) || start.ValueKind != JsonValueKind.Number ||
                         !start.TryGetInt32(out var offset) || offset < 0)
                         return new(PipeServer.Diagnostic("invalidInput", "The app rule page requires a nonnegative offset."));
-                    var page = engine.GetAppRulesPage(offset);
+                    Guid? expectedRevision = null;
+                    if (command.TryGetProperty("revision", out var revision) && revision.ValueKind != JsonValueKind.Null)
+                    {
+                        if (revision.ValueKind != JsonValueKind.String || !revision.TryGetGuid(out var value))
+                            return new(PipeServer.Diagnostic("invalidInput", "Invalid app rule page revision."));
+                        expectedRevision = value;
+                    }
+                    var page = engine.GetAppRulesPage(offset, expectedRevision);
                     return new(JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         v = PipeProtocol.Version,
                         ok = true,
-                        status = new { appRules = page.Rules, nextOffset = page.NextOffset }
+                        status = new { appRules = page.Rules, nextOffset = page.NextOffset, revision = page.Revision }
                     }, PipeProtocol.JsonOptions));
                 }
 

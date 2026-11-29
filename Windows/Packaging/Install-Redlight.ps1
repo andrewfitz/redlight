@@ -3,7 +3,12 @@
 param(
     [switch]$Uninstall,
     [switch]$StartAtLogin,
-    [switch]$AutomaticUpdate
+    [switch]$NoStartAtLogin,
+    [switch]$AddToPath,
+    [switch]$AutomaticUpdate,
+    [switch]$RecoveryOnly,
+    [switch]$AllowUnsignedPackage,
+    [switch]$ShowUninstallErrors
 )
 
 Set-StrictMode -Version Latest
@@ -13,12 +18,24 @@ $localAppData = [Environment]::GetFolderPath('LocalApplicationData')
 $destination = Join-Path $localAppData 'Programs\Redlight'
 $installParent = Split-Path -Parent $destination
 $backup = Join-Path $installParent 'Redlight.backup'
+$tombstone = Join-Path $installParent 'Redlight.uninstall'
+$stage = Join-Path $installParent 'Redlight.staging'
+$uninstallLauncher = Join-Path $installParent 'Redlight.Uninstall.ps1'
+$recoveryLauncher = Join-Path $installParent 'Redlight.Recover.ps1'
 $packageId = 'Redlight.Windows.PerUser.37f92d88-6913-4915-b902-9dcc504215fa'
 $startMenu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Redlight.lnk'
-$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Redlight'
-$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$resetShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Redlight - Reset display.lnk'
+$appPathSubkey = 'Software\Microsoft\Windows\CurrentVersion\App Paths\redlight.exe'
+$uninstallSubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Redlight'
+$runSubkey = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$appPathKey = "HKCU:\$appPathSubkey"
+$uninstallKey = "HKCU:\$uninstallSubkey"
+$runKey = "HKCU:\$runSubkey"
 $approvalKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
 $runName = 'Redlight'
+$recoveryRunName = 'Redlight.SetupRecovery'
+$windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$recoveryCommand = '"{0}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "{1}" -RecoveryOnly' -f $windowsPowerShell, $recoveryLauncher
 $hostPath = Join-Path $destination 'Redlight.Host.exe'
 $hostCommand = '"{0}"' -f $hostPath
 $shellPath = Join-Path $destination 'RedlightShell.exe'
@@ -52,7 +69,7 @@ function Assert-PlainDirectory([string]$Directory) {
     }
 }
 
-function Assert-OwnedInstallation([string]$Directory) {
+function Assert-OwnershipMarker([string]$Directory) {
     Assert-PlainDirectory $Directory
     $markerPath = Join-Path $Directory 'PACKAGE-ID'
     if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
@@ -64,8 +81,13 @@ function Assert-OwnedInstallation([string]$Directory) {
         throw "Setup cannot identify a Redlight installation at $Directory."
     }
 
+}
+
+function Assert-OwnedInstallation([string]$Directory) {
+    Assert-OwnershipMarker $Directory
     $managed = Read-PayloadInventory $Directory
     $managed.Add('SHA256SUMS.txt', '')
+    $managed.Add('package-authenticity.psd1', '')
     $managedDirectories = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($name in $managed.Keys) {
         $separator = $name.LastIndexOf('/')
@@ -92,19 +114,205 @@ function Assert-OwnedInstallation([string]$Directory) {
     }
 }
 
+function Get-VerifiedSigner([string]$Path) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) {
+        throw "Setup could not verify the Authenticode signature on $Path. Download the release from the official release page."
+    }
+    return $signature.SignerCertificate.Thumbprint
+}
+
 function Copy-VerifiedPayload([string]$StagingDirectory) {
-    $entries = Read-PayloadInventory $PSScriptRoot
+    [void][IO.Directory]::CreateDirectory($StagingDirectory)
+    [IO.File]::WriteAllText((Join-Path $StagingDirectory 'PACKAGE-ID'), $packageId)
+    $stagedInventory = Join-Path $StagingDirectory 'SHA256SUMS.txt'
+    [IO.File]::Copy((Join-Path $PSScriptRoot 'SHA256SUMS.txt'), $stagedInventory)
+    $authenticityFile = Join-Path $PSScriptRoot 'package-authenticity.psd1'
+    $signature = Get-AuthenticodeSignature -LiteralPath $PSCommandPath
+    $publisher = $null
+    if (-not ($AllowUnsignedPackage -and -not $AutomaticUpdate -and $signature.Status -eq 'NotSigned' -and
+            -not (Test-Path -LiteralPath $authenticityFile))) {
+        $publisher = Get-VerifiedSigner $PSCommandPath
+        $stagedManifest = Join-Path $StagingDirectory 'package-authenticity.psd1'
+        [IO.File]::Copy($authenticityFile, $stagedManifest)
+        if ((Get-VerifiedSigner $stagedManifest) -ne $publisher) {
+            throw 'The package inventory and setup script have different Authenticode signers.'
+        }
+        $manifest = Import-PowerShellDataFile -LiteralPath $stagedManifest
+        if ($manifest.SHA256 -notmatch '^[0-9a-f]{64}$' -or
+            (Get-FileHash -LiteralPath $stagedInventory).Hash -ne $manifest.SHA256) {
+            throw 'The package inventory does not match the signed manifest.'
+        }
+    }
+
+    $entries = Read-PayloadInventory $StagingDirectory
     foreach ($entry in $entries.GetEnumerator()) {
         $sourceFile = Join-Path $PSScriptRoot $entry.Key
         $stagedFile = Join-Path $StagingDirectory $entry.Key
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($stagedFile))
-        [IO.File]::Copy($sourceFile, $stagedFile)
+        if ($entry.Key -eq 'PACKAGE-ID' -and [IO.File]::ReadAllText($sourceFile).Trim() -ne $packageId) {
+            throw 'The package identifier is invalid.'
+        }
+        [IO.File]::Copy($sourceFile, $stagedFile, $entry.Key -eq 'PACKAGE-ID')
         if ((Get-FileHash -LiteralPath $stagedFile).Hash -ne $entry.Value) {
             throw "Payload hash mismatch: $($entry.Key)"
         }
+        if ($publisher -and $entry.Key -match '(^|/)redlight[^/]*\.(exe|dll)$' -and
+            (Get-VerifiedSigner $stagedFile) -ne $publisher) {
+            throw "The Authenticode signer of $($entry.Key) differs from setup."
+        }
+        Unblock-File -LiteralPath $stagedFile
     }
-    [IO.File]::Copy((Join-Path $PSScriptRoot 'SHA256SUMS.txt'), (Join-Path $StagingDirectory 'SHA256SUMS.txt'))
     Assert-OwnedInstallation $StagingDirectory
+}
+
+function Move-SetupDirectory([string]$From, [string]$To) {
+    for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        try {
+            [IO.Directory]::Move($From, $To)
+            return
+        }
+        catch {
+            if ($attempt -eq 19 -or ($_.Exception.InnerException -isnot [IO.IOException] -and
+                    $_.Exception.InnerException -isnot [UnauthorizedAccessException])) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
+function Stop-StreamDeckCli {
+    foreach ($process in Get-InstalledProcess $cliPath) {
+        $details = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $($process.Id)"
+        if ($null -ne $details -and $details.ExecutablePath -eq $cliPath -and
+            $details.CommandLine -match '(?:^|\s)"?--stdio"?\s*$') {
+            try {
+                if (-not $process.HasExited) {
+                    $null = $process.Handle
+                    $process.Kill()
+                    [void]$process.WaitForExit(1000)
+                }
+            }
+            catch { if (-not $process.HasExited) { throw } }
+        }
+    }
+}
+
+function Remove-DetachedInstallation([string]$Directory) {
+    Assert-PlainDirectory $Directory
+    if (@(Get-ChildItem -LiteralPath $Directory -Force).Count -eq 0) {
+        [IO.Directory]::Delete($Directory)
+        return
+    }
+
+    Assert-OwnershipMarker $Directory
+    if ($Directory -eq $stage -and @(Get-ChildItem -LiteralPath $Directory -Force).Count -eq 1) {
+        Remove-Item -LiteralPath (Join-Path $Directory 'PACKAGE-ID') -Force
+        [IO.Directory]::Delete($Directory)
+        return
+    }
+    try { Assert-OwnedInstallation $Directory }
+    catch {
+        $saved = Join-Path $installParent ('Redlight.saved-' + [Guid]::NewGuid().ToString('N'))
+        Move-SetupDirectory $Directory $saved
+        Write-Warning "Setup preserved remaining files at $saved."
+        return
+    }
+
+    # Leave the ownership marker and inventory intact until content removal succeeds.
+    foreach ($item in Get-ChildItem -LiteralPath $Directory -Force) {
+        if ($item.Name -in 'PACKAGE-ID', 'SHA256SUMS.txt') { continue }
+        if ($item.PSIsContainer) { [IO.Directory]::Delete($item.FullName, $true) }
+        else { Remove-Item -LiteralPath $item.FullName -Force }
+    }
+    Remove-Item -LiteralPath (Join-Path $Directory 'SHA256SUMS.txt') -Force
+    Remove-Item -LiteralPath (Join-Path $Directory 'PACKAGE-ID') -Force
+    [IO.Directory]::Delete($Directory)
+}
+
+# Keep the file outside the install, state and download directories so replacing
+# those directories cannot create a second lock. Never unlink a lock file.
+function Enter-OperationLock([string]$LocalData, [string]$Operation) {
+    $directory = Join-Path $LocalData 'Redlight.OperationLocks'
+    [void][IO.Directory]::CreateDirectory($directory)
+    if ([IO.File]::GetAttributes($directory) -band [IO.FileAttributes]::ReparsePoint) {
+        throw "The operation lock directory is redirected: $directory"
+    }
+    $path = Join-Path $directory "$Operation.lock"
+    try {
+        if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
+            throw "The operation lock is redirected: $path"
+        }
+    }
+    catch [IO.FileNotFoundException] {}
+    try { $file = [IO.File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch [IO.IOException] {
+        if (($_.Exception.GetBaseException().HResult -band 0xffff) -in 32, 33) { return }
+        throw
+    }
+
+    $legacy = $null
+    $keep = $false
+    try {
+        # Older scripts use the global mutex. Ignore objects owned by another
+        # account, including objects whose permissions prevent opening them.
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        try { $sid = $identity.User }
+        finally { $identity.Dispose() }
+        try {
+            $legacy = [Threading.Mutex]::new($false, "Global\Redlight.$Operation.$sid")
+            $security = if ($PSVersionTable.PSEdition -eq 'Desktop') { $legacy.GetAccessControl() }
+                else { [Threading.ThreadingAclExtensions]::GetAccessControl($legacy) }
+            $owner = $security.GetOwner([Security.Principal.SecurityIdentifier])
+            if ($owner.Value -notin $sid.Value, 'S-1-5-32-544') {
+                $legacy.Dispose()
+                $legacy = $null
+            }
+        }
+        catch [UnauthorizedAccessException], [Threading.WaitHandleCannotBeOpenedException], [IO.IOException] {
+            if ($legacy) { $legacy.Dispose(); $legacy = $null }
+        }
+        if ($legacy) {
+            try { if (-not $legacy.WaitOne(0)) { return } }
+            catch [Threading.AbandonedMutexException] {}
+        }
+        $keep = $true
+        return @{ File = $file; Legacy = $legacy }
+    }
+    finally {
+        if (-not $keep) {
+            if ($legacy) { $legacy.Dispose() }
+            $file.Dispose()
+        }
+    }
+}
+
+function Exit-OperationLock($Lock) {
+    if (-not $Lock) { return }
+    try {
+        if ($Lock.Legacy) {
+            try { $Lock.Legacy.ReleaseMutex() }
+            finally { $Lock.Legacy.Dispose() }
+        }
+    }
+    finally { $Lock.File.Dispose() }
+}
+
+function Remove-UpdateCache {
+    $cache = Join-Path $localAppData 'Redlight\Updates'
+    if (-not (Test-Path -LiteralPath $cache)) { return }
+    $updateLock = $null
+    try {
+        $updateLock = Enter-OperationLock $localAppData 'Update'
+        if (-not $updateLock) {
+            Write-Warning 'An update is using the download cache. The cache was kept.'
+            return
+        }
+        Assert-PlainDirectory (Split-Path -Parent $cache)
+        Assert-PlainDirectory $cache
+        [IO.Directory]::Delete($cache, $true)
+    }
+    catch { Write-Warning "Setup could not clear the download cache. $($_.Exception.Message)" }
+    finally { Exit-OperationLock $updateLock }
 }
 
 function Get-InstalledProcess([string]$Path) {
@@ -182,24 +390,199 @@ function Stop-InstalledRedlight {
     return ($runningHosts.Count -gt 0)
 }
 
-function Set-Integration([string]$Version) {
-    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($startMenu)
-    $link.TargetPath = $shellPath
+function Initialize-WindowsIntegration {
+    if ('RedlightSetup.WindowsIntegration' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+
+namespace RedlightSetup
+{
+    public static class WindowsIntegration
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PropertyKey
+        {
+            public Guid Format;
+            public uint Id;
+        }
+
+        // PROPVARIANT's largest member includes a pointer and a count.
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PropVariant
+        {
+            public ushort Type;
+            private ushort reserved1, reserved2, reserved3;
+            public IntPtr Value;
+            private IntPtr padding;
+        }
+
+        [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPropertyStore
+        {
+            void GetCount(out uint count);
+            void GetAt(uint index, out PropertyKey key);
+            void GetValue(ref PropertyKey key, out PropVariant value);
+            void SetValue(ref PropertyKey key, ref PropVariant value);
+            void Commit();
+        }
+
+        public static void SetShortcutIdentity(string path, string appId)
+        {
+            var linkClass = new Guid("00021401-0000-0000-C000-000000000046");
+            object link = Activator.CreateInstance(Type.GetTypeFromCLSID(linkClass));
+            try
+            {
+                var file = (IPersistFile)link;
+                file.Load(path, 2); // STGM_READWRITE
+                var key = new PropertyKey {
+                    Format = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Id = 5
+                };
+                var value = new PropVariant {
+                    Type = 31, Value = Marshal.StringToCoTaskMemUni(appId) // VT_LPWSTR
+                };
+                try
+                {
+                    var store = (IPropertyStore)link;
+                    store.SetValue(ref key, ref value);
+                    store.Commit();
+                    file.Save(path, true);
+                }
+                finally { Marshal.FreeCoTaskMem(value.Value); }
+            }
+            finally { Marshal.ReleaseComObject(link); }
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr wParam,
+            string lParam, uint flags, uint timeout, out UIntPtr result);
+
+        public static void NotifyEnvironmentChanged()
+        {
+            UIntPtr result;
+            SendMessageTimeout(new IntPtr(0xffff), 0x001a, UIntPtr.Zero, "Environment", 2, 1000, out result);
+        }
+    }
+}
+'@
+}
+
+function Get-UserPathEntries([string]$Value) {
+    # A quoted directory can itself contain a semicolon.
+    if ([regex]::Matches($Value, '"').Count % 2) {
+        throw 'The user PATH contains an unmatched quote. Correct it before changing the Redlight PATH entry.'
+    }
+    return ,([regex]::Split($Value, ';(?=(?:[^"]*"[^"]*")*[^"]*$)'))
+}
+
+function Update-UserPath([switch]$Remove) {
+    $ownershipName = 'SetupPathEntry'
+    $ownership = Get-OptionalRegistryValue $uninstallKey $ownershipName
+    if ($Remove -and $ownership -notin 'Created', 'Appended') { return }
+
+    $environment = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try {
+        $value = $environment.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -eq $value -and $Remove) { return }
+        $kind = if ($null -eq $value) { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+                else { $environment.GetValueKind('Path') }
+        try {
+            if ($kind -notin 'String', 'ExpandString') { throw 'The user PATH is not a string value.' }
+            $entries = Get-UserPathEntries $value
+        }
+        catch {
+            if (-not $Remove) { throw }
+            Write-Warning "Setup could not identify its entry in the user PATH. $($_.Exception.Message)"
+            return
+        }
+        if ($Remove) {
+            $ownedEntries = @($entries | Where-Object { $_ -ceq $destination })
+            if ($ownedEntries.Count -gt 1) {
+                Write-Warning 'The user PATH contains multiple identical Redlight entries. Setup preserved them.'
+                return
+            }
+            if ($ownedEntries.Count -eq 0) { return }
+            $remaining = @($entries | Where-Object { $_ -cne $destination })
+            if ($ownership -eq 'Created' -and $remaining.Count -eq 0) { $environment.DeleteValue('Path') }
+            else { $environment.SetValue('Path', ($remaining -join ';'), $kind) }
+        } else {
+            if ($destination -match '[;"]' -or ($kind -eq 'ExpandString' -and $destination.Contains('%'))) {
+                throw 'The installation directory cannot be represented safely in the user PATH.'
+            }
+            foreach ($entry in $entries) {
+                $path = $entry.Trim().Trim('"')
+                if ($kind -eq 'ExpandString') { $path = [Environment]::ExpandEnvironmentVariables($path) }
+                if ($path.Replace('/', '\').TrimEnd('\') -eq $destination) { return }
+            }
+            $ownership = if ($null -eq $value) { 'Created' } else { 'Appended' }
+            [void](New-ItemProperty -LiteralPath $uninstallKey -Name $ownershipName -Value $ownership -PropertyType String -Force)
+            try {
+                $updated = if ([string]::IsNullOrEmpty($value)) { $destination } else { "$value;$destination" }
+                $environment.SetValue('Path', $updated, $kind)
+            }
+            catch {
+                Remove-ItemProperty -LiteralPath $uninstallKey -Name $ownershipName
+                throw
+            }
+        }
+    }
+    finally { $environment.Dispose() }
+    Initialize-WindowsIntegration
+    [RedlightSetup.WindowsIntegration]::NotifyEnvironmentChanged()
+}
+
+function Set-Shortcut([string]$Path, [string]$Target, [string]$Arguments) {
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)
+    $link.TargetPath = $Target
+    $link.Arguments = $Arguments
     $link.WorkingDirectory = $destination
     $link.IconLocation = "$(Join-Path $destination 'Redlight.ico'),0"
     $link.Save()
+}
 
-    $powerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $uninstallCommand = '"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}" -Uninstall' -f $powerShell, $installedScript
-    if (-not (Test-Path -LiteralPath $uninstallKey)) { [void](New-Item -Path $uninstallKey) }
+function Set-Integration([string]$Version) {
+    $signature = Get-AuthenticodeSignature -LiteralPath $installedScript
+    $policy = if ($signature.Status -eq 'NotSigned') { 'Bypass' } else { 'AllSigned' }
+    $publisher = if ($policy -eq 'AllSigned') {
+        $null = Get-VerifiedSigner $installedScript
+        $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+    } else { 'Redlight development build' }
+    $uninstallCommand = '"{0}" -NoProfile -ExecutionPolicy {1}' -f $windowsPowerShell, $policy
+    $uninstallArguments = '-File "{0}" -Uninstall' -f $uninstallLauncher
+    [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($uninstallSubkey).Dispose()
     [void](New-ItemProperty -Path $uninstallKey -Name 'ProductId' -Value $packageId -PropertyType String -Force)
+    $launcherCopy = $uninstallLauncher + '.pending'
+    try {
+        [IO.File]::Copy($installedScript, $launcherCopy, $true)
+        if ([IO.File]::Exists($uninstallLauncher)) {
+            [IO.File]::Replace($launcherCopy, $uninstallLauncher, [NullString]::Value)
+        }
+        else { [IO.File]::Move($launcherCopy, $uninstallLauncher) }
+    }
+    finally {
+        if ([IO.File]::Exists($launcherCopy)) { [IO.File]::Delete($launcherCopy) }
+    }
+    Set-Shortcut $startMenu $shellPath ''
+    Initialize-WindowsIntegration
+    [RedlightSetup.WindowsIntegration]::SetShortcutIdentity($startMenu, 'Cinesomatic.Redlight')
+    Set-Shortcut $resetShortcut $cliPath 'reset --force'
+    $appPath = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($appPathSubkey)
+    try { $appPath.SetValue('', $cliPath, [Microsoft.Win32.RegistryValueKind]::String) }
+    finally { $appPath.Dispose() }
+
     $properties = @{
         DisplayName = 'Redlight'
         DisplayVersion = $Version
-        Publisher = 'Andrew Fitzgerald'
+        Publisher = $publisher
         InstallLocation = $destination
         DisplayIcon = Join-Path $destination 'Redlight.ico'
-        UninstallString = $uninstallCommand
+        UninstallString = "$uninstallCommand $uninstallArguments -ShowUninstallErrors"
+        QuietUninstallString = "$uninstallCommand -NonInteractive $uninstallArguments"
+        URLInfoAbout = 'https://github.com/andrewfitz/redlight'
+        InstallDate = (Get-Date -Format 'yyyyMMdd')
     }
     foreach ($item in $properties.GetEnumerator()) {
         [void](New-ItemProperty -Path $uninstallKey -Name $item.Key -Value $item.Value -PropertyType String -Force)
@@ -207,38 +590,138 @@ function Set-Integration([string]$Version) {
     foreach ($flag in @('NoModify', 'NoRepair')) {
         [void](New-ItemProperty -Path $uninstallKey -Name $flag -Value 1 -PropertyType DWord -Force)
     }
+    $bytes = (Get-ChildItem -LiteralPath $destination -Recurse -Force -File | Measure-Object -Property Length -Sum).Sum
+    [void](New-ItemProperty -Path $uninstallKey -Name 'EstimatedSize' -Value ([int][Math]::Ceiling($bytes / 1KB)) -PropertyType DWord -Force)
 }
 
-$operation = if ($Uninstall) { 'Uninstall Redlight' } else { 'Install Redlight' }
+function Remove-OwnedEntry([string]$Path) {
+    if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force }
+}
+
+function Clear-UpgradeRecovery {
+    if ((Get-OptionalRegistryValue $runKey $recoveryRunName) -ne $recoveryCommand) { return }
+    if (Test-Path -LiteralPath $recoveryLauncher) {
+        $item = Get-Item -LiteralPath $recoveryLauncher -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Expected an ordinary recovery script at $recoveryLauncher."
+        }
+        [IO.File]::Delete($recoveryLauncher)
+    }
+    Remove-ItemProperty -LiteralPath $runKey -Name $recoveryRunName
+}
+
+function Enable-UpgradeRecovery {
+    if ($recoveryCommand.Length -gt 260) {
+        throw 'The per-user installation path is too long to register upgrade recovery.'
+    }
+    if ($null -ne (Get-OptionalRegistryValue $runKey $recoveryRunName) -or
+        (Test-Path -LiteralPath $recoveryLauncher)) {
+        throw 'Setup found an existing recovery entry it cannot replace.'
+    }
+    [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($runSubkey).Dispose()
+    [void](New-ItemProperty -LiteralPath $runKey -Name $recoveryRunName -Value $recoveryCommand -PropertyType String)
+    try { [IO.File]::Copy((Join-Path $stage 'Install-Redlight.ps1'), $recoveryLauncher) }
+    catch {
+        Clear-UpgradeRecovery
+        throw
+    }
+}
+
+function Restore-InterruptedUpgrade([switch]$ResumeAtLogin) {
+    if ((Get-OptionalRegistryValue $runKey $recoveryRunName) -ne $recoveryCommand) { return }
+    $hadBackup = Test-Path -LiteralPath $backup
+    $restored = $false
+    if ($hadBackup -and -not (Test-Path -LiteralPath $destination)) {
+        Assert-OwnedInstallation $backup
+        Move-SetupDirectory $backup $destination
+        $restored = $true
+    }
+    if ($hadBackup) {
+        Assert-OwnedInstallation $destination
+        $version = (Get-Content -LiteralPath (Join-Path $destination 'VERSION') -Raw).Trim()
+        Set-Integration $version
+    }
+    if ($ResumeAtLogin -and $restored -and (Get-OptionalRegistryValue $runKey $runName) -eq $hostCommand) {
+        $approval = Get-OptionalRegistryValue $approvalKey $runName
+        if (-not ($approval -is [byte[]] -and $approval.Length -gt 0 -and $approval[0] -in 3, 7) -and
+            @(Get-InstalledProcess $hostPath).Count -eq 0) {
+            Start-Process -FilePath $hostPath -WorkingDirectory $destination
+        }
+    }
+    Clear-UpgradeRecovery
+    if (Test-Path -LiteralPath $stage) { Remove-DetachedInstallation $stage }
+    if (Test-Path -LiteralPath $backup) { Remove-DetachedInstallation $backup }
+}
+
+function Restore-StartupValue($Value) {
+    if ($null -eq $Value) {
+        if ($null -ne (Get-OptionalRegistryValue $runKey $runName)) {
+            Remove-ItemProperty -LiteralPath $runKey -Name $runName
+        }
+    } else {
+        [void](New-ItemProperty -LiteralPath $runKey -Name $runName -Value $Value -PropertyType String -Force)
+    }
+}
+
+function Remove-Integration {
+    Update-UserPath -Remove
+    foreach ($entry in @($startMenu, $resetShortcut, $appPathKey)) { Remove-OwnedEntry $entry }
+    if ((Get-OptionalRegistryValue $runKey $runName) -eq $hostCommand) {
+        Remove-ItemProperty -Path $runKey -Name $runName
+        if ($null -ne (Get-OptionalRegistryValue $approvalKey $runName)) {
+            Remove-ItemProperty -Path $approvalKey -Name $runName
+        }
+    }
+    Remove-OwnedEntry $uninstallLauncher
+    Remove-OwnedEntry ($uninstallLauncher + '.pending')
+    Remove-OwnedEntry $uninstallKey
+}
+
+function Assert-Shortcut([string]$Path, [string]$Target, [string]$Arguments) {
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Expected an ordinary Start menu shortcut: $Path"
+    }
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)
+    if ($link.TargetPath -ne $Target -or $link.Arguments -ne $Arguments) {
+        throw "A different application already uses the Start menu shortcut at $Path."
+    }
+}
+
+$operation = if ($Uninstall) { 'Uninstall Redlight' }
+    elseif ($RecoveryOnly) { 'Recover Redlight after an interrupted upgrade' }
+    else { 'Install Redlight' }
 if (-not $PSCmdlet.ShouldProcess($destination, $operation)) { return }
 if (-not $Uninstall -and [Environment]::OSVersion.Version.Build -lt 26100) {
     throw 'Redlight requires Windows 11 version 24H2 or later.'
 }
-if ($StartAtLogin -and $hostCommand.Length -gt 260) {
-    throw 'The Redlight launch-at-login command exceeds the Windows 260-character limit.'
-}
-
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+if ($StartAtLogin -and $NoStartAtLogin) { throw 'Choose either -StartAtLogin or -NoStartAtLogin.' }
+if ($AddToPath -and ($Uninstall -or $AutomaticUpdate)) { throw '-AddToPath requires a manual install or upgrade.' }
 $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
-$mutex = [Threading.Mutex]::new($false, "Global\Redlight.Setup.$identity")
-$acquired = $false
+$setupLock = $null
 try {
-    try { $acquired = $mutex.WaitOne(0) }
-    catch [Threading.AbandonedMutexException] { $acquired = $true }
-    if (-not $acquired) { throw 'Another Redlight setup is running.' }
+    $setupLock = Enter-OperationLock $localAppData 'Setup'
+    if (-not $setupLock) { throw 'Another Redlight setup is running.' }
 
     if (Test-Path -LiteralPath $installParent) { Assert-PlainDirectory $installParent }
-    if (Test-Path -LiteralPath $startMenu) {
-        $shortcutItem = Get-Item -LiteralPath $startMenu -Force
-        if ($shortcutItem.PSIsContainer -or ($shortcutItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            throw "Expected an ordinary Start menu shortcut: $startMenu"
-        }
-        $link = (New-Object -ComObject WScript.Shell).CreateShortcut($startMenu)
-        if ($link.TargetPath -ne $shellPath) { throw "The Start menu shortcut already exists: $startMenu" }
+    Assert-Shortcut $startMenu $shellPath ''
+    Assert-Shortcut $resetShortcut $cliPath 'reset --force'
+    if ((Test-Path -LiteralPath $appPathKey) -and (Get-OptionalRegistryValue $appPathKey '') -ne $cliPath) {
+        throw 'A different application already owns the redlight.exe App Paths registration.'
     }
     if ((Test-Path -LiteralPath $uninstallKey) -and
         (Get-OptionalRegistryValue $uninstallKey 'ProductId') -ne $packageId) {
         throw 'A different application already uses the Redlight uninstall registration.'
+    }
+    foreach ($path in @($uninstallLauncher, ($uninstallLauncher + '.pending'))) {
+        if (Test-Path -LiteralPath $path) {
+            $item = Get-Item -LiteralPath $path -Force
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                (Get-OptionalRegistryValue $uninstallKey 'ProductId') -ne $packageId) {
+                throw "Setup cannot identify the Redlight uninstall launcher at $path."
+            }
+        }
     }
     if ($StartAtLogin) {
         $existingStartup = Get-OptionalRegistryValue $runKey $runName
@@ -249,41 +732,48 @@ try {
 
     Push-Location -LiteralPath $localAppData
     try {
-        if (Test-Path -LiteralPath $backup) {
-            Assert-OwnedInstallation $backup
-            if (-not (Test-Path -LiteralPath $destination)) {
-                [IO.Directory]::Move($backup, $destination)
+        if ($RecoveryOnly) {
+            if ($PSCommandPath -ne $recoveryLauncher -or
+                (Get-OptionalRegistryValue $uninstallKey 'ProductId') -ne $packageId) {
+                throw 'Upgrade recovery must run from the registered Redlight recovery script.'
             }
+            Restore-InterruptedUpgrade -ResumeAtLogin
+            return
+        }
+        Restore-InterruptedUpgrade
+        if (Test-Path -LiteralPath $tombstone) {
+            Remove-DetachedInstallation $tombstone
+            if (-not (Test-Path -LiteralPath $destination)) { Remove-Integration }
+        }
+        if (Test-Path -LiteralPath $stage) { Remove-DetachedInstallation $stage }
+        if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $destination)) {
+            Assert-OwnedInstallation $backup
+            Move-SetupDirectory $backup $destination
         }
         $currentExists = Test-Path -LiteralPath $destination
-        if ($currentExists) { Assert-OwnedInstallation $destination }
 
         if ($Uninstall) {
             if ($currentExists) {
+                Assert-OwnershipMarker $destination
+                if (Test-Path -LiteralPath $backup) { Remove-DetachedInstallation $backup }
                 [void](Stop-InstalledRedlight)
                 Restore-OwnedHdrProfiles $cliPath
-                Remove-Item -LiteralPath $destination -Recurse -Force
+                Stop-StreamDeckCli
+                Move-SetupDirectory $destination $tombstone
+                Remove-DetachedInstallation $tombstone
             }
-            if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
-            Remove-Item -LiteralPath $startMenu, $uninstallKey -Force -ErrorAction SilentlyContinue
-            $runValue = Get-OptionalRegistryValue $runKey $runName
-            if ($runValue -eq $hostCommand) {
-                Remove-ItemProperty -Path $runKey -Name $runName
-                if ($null -ne (Get-OptionalRegistryValue $approvalKey $runName)) {
-                    Remove-ItemProperty -Path $approvalKey -Name $runName
-                }
-            }
+            Remove-Integration
+            Remove-UpdateCache
             Write-Host 'Redlight was uninstalled. Your settings were kept.'
             return
         }
+        if ($currentExists) { Assert-OwnedInstallation $destination }
 
         if ([IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\') -eq $destination) {
             throw 'Extract the new ZIP into a separate folder and run setup there.'
         }
 
         [void][IO.Directory]::CreateDirectory($installParent)
-        $transaction = [Guid]::NewGuid().ToString('N')
-        $stage = Join-Path $installParent "Redlight.install-$transaction"
         $restart = $false
         try {
             Copy-VerifiedPayload $stage
@@ -291,6 +781,7 @@ try {
             $native = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
             if ($architecture -ne $native) { throw "Use the $native Redlight package on this computer." }
             $version = (Get-Content -LiteralPath (Join-Path $stage 'VERSION') -Raw).Trim()
+            $previousRun = Get-OptionalRegistryValue $runKey $runName
 
             if ($currentExists) {
                 if ($AutomaticUpdate -and [version]$version -le [version]([IO.File]::ReadAllText((Join-Path $destination 'VERSION')).Trim())) {
@@ -298,45 +789,82 @@ try {
                 }
                 $restart = Stop-InstalledRedlight
                 Restore-OwnedHdrProfiles (Join-Path $stage 'redlight.exe')
-                if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
-                [IO.Directory]::Move($destination, $backup)
+                if (Test-Path -LiteralPath $backup) { Remove-DetachedInstallation $backup }
+                Stop-StreamDeckCli
+                Enable-UpgradeRecovery
+                try { Move-SetupDirectory $destination $backup }
+                catch {
+                    Clear-UpgradeRecovery
+                    throw
+                }
             }
             $published = $false
+            $startupChanged = $false
             try {
-                [IO.Directory]::Move($stage, $destination)
+                Move-SetupDirectory $stage $destination
                 $published = $true
                 Set-Integration $version
-                if ($StartAtLogin) {
-                    if (-not (Test-Path -LiteralPath $runKey)) { [void](New-Item -Path $runKey) }
-                    $approval = Get-OptionalRegistryValue $approvalKey $runName
-                    if ($approval -is [byte[]] -and $approval.Length -gt 0 -and $approval[0] -in 3, 7) {
-                        Remove-ItemProperty -Path $approvalKey -Name $runName
+                if ($StartAtLogin -or (-not $currentExists -and -not $NoStartAtLogin -and -not $previousRun)) {
+                    if ($hostCommand.Length -gt 260) {
+                        throw 'The Redlight launch-at-login command exceeds the Windows 260-character limit. Retry with -NoStartAtLogin.'
                     }
+                    [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($runSubkey).Dispose()
+                    $startupChanged = $true
                     [void](New-ItemProperty -Path $runKey -Name $runName -Value $hostCommand -PropertyType String -Force)
+                } elseif ($NoStartAtLogin -and $previousRun -eq $hostCommand) {
+                    $startupChanged = $true
+                    Remove-ItemProperty -Path $runKey -Name $runName
                 }
             }
             catch {
-                if ($published) { Remove-Item -LiteralPath $destination -Recurse -Force }
+                if ($startupChanged) {
+                    try {
+                        Restore-StartupValue $previousRun
+                    }
+                    catch { Write-Warning "Setup could not restore launch-at-login settings. $($_.Exception.Message)" }
+                }
+                if ($published) { Move-SetupDirectory $destination $stage }
                 if (Test-Path -LiteralPath $backup) {
-                    [IO.Directory]::Move($backup, $destination)
+                    Move-SetupDirectory $backup $destination
                     $previousVersion = (Get-Content -LiteralPath (Join-Path $destination 'VERSION') -Raw).Trim()
                     Set-Integration $previousVersion
+                    Clear-UpgradeRecovery
                 } else {
-                    Remove-Item -LiteralPath $startMenu, $uninstallKey -Force -ErrorAction SilentlyContinue
+                    Remove-Integration
                 }
                 throw
             }
-            if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
+            if (Test-Path -LiteralPath $backup) {
+                Clear-UpgradeRecovery
+                try { Remove-DetachedInstallation $backup }
+                catch { Write-Warning "Setup retained the previous installation for cleanup on the next run. $($_.Exception.Message)" }
+            }
         }
         finally {
-            if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-            if ($restart -and !$AutomaticUpdate -and (Test-Path -LiteralPath $hostPath)) { Start-Process -FilePath $hostPath }
+            try {
+                if (Test-Path -LiteralPath $stage) { Remove-DetachedInstallation $stage }
+            }
+            finally {
+                if ($restart -and !$AutomaticUpdate -and (Test-Path -LiteralPath $hostPath)) {
+                    Start-Process -FilePath $hostPath
+                }
+            }
+        }
+        if ($AddToPath) {
+            try { Update-UserPath }
+            catch { Write-Warning "Redlight is installed, but setup could not add it to the user PATH. $($_.Exception.Message)" }
         }
         Write-Host "Redlight $version installed to $destination"
     }
     finally { Pop-Location }
 }
+catch {
+    if ($ShowUninstallErrors -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+        Write-Host $_.Exception.Message -ForegroundColor Red
+        [void](Read-Host 'Press Enter to close setup')
+    }
+    throw
+}
 finally {
-    if ($acquired) { $mutex.ReleaseMutex() }
-    $mutex.Dispose()
+    Exit-OperationLock $setupLock
 }
