@@ -77,6 +77,13 @@ $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
 if (!$sessionId -or ![Environment]::UserInteractive -or $env:SESSIONNAME -like 'RDP-*') {
     throw 'Run from an unlocked local desktop session on the physical PC.'
 }
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Run the physical check from an unelevated Windows PowerShell window. The Redlight host rejects administrator tokens.'
+    }
+} finally { $identity.Dispose() }
 $processors = @(Get-CimInstance Win32_Processor | Select-Object Name, Architecture)
 if (!$processors.Count -or @($processors | Where-Object Architecture -ne 9).Count) {
     throw 'This kit requires a native AMD64 Windows PC.'

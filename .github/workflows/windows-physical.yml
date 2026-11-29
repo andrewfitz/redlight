@@ -179,6 +179,13 @@ jobs:
               ![RedlightConsole]::IsDefaultInputDesktop()) {
               throw 'Start the runner from the unlocked local console. A service, locked desktop or remote session cannot qualify.'
           }
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          try {
+              $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+              if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+                  throw 'Start the runner without elevation. The Redlight host rejects administrator tokens.'
+              }
+          } finally { $identity.Dispose() }
           $stage = $env:PHYSICAL_STAGE
           $archives = @(Get-ChildItem -LiteralPath "$stage/artifact" -File -Filter 'Redlight-*-win-x64.zip')
           if ($archives.Count -ne 1) { throw 'Expected exactly one x64 portable archive.' }

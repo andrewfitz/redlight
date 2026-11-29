@@ -21,6 +21,13 @@ if (-not ('RedlightAcceptance.HdrProfileProbe' -as [type])) {
 $cli = Join-Path (Split-Path $Executable) 'redlight.exe'
 $hostExe = Join-Path (Split-Path $Executable) 'Redlight.Host.exe'
 $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Run the HDR check from an unelevated Windows PowerShell window. The Redlight host rejects administrator tokens.'
+    }
+} finally { $identity.Dispose() }
 $journal = Join-Path $env:LOCALAPPDATA 'Redlight\State\Hdr\ownership.json'
 $previousProfile = $env:REDLIGHT_PROFILE_DIR
 $previousForcedOverlay = $env:REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY

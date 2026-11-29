@@ -263,6 +263,10 @@ function Wait-Control($Window, [string]$AutomationId, [switch]$AllowDisabled) {
     throw "Could not find UI Automation control '$AutomationId'. Observed $($names -join ' | ')"
 }
 
+function Get-DisclosureState($Element) {
+    $Element.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState
+}
+
 function Wait-InlinePauseLengths($Window, $Disclosure) {
     Wait-For 'All pause lengths are visible inside the expanded tray panel' {
         $panelBounds = $Window.Current.BoundingRectangle
@@ -286,7 +290,7 @@ function Wait-InlinePauseLengths($Window, $Disclosure) {
             }
         }
         [pscustomobject]@{
-            Disclosure = $Disclosure.Current.ItemStatus
+            Disclosure = Get-DisclosureState $Disclosure
             PanelBounds = "$panelBounds"
             Chips = @($chips)
         }
@@ -325,6 +329,30 @@ function Set-Text($Window, [string]$Id, [string]$Value) {
 function Get-Text($Window, [string]$Id) {
     try { return (Wait-Control $Window $Id).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value }
     catch [Windows.Automation.ElementNotAvailableException] {}
+}
+
+function Assert-ManualLocation($Window, [double]$Latitude, [double]$Longitude) {
+    Invoke-Control (Wait-Control $Window 'OpenSettings')
+    $culture = [Globalization.CultureInfo]::CurrentCulture
+    $null = Wait-For 'Settings show the saved manual coordinates' {
+        [pscustomobject]@{ Latitude = Get-Text $Window 'Latitude'; Longitude = Get-Text $Window 'Longitude' }
+    } {
+        param($location)
+        $actualLatitude = [double]0
+        $actualLongitude = [double]0
+        $style = [Globalization.NumberStyles]::Float
+        [double]::TryParse($location.Latitude, $style, $culture, [ref]$actualLatitude) -and
+            [double]::TryParse($location.Longitude, $style, $culture, [ref]$actualLongitude) -and
+            $actualLatitude -eq $Latitude -and $actualLongitude -eq $Longitude
+    }
+    Invoke-Control (Wait-Control $Window 'SettingsBack')
+}
+
+function Assert-PrivateStatusRedacted($Status) {
+    foreach ($field in @('latitude', 'longitude', 'effectiveLocation', 'foregroundAppId', 'foregroundProcessId',
+        'hostProcessId', 'activeApp', 'currentApp', 'appRules')) {
+        Assert-True (!$Status.PSObject.Properties[$field]) "Default JSON status exposed '$field'."
+    }
 }
 
 function Read-Swatch($Form, [int]$X = 48) {
@@ -444,7 +472,7 @@ function Test-MainSliderDrag($Popup,[string]$Channel,[int[]]$Stops,[int]$Ceiling
         }
     } while ($settling.ElapsedMilliseconds -lt 400)
     function TrackX([double]$Percent,$Geometry) {
-        $inset = 7 * $Geometry.popup.Width / 300
+        $inset = 7 * [RedlightAcceptance.Native]::GetDpiForWindow([IntPtr]::new($Popup.Current.NativeWindowHandle)) / 96
         $box = $Geometry.slider
         [int]($box.Left + $inset + $Percent / 100 * ($box.Width - 2 * $inset))
     }
@@ -866,6 +894,13 @@ foreach ($binary in @($exe, $cli, $hostExe)) {
 }
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
 Assert-True ($session -ne 0 -and [Environment]::UserInteractive) 'Run in an interactive Windows desktop session.'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Run this test from an unelevated Windows PowerShell window. The Redlight host rejects administrator tokens.'
+    }
+} finally { $identity.Dispose() }
 $competing = @(Get-Process -Name Redlight.Host, RedlightShell -ErrorAction SilentlyContinue |
     Where-Object { $_.SessionId -eq $session })
 Assert-True ($competing.Count -eq 0) 'Exit any existing Redlight host and shell in this session before testing.'
@@ -915,25 +950,40 @@ try {
     $shell = Start-Redlight
     $masterId = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::AutomationIdProperty, 'Master')
+    $engineStatusId = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty, 'EngineStatus')
     $shellPid = [Windows.Automation.PropertyCondition]::new(
         [Windows.Automation.AutomationElement]::ProcessIdProperty, $shell.Id)
-    $window = Wait-For 'Visible Redlight popup with enabled Master control' {
+    $ready = Wait-For 'Visible Redlight popup with enabled Master control' {
         # WinUI can replace the first top-level window before its controls are ready.
         $windowsForProcess = [Windows.Automation.AutomationElement]::RootElement.FindAll(
             [Windows.Automation.TreeScope]::Children, $shellPid)
         $candidates = @((Get-ShellWindow $shell)) + @($windowsForProcess | ForEach-Object { $_ })
+        $unready = [Collections.Generic.List[object]]::new()
         foreach ($candidate in $candidates) {
             if (!$candidate) { continue }
             try {
                 $info = $candidate.Current
-                if ($info.Name -ne 'Redlight' -or $info.IsOffscreen) { continue }
                 $master = $candidate.FindFirst([Windows.Automation.TreeScope]::Descendants, $masterId)
-                if ($master -and $master.Current.IsEnabled) { return $candidate }
+                if ($info.Name -eq 'Redlight' -and !$info.IsOffscreen -and $master -and $master.Current.IsEnabled) {
+                    return [pscustomobject]@{ Window = $candidate }
+                }
+                $engine = $candidate.FindFirst([Windows.Automation.TreeScope]::Descendants, $engineStatusId)
+                $unready.Add([pscustomobject]@{
+                    Title = $info.Name
+                    Offscreen = $info.IsOffscreen
+                    Bounds = $info.BoundingRectangle.ToString()
+                    MasterFound = $null -ne $master
+                    MasterEnabled = if ($master) { $master.Current.IsEnabled }
+                    EngineStatus = if ($engine) { $engine.Current.Name }
+                })
             } catch [Windows.Automation.ElementNotAvailableException] {
                 # Query the replacement window on the next poll.
             }
         }
-    } { param($w) $null -ne $w }
+        [pscustomobject]@{ ProcessId = $shell.Id; Windows = $unready.ToArray() }
+    } { param($state) $null -ne $state.Window }
+    $window = $ready.Window
     $results.windowObservedMs = $cold.ElapsedMilliseconds
     Assert-Equal $window.Current.Name 'Redlight' 'Window title'
     Assert-Equal $window.Current.ProcessId $shell.Id 'Window PID'
@@ -1254,14 +1304,16 @@ try {
         [RedlightAcceptance.Native]::GetForegroundWindow().ToInt64()
     } { param($foreground) $foreground -eq $swatch.Handle.ToInt64() }
     $runnerPath = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
-    $null = Wait-For 'Host recognizes the foreground swatch process' { Invoke-Redlight @('status') } {
-        param($s) $s.currentApp.bundleID -eq $runnerPath
-    }
     $null = Invoke-Redlight @('apps', 'set', $runnerPath, 'hold', '42', '82')
     $hold = Wait-For 'Foreground Hold applies distinct target levels' { Invoke-Redlight @('status') } {
-        param($s) $s.activeApp.bundleID -eq $runnerPath -and
-            $s.color.set -eq 55 -and $s.color.target -eq 42 -and $s.whitepoint.target -eq 82
+        param($s) $s.color.set -eq 55 -and $s.color.target -eq 42 -and $s.whitepoint.target -eq 82
     }
+    Assert-PrivateStatusRedacted $hold
+    Assert-True (!$hold.PSObject.Properties['statusLine']) 'Default JSON exposed the active app through its status line.'
+    $rules = (Invoke-Redlight @('apps', 'list')).appRules
+    Assert-True (@($rules | Where-Object {
+        $_.bundleID -eq $runnerPath -and $_.rule.hold.color -eq 42 -and $_.rule.hold.whitepoint -eq 82
+    }).Count -eq 1) 'Explicit apps list did not report the selected executable and Hold levels.'
     $results.appRuleTarget = [ordered]@{ color = $hold.color.target; whitepoint = $hold.whitepoint.target }
     if (!$results.capture.gammaChanged) {
         $results.capture.hold = Wait-For 'Foreground Hold changes desktop output' { Read-Swatch $swatch } {
@@ -1289,8 +1341,7 @@ try {
     Assert-True ([RedlightAcceptance.Native]::ClickSwatch($swatch.Handle, $point.X, $point.Y)) 'The rule fixture can regain focus after the popup closes.'
     $null = Invoke-Redlight @('apps', 'set', $runnerPath, 'shift', '7', '-4')
     $shift = Wait-For 'Foreground Shift offsets the configured levels' { Invoke-Redlight @('status') } {
-        param($s) $s.activeApp.bundleID -eq $runnerPath -and
-            $s.color.set -eq 55 -and $s.color.target -eq 62 -and $s.whitepoint.target -eq 81
+        param($s) $s.color.set -eq 55 -and $s.color.target -eq 62 -and $s.whitepoint.target -eq 81
     }
     $results.appShiftTarget = [ordered]@{ color = $shift.color.target; whitepoint = $shift.whitepoint.target }
     $null = Invoke-Redlight @('adaptive','on')
@@ -1305,11 +1356,19 @@ try {
     $null = Invoke-Redlight @('limits','color','0','100')
     $null = Invoke-Redlight @('adaptive','off')
     $null = Invoke-Redlight @('apps', 'set', $runnerPath, 'pause')
-    $null = Wait-For 'Foreground Pause rule activates' { Invoke-Redlight @('status') } {
-        param($s) $s.activeApp.bundleID -eq $runnerPath -and
-            $null -ne $s.activeApp.rule.PSObject.Properties['pause'] -and !$s.fading
+    $window = Open-FromTray
+    $null = Wait-For 'Popup announces that the foreground application pauses Redlight' {
+        (Wait-Control $window 'EngineStatus' -AllowDisabled).Current.Name
+    } { param($name) $name -like 'Paused while * is in front' }
+    Press-TrayEscape $window
+    $null = Wait-For 'Foreground Pause output settles' { Invoke-Redlight @('status') } {
+        param($s) $s.enabled -and $s.on -and !$s.pausedUntil -and !$s.fading
     }
-    if (!$results.capture.gammaChanged) {
+    if ($results.capture.gammaChanged) {
+        $null = Wait-For 'Foreground Pause restores baseline gamma' { ,([RedlightAcceptance.Native]::PrimaryGamma()) } {
+            param($gamma) ($gamma -join ',') -eq ($gammaBaseline -join ',')
+        }
+    } else {
         $results.capture.appPause = Wait-For 'Foreground Pause restores white desktop pixel' { Read-Swatch $swatch } {
             param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
         }
@@ -1456,7 +1515,7 @@ try {
     $results.tray.filterSurvivesDismissal = $true
 
     $pauseOptions = Wait-Control $window 'PauseOptions'
-    Assert-Equal $pauseOptions.Current.ItemStatus 'Collapsed' 'Pause lengths on open'
+    Assert-Equal (Get-DisclosureState $pauseOptions) 'Collapsed' 'Pause lengths on open'
     Invoke-Control $pauseOptions
     $pauseLayout = Wait-InlinePauseLengths $window $pauseOptions
     $sunrise = $pauseLayout.Chips | Where-Object Duration -eq 0
@@ -1464,7 +1523,7 @@ try {
     Press-TrayEscape $window
     $window = Open-FromTray
     $pauseOptions = Wait-Control $window 'PauseOptions'
-    Assert-Equal $pauseOptions.Current.ItemStatus 'Collapsed' 'Pause lengths on reopen'
+    Assert-Equal (Get-DisclosureState $pauseOptions) 'Collapsed' 'Pause lengths on reopen'
     Invoke-Control $pauseOptions
     $null = Wait-InlinePauseLengths $window $pauseOptions
     Invoke-Control (Wait-Control $window 'PauseFor-60')
@@ -1482,7 +1541,7 @@ try {
     $null = Wait-For 'Resume clears the tray pause' { Invoke-Redlight @('status') } {
         param($s) $s.on -and !$s.pausedUntil
     }
-    Assert-Equal (Wait-Control $window 'PauseOptions').Current.ItemStatus 'Collapsed' 'Pause lengths after resuming'
+    Assert-Equal (Get-DisclosureState (Wait-Control $window 'PauseOptions')) 'Collapsed' 'Pause lengths after resuming'
     $null = Wait-For 'The same focused Resume button returns to Pause' { $resume.Current } {
         param($info) $info.Name -eq 'Pause Redlight for 30 minutes' -and $info.HasKeyboardFocus
     }
@@ -1519,7 +1578,7 @@ try {
                 $state = Invoke-Redlight @('status')
                 $appearance = Wait-Control $window 'Appearance'
                 $state.appearance -eq $theme -and !$state.on -and !$state.fading -and
-                    $appearance.Current.Name -eq "Switch to $opposite appearance"
+                    $appearance.Current.Name -eq "Switch Windows to $opposite mode"
             } { param($ready) $ready }
             $path = Join-Path $directory "tray-$theme.png"
             Save-TrayScreenshot $window $path
@@ -1640,8 +1699,8 @@ try {
         param($s) $s.adaptive -and $null -ne $s.elevation
     }
     Assert-Equal $automatic.locationSource 'manual' 'Auto location source'
-    Assert-Equal $automatic.latitude 41.88 'Auto latitude'
-    Assert-Equal $automatic.longitude -87.63 'Auto longitude'
+    Assert-PrivateStatusRedacted $automatic
+    Assert-ManualLocation $window 41.88 -87.63
     Assert-Equal $automatic.bedtime '23:15' 'Auto bedtime'
     Assert-Equal $automatic.wake '06:45' 'Auto wake time'
     $results.ui.autoElevation = $automatic.elevation
@@ -1721,7 +1780,10 @@ try {
         $results.ui.appearance = $newAppearance
     }
     $prefs = Invoke-Redlight @('status')
-    Assert-True (@($prefs.appRules | Where-Object { $_.bundleID -eq 'redlight-acceptance.exe' }).Count -eq 1) 'Saved app rule did not reach status.'
+    $savedRules = (Invoke-Redlight @('apps', 'list')).appRules
+    Assert-True (@($savedRules | Where-Object {
+        $_.bundleID -eq 'redlight-acceptance.exe' -and $_.rule.hold.color -eq 42 -and $_.rule.hold.whitepoint -eq 82
+    }).Count -eq 1) 'Explicit apps list did not report the saved rule.'
     Invoke-Control (Wait-Control $window 'OpenSettings')
     Invoke-Control (Wait-Control $window 'Settings-diagnostics')
     $runtimeArch = if ($Architecture -eq 'ARM64') { 'Arm64' } else { 'X64' }
@@ -1749,8 +1811,8 @@ try {
     } { param($name) $name -eq 'Cancel saving to a preset' }
     Invoke-Control (Wait-Control $window 'OpenAppRules')
     $null = Wait-For 'Per-App disclosure is expanded in this popup' {
-        (Wait-Control $window 'OpenAppRules').Current.Name
-    } { param($name) $name -like '*, expanded' }
+        Get-DisclosureState (Wait-Control $window 'OpenAppRules')
+    } { param($state) $state -eq 'Expanded' }
 
     $secondary = Start-Process -FilePath $exe -ArgumentList '--settings' -WorkingDirectory $package -PassThru
     try {
@@ -1784,7 +1846,7 @@ try {
     $results.ui.hostSurvivesPopupDismissal = !$runtime.HasExited
     Assert-True $results.ui.hostSurvivesPopupDismissal 'Reopening the popup replaced the running display host.'
     Assert-Equal (Wait-Control $window 'SavePreset').Current.Name 'Save to a preset' 'Reopening clears preset overwrite selection'
-    Assert-True ((Wait-Control $window 'OpenAppRules').Current.Name -like '*, collapsed') 'Reopening collapses Per-App'
+    Assert-Equal (Get-DisclosureState (Wait-Control $window 'OpenAppRules')) 'Collapsed' 'Reopening collapses Per-App'
     Invoke-Control (Wait-Control $window 'OpenSettings')
     $null = Wait-For 'A fresh popup shows the saved wake time' {
         Get-Text $window 'wake-time'
@@ -1809,11 +1871,14 @@ try {
     Assert-Equal $persisted.color.set $prefs.color.set 'Persisted color'
     Assert-Equal $persisted.whitepoint.set $prefs.whitepoint.set 'Persisted whitepoint'
     Assert-Equal $persisted.appearance $prefs.appearance 'Persisted appearance'
-    Assert-Equal $persisted.latitude $prefs.latitude 'Persisted latitude'
-    Assert-Equal $persisted.longitude $prefs.longitude 'Persisted longitude'
+    Assert-Equal $persisted.locationSource $prefs.locationSource 'Persisted location source'
+    Assert-ManualLocation $window 41.88 -87.63
     Assert-Equal $persisted.bedtime $prefs.bedtime 'Persisted bedtime'
     Assert-Equal $persisted.wake $prefs.wake 'Persisted wake time'
-    Assert-True (@($persisted.appRules | Where-Object { $_.bundleID -eq 'redlight-acceptance.exe' }).Count -eq 1) 'App rule did not survive launch.'
+    $persistedRules = (Invoke-Redlight @('apps', 'list')).appRules
+    Assert-True (@($persistedRules | Where-Object {
+        $_.bundleID -eq 'redlight-acceptance.exe' -and $_.rule.hold.color -eq 42 -and $_.rule.hold.whitepoint -eq 82
+    }).Count -eq 1) 'App rule did not survive launch.'
     $results.persisted = $persisted
     if ($restoreAppearance) {
         Restore-Appearance

@@ -13,6 +13,13 @@ $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
 if ($session -eq 0 -or ![Environment]::UserInteractive) {
     throw 'Run in an interactive Windows desktop session.'
 }
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Run this test from an unelevated Windows PowerShell window. The Redlight host rejects administrator tokens.'
+    }
+} finally { $identity.Dispose() }
 $competing = @(Get-Process -Name Redlight.Host, RedlightHost, RedlightShell -ErrorAction SilentlyContinue |
     Where-Object SessionId -eq $session)
 if ($competing.Count -ne 0) {
