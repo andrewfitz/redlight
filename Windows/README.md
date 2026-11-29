@@ -81,6 +81,8 @@ Enable **Use HDR** for the monitor in Windows Display settings. Open Redlight’
 
 The display report explains when Windows denies profile changes or the GPU lacks a usable hardware transform. Profile selection is specific to the current user and the HDR association on that display. Redlight tracks the original selection across restarts and yields if another app or the user selects a different profile. Turning HDR off causes Redlight to reevaluate that display. The capture preference applies to window-based filters. Hardware profile effects can reach the panel after screen capture. [Windows hardware display color pipeline](https://learn.microsoft.com/en-us/windows/win32/wcs/display-calibration-mhc)
 
+The verification report records the Windows profile round trips, renderer tests, package hashes and remaining physical checks. [HDR verification report](../planning/windows/2026-11-28-hdr-validation.md)
+
 ### Tested configurations for 2.0.0
 
 The notification-area packages built from `2d97663` passed interactive tests on Windows 11 Pro 24H2, build 26100.9711. The guest used one Generic Non-PnP Monitor with the Red Hat VirtIO GPU DOD controller, driver 22.7.38.43.
