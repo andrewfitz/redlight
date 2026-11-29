@@ -27,6 +27,10 @@ internal sealed class SolarArc : StackPanel
     private readonly Ellipse halo = new() { Width = 18, Height = 18, Opacity = .30 };
     private readonly Ellipse sun = new() { Width = 9, Height = 9 };
     private Sample[] samples = [];
+    private Sample[] plottedSamples = [];
+    private DateTimeOffset? plottedBedtime;
+    private readonly LinearGradientBrush strokeGradient = HorizontalGradient();
+    private readonly LinearGradientBrush areaGradient = HorizontalGradient();
     private DateTimeOffset? sunrise;
     private DateTimeOffset? sunset;
     private DateTimeOffset? bedtime;
@@ -93,7 +97,6 @@ internal sealed class SolarArc : StackPanel
         plot.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         var nextBedtime = available && RedlightWindow.Get(status, "effectiveBedtime").ValueKind != JsonValueKind.False
             ? BedtimeOnChart(RedlightWindow.Text(status, "bedtime")) : null;
-        changed |= nextBedtime != bedtime;
         bedtime = nextBedtime;
         currentElevation = RedlightWindow.Number(status, "elevation");
         notice.Text = currentElevation.HasValue ? $"Sun elevation {currentElevation.Value:0.0}°" :
@@ -101,10 +104,10 @@ internal sealed class SolarArc : StackPanel
         notice.Visibility = available || !connected || string.IsNullOrEmpty(notice.Text) ? Visibility.Collapsed : Visibility.Visible;
         Visibility = available || notice.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(this, available ? Description(status) : notice.Text);
-        Redraw(changed);
+        Redraw();
     }
 
-    private void Redraw(bool force = false)
+    private void Redraw()
     {
         var width = plot.ActualWidth;
         var theme = palette.HighContrast ? "high contrast" : palette.IsDark ? "dark" : "light";
@@ -121,12 +124,17 @@ internal sealed class SolarArc : StackPanel
         double X(DateTimeOffset moment) => Bleed + (width - 2 * Bleed) * Fraction(moment);
         double Y(double altitude) => 8 + (ChartHeight - 10) * (maximum - altitude) / (maximum - minimum);
 
-        if (force || width != lastWidth || theme != renderedTheme)
-        {
-            lastWidth = width;
-            renderedTheme = theme;
-            DrawPlot(width, X, Y, Fraction);
-        }
+        bool newSamples = !ReferenceEquals(plottedSamples, samples);
+        bool newGeometry = newSamples && !SameSolarPath(plottedSamples, samples);
+        bool newTheme = theme != renderedTheme;
+        if (newSamples || newTheme)
+            UpdateGradients(Fraction, newGeometry, newTheme);
+        if (newGeometry || width != lastWidth || newTheme || plottedBedtime != bedtime)
+            DrawPlot(width, X, Y);
+        plottedSamples = samples;
+        plottedBedtime = bedtime;
+        lastWidth = width;
+        renderedTheme = theme;
         var now = DateTimeOffset.Now;
         var visible = now >= first && now <= samples[^1].Time;
         halo.Visibility = sun.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
@@ -140,32 +148,63 @@ internal sealed class SolarArc : StackPanel
         }
     }
 
-    private void DrawPlot(double width, Func<DateTimeOffset, double> timeX, Func<double, double> elevationY,
-        Func<DateTimeOffset, double> dayFraction)
+    // Dragging an Auto control changes the tint at each sample. The sun's path and
+    // the positions of its labels stay the same until the times or elevations change.
+    private static bool SameSolarPath(Sample[] previous, Sample[] next)
+    {
+        if (previous.Length != next.Length) return false;
+        for (int i = 0; i < next.Length; i++)
+        {
+            if (previous[i].Time != next[i].Time || previous[i].Elevation != next[i].Elevation)
+                return false;
+        }
+        return true;
+    }
+
+    private Color NightFill() => palette.HighContrast ? palette.Background.Color : EmberPalette.Blend(palette.Background.Color,
+        palette.IsDark ? EmberPalette.Rgb(255, 238, 224) : EmberPalette.Rgb(70, 45, 20), palette.IsDark ? .045 : .06);
+
+    private void UpdateGradients(Func<DateTimeOffset, double> dayFraction, bool newGeometry, bool newTheme)
+    {
+        var strokeStops = strokeGradient.GradientStops;
+        var areaStops = areaGradient.GradientStops;
+        if (newGeometry)
+        {
+            strokeStops.Clear();
+            areaStops.Clear();
+        }
+        var night = NightFill();
+        for (int i = 0; i < samples.Length; i++)
+        {
+            var point = samples[i];
+            if (newGeometry)
+            {
+                var offset = dayFraction(point.Time);
+                strokeStops.Add(new GradientStop { Offset = offset });
+                areaStops.Add(new GradientStop { Offset = offset });
+            }
+            else if (!newTheme && point.Color == plottedSamples[i].Color &&
+                     point.Whitepoint == plottedSamples[i].Whitepoint)
+                continue;
+
+            var tint = palette.Swatch(point.Color ?? 100);
+            var fill = EmberPalette.Blend(EmberPalette.Rgb(0, 0, 0), tint,
+                .60 + .40 * Math.Clamp((point.Whitepoint ?? 100) / 100, 0, 1));
+            strokeStops[i].Color = palette.HighContrast ? palette.Text.Color : ContrastStroke(fill, tint, night);
+            areaStops[i].Color = Color.FromArgb(palette.IsDark ? (byte)51 : (byte)77, fill.R, fill.G, fill.B);
+        }
+    }
+
+    private void DrawPlot(double width, Func<DateTimeOffset, double> timeX, Func<double, double> elevationY)
     {
         plot.Children.Clear();
         var baseline = Math.Round(elevationY(0) * 2) / 2;
         PlaceTimes(sunrise is { } rising ? timeX(rising) - Bleed : null,
             sunset is { } setting ? timeX(setting) - Bleed : null, width - 2 * Bleed);
         var points = samples.Select(point => new Point(timeX(point.Time), elevationY(point.Elevation))).ToArray();
-        var night = palette.HighContrast ? palette.Background.Color : EmberPalette.Blend(palette.Background.Color,
-            palette.IsDark ? EmberPalette.Rgb(255, 238, 224) : EmberPalette.Rgb(70, 45, 20), palette.IsDark ? .045 : .06);
-        var strokeStops = new GradientStopCollection();
-        var areaStops = new GradientStopCollection();
-        foreach (var point in samples)
-        {
-            var tint = palette.Swatch(point.Color ?? 100);
-            var fill = EmberPalette.Blend(EmberPalette.Rgb(0, 0, 0), tint,
-                .60 + .40 * Math.Clamp((point.Whitepoint ?? 100) / 100, 0, 1));
-            var stroke = palette.HighContrast ? palette.Text.Color : ContrastStroke(fill, tint, night);
-            var offset = dayFraction(point.Time);
-            strokeStops.Add(new GradientStop { Color = stroke, Offset = offset });
-            areaStops.Add(new GradientStop { Color = Color.FromArgb(palette.IsDark ? (byte)51 : (byte)77,
-                fill.R, fill.G, fill.B), Offset = offset });
-        }
-        plot.Children.Add(FilledArea(Curve(points, baseline), new SolidColorBrush(night),
+        plot.Children.Add(FilledArea(Curve(points, baseline), new SolidColorBrush(NightFill()),
             new Rect(0, baseline, width, ChartHeight - baseline)));
-        plot.Children.Add(FilledArea(Curve(points, baseline), Gradient(areaStops), new Rect(0, 0, width, baseline)));
+        plot.Children.Add(FilledArea(Curve(points, baseline), areaGradient, new Rect(0, 0, width, baseline)));
         plot.Children.Add(new Line { X1 = Bleed, X2 = width - Bleed, Y1 = baseline, Y2 = baseline,
             Stroke = palette.Line, StrokeThickness = 1 });
         Point? bedtimePoint = null;
@@ -178,7 +217,7 @@ internal sealed class SolarArc : StackPanel
         }
         plot.Children.Add(new CurvePath
         {
-            Data = Curve(points), Stroke = Gradient(strokeStops), StrokeThickness = 2.75,
+            Data = Curve(points), Stroke = strokeGradient, StrokeThickness = 2.75,
             StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
         });
         if (bedtimePoint is { } bedtimeMark)
@@ -303,8 +342,8 @@ internal sealed class SolarArc : StackPanel
             Canvas.SetLeft(item.Label, item.Left);
     }
 
-    private static LinearGradientBrush Gradient(GradientStopCollection stops) =>
-        new() { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0), GradientStops = stops };
+    private static LinearGradientBrush HorizontalGradient() =>
+        new() { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0), GradientStops = new GradientStopCollection() };
 
     private Color ContrastStroke(Color fill, Color tint, Color night)
     {
