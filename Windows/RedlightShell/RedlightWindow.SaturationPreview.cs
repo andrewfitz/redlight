@@ -34,7 +34,7 @@ internal sealed partial class RedlightWindow
         if (!value.HasValue)
             pending.Remove(SaturationPreviewKey);
         pending[SaturationPreviewKey] = new SaturationPreviewCommand(value);
-        writes.Start();
+        ScheduleInputWrite();
     }
 
     private sealed record SaturationPreviewCommand(double? Value)

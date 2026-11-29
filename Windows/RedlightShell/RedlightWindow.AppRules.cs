@@ -145,7 +145,7 @@ internal sealed partial class RedlightWindow
         if (rule is null || openedOverApp is null)
             return false;
         pending[AppRuleWriteKey(channel)] = new AppRuleLevelCommand(rule.Id, openedOverApp, channel, value);
-        writes.Start();
+        ScheduleInputWrite();
         return true;
     }
 

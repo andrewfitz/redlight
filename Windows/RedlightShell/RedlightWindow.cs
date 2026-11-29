@@ -23,7 +23,7 @@ internal sealed partial class RedlightWindow : Window
     private readonly SemaphoreSlim connection = new(1);
     private readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer previewRenewal = new() { Interval = TimeSpan.FromMilliseconds(500) };
-    private readonly DispatcherTimer writes = new() { Interval = TimeSpan.FromMilliseconds(85) };
+    private readonly DispatcherTimer writes = new() { Interval = TimeSpan.FromMilliseconds(16) };
     private readonly Dictionary<string, object> pending = [];
     private Dictionary<SettingsDraftKey, object> settingsDrafts = [];
     private readonly HashSet<string> inFlight = [];
@@ -728,7 +728,7 @@ internal sealed partial class RedlightWindow : Window
             previewRenewal.Start();
         else
             previewRenewal.Stop();
-        writes.Start();
+        ScheduleInputWrite();
 
         if (channel == "color" && !palette.HighContrast)
         {
@@ -744,7 +744,7 @@ internal sealed partial class RedlightWindow : Window
         if (currentLimitPreview is null || pending.ContainsKey(PreviewKey))
             return;
         pending[PreviewKey] = currentLimitPreview;
-        writes.Start();
+        ScheduleInputWrite();
     }
 
     private bool PendingChannel(string channel) => pending.ContainsKey(channel) || inFlight.Contains(channel)
@@ -774,7 +774,7 @@ internal sealed partial class RedlightWindow : Window
             whitepoint.Repaint();
             saturation.Repaint();
         }
-        writes.Start();
+        ScheduleInputWrite();
     }
 
     private void QueueLimit(string channel, bool upper, double value)
@@ -789,7 +789,7 @@ internal sealed partial class RedlightWindow : Window
         band = upper ? (band.Low, value) : (value, band.High);
         editedLimits[channel] = band;
         pending[$"limits-{channel}"] = new { command = "limits", channel, min = band.Low, max = band.High };
-        writes.Start();
+        ScheduleInputWrite();
     }
 
     private async void ResetChannel(string channel)
@@ -810,15 +810,18 @@ internal sealed partial class RedlightWindow : Window
         await Send(new { command = "reset", value = channel });
     }
 
+    private void ScheduleInputWrite()
+    {
+        // Coalesce input until the next frame. An outstanding IPC schedules its
+        // successor on completion, so dragging through a slow host never builds a backlog.
+        if (!writes.IsEnabled && inFlight.Count == 0 && !lifetime.IsCancellationRequested)
+            writes.Start();
+    }
+
     private async Task FlushWrites()
     {
         writes.Stop();
-        if (inFlight.Count > 0)
-        {
-            writes.Start();
-            return;
-        }
-        if (pending.Count == 0)
+        if (inFlight.Count > 0 || pending.Count == 0)
             return;
         var (key, command) = pending.First();
         pending.Remove(key);
@@ -827,7 +830,7 @@ internal sealed partial class RedlightWindow : Window
         if (key.StartsWith("limits-", StringComparison.Ordinal) && !pending.ContainsKey(key))
             editedLimits.Remove(key[7..]);
         if (pending.Count > 0 && !lifetime.IsCancellationRequested)
-            writes.Start();
+            ScheduleInputWrite();
     }
 
     private ModeSegment ModeButton(string label, string id, bool automaticMode)
