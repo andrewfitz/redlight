@@ -67,7 +67,8 @@ for (int channel = 0; channel < 256; channel++)
     byte blue = (byte)((channel + 128) % 256);
     Equal(PaletteLuminance.Srgb(red, green, blue),
         0.2126 * Linear(red / 255.0) + 0.7152 * Linear(green / 255.0) + 0.0722 * Linear(blue / 255.0));
-    const double whitepoint = 0.07;
+    // Preset.defaults[4].whitepoint on the Mac: 7% shown is 0.3025 of full output.
+    const double whitepoint = 0.25 + 0.75 * 0.07;
     var encoded = red / 255.0;
     var rest = 1 - encoded;
     Equal(PaletteLuminance.Late(red),

@@ -7,7 +7,8 @@ internal static class PaletteLuminance
 
     static PaletteLuminance()
     {
-        const double lateWhitepoint = 0.07;
+        // Late's 7% white point on the output scale (0.25 + 0.75 x 0.07), as on the Mac.
+        const double lateWhitepoint = 0.3025;
         var lateWhite = Linear(lateWhitepoint);
         for (int channel = 0; channel < srgb.Length; channel++)
         {
