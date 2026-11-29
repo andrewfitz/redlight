@@ -17,7 +17,7 @@
     <Compile Include="../Redlight.Cli/CliEmergencyReset.cs" Link="CliEmergencyReset.cs" />
     <Compile Include="../Redlight.Cli/CommandLine.cs" Link="CommandLine.cs" />
     <ProjectReference Include="../Redlight.Client/Redlight.Client.csproj" />
-    <Compile Include="../Redlight.Engine/Contracts.cs" Link="Contracts.cs" />
+    <ProjectReference Include="../Redlight.Engine/Redlight.Engine.csproj" />
     <None Include="../Fixtures/generated/*" Link="Fixtures/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
