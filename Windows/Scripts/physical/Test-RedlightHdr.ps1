@@ -30,6 +30,8 @@ $fallbackBackends = switch ($Fallback) {
     'ScRgb' { $scRgbBackend }
     'Layered' { $layeredBackend }
 }
+# Win32 FILE_NOT_FOUND and NOT_FOUND both represent a missing default or association list.
+$emptyOrSuccess = @(0, -2147024894, -2147023728)
 $report = [ordered]@{
     passed = $false
     mode = if ($Fallback) { 'hdrFallback' } else { 'hdr' }
@@ -107,17 +109,20 @@ function Test-ActiveProfile($Readback) {
         $output.displayMode -ne 'hdr' -or $output.profileState -ne 'active') { return $false }
     $generated = $active.User.Extended
     if ($active.Mode -ne 'hdr' -or $active.ScopeResult -ne 0 -or $active.Scope -ne 1 -or
-        $active.User.AssociationResult -ne 0 -or $generated.Result -ne 0 -or !$generated.Sha256 -or
+        $active.User.AssociationResult -notin $emptyOrSuccess -or $generated.Result -ne 0 -or !$generated.Sha256 -or
         $generated.Name -notmatch '^Redlight-HDR-[a-f0-9]{32}\.icc$' -or
         $Readback.generatedFilesStillInstalled.Count -ne 1 -or
         $Readback.previousGeneratedFilesMissing.Count -ne 0 -or
         $generated.Name -notin $Readback.generatedFilesStillInstalled -or
-        $generated.Sha256 -eq $target.User.Extended.Sha256 -or $generated.Name -notin $active.User.Associations -or
-        $active.User.Associations.Count -ne ($target.User.Associations.Count + 1)) {
+        $generated.Sha256 -eq $target.User.Extended.Sha256) {
         return $false
     }
-    foreach ($name in $target.User.Associations) {
-        if ($name -notin $active.User.Associations) { return $false }
+    # The generic association list may omit the active EXTENDED profile.
+    $reported = ComparisonJson @($active.User.Associations | Sort-Object)
+    $original = ComparisonJson @($target.User.Associations | Sort-Object)
+    $withCandidate = ComparisonJson @(($target.User.Associations + $generated.Name) | Sort-Object)
+    if ($reported -cne $original -and $reported -cne $withCandidate) {
+        return $false
     }
     (ComparisonJson $active.System) -ceq (ComparisonJson $target.System) -and
         (ComparisonJson $active.User.Standard) -ceq (ComparisonJson $target.User.Standard) -and
@@ -207,8 +212,6 @@ try {
     $currentUserScope = $target.ScopeResult -eq 0 -and $target.Scope -eq 1
     $usableMhc2 = $target.CalibrationResult -eq 0 -and $target.SupportsMhc2 -and
         $target.CalibrationLutEntries -ge 2 -and $target.CalibrationMatrixRows -ge 3 -and $target.CalibrationMatrixColumns -ge 3
-    # Win32 FILE_NOT_FOUND and NOT_FOUND both represent a missing default/association list.
-    $emptyOrSuccess = @(0, -2147024894, -2147023728)
     if ($Fallback) {
         # The unforced product can write a profile on a capable current-user path.
         # For a profile-free test, establish that one of its required gates is unavailable.
@@ -231,15 +234,15 @@ try {
             throw 'The selected monitor must use current-user Windows color profiles.'
         }
         if ($target.User.Extended.Name) {
-            if (!$target.User.Extended.Sha256 -or $target.User.Extended.Name -notin $target.User.Associations -or
+            if (!$target.User.Extended.Sha256 -or
                 $target.User.Extended.Name -like 'Redlight-HDR-*') {
-                throw 'The current-user HDR calibration profile is unreadable, unassociated or already owned by Redlight.'
+                throw 'The current-user HDR calibration profile is unreadable or already owned by Redlight.'
             }
             $report.baseline = 'namedUserProfile'
         } else {
             if ($target.User.Extended.Result -notin $emptyOrSuccess -or
                 $target.System.Extended.Result -notin $emptyOrSuccess -or
-                $target.System.Extended.Name -or $target.User.Associations.Count -ne 0) {
+                $target.System.Extended.Name) {
                 throw 'Windows did not provide an unambiguous driver HDR baseline.'
             }
             $report.baseline = 'driverDefault'

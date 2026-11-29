@@ -9,6 +9,12 @@ internal static class HdrProfileSessionTests
 
     internal static void Run()
     {
+        Require(WindowsHdrProfiles.IsMissingAssociation(unchecked((int)0x800707DF)) &&
+                !WindowsHdrProfiles.IsMissingAssociation(unchecked((int)0x80070005)) &&
+                !WindowsHdrProfiles.IsMissingAssociation(unchecked((int)0x80070002)) &&
+                !WindowsHdrProfiles.IsMissingAssociation(unchecked((int)0x80070490)),
+            "Accept only WCS's missing-association result during cleanup");
+
         Require(WindowsHdrProfiles.IsMissingDefault(unchecked((int)0x80070002)) &&
             WindowsHdrProfiles.IsMissingDefault(unchecked((int)0x80070490)) &&
             !WindowsHdrProfiles.IsMissingDefault(unchecked((int)0x80070005)) &&
@@ -23,7 +29,8 @@ internal static class HdrProfileSessionTests
             Apply(session, 2);
             Require(api.Active == first && api.Installs == 1, "No replacement for identical effect");
             Apply(session, 3);
-            Require(api.Active != first && !api.Files.ContainsKey(first), "Remove previous generation after replacement");
+            Require(api.Active != first && !api.Files.ContainsKey(first) && !api.Associated.Contains(first),
+                "Remove previous generation and its extended association using the explicit extended removal");
 
             api.Connected = false;
             var restarted = new HdrProfileSession(api, directory);
@@ -101,6 +108,23 @@ internal static class HdrProfileSessionTests
                 "Defer when an installed temporary profile is modified outside Redlight");
         });
 
+        WithProfiles((api, session, directory) =>
+        {
+            Apply(session, 2);
+            string owned = api.Active!;
+            api.RemoveDenied = true;
+            Require(!session.Restore(Monitor) && api.Active == Calibration && session.HasPendingRestore(Monitor) &&
+                api.Files.ContainsKey(owned) && api.Associated.Contains(owned), "Do not uninstall after disassociation is denied");
+            api.RemoveDenied = false;
+            api.UninstallDenied = true;
+            Require(!session.Restore(Monitor) && api.Files.ContainsKey(owned) && !api.Associated.Contains(owned),
+                "Keep the installed candidate when uninstall is interrupted");
+            api.UninstallDenied = false;
+            using var restarted = new HdrProfileSession(api, directory);
+            Require(restarted.Recover() && api.Active == Calibration && !api.Files.ContainsKey(owned),
+                "Recover an installed profile whose extended association is already absent");
+        });
+
         WithProfiles((api, _, directory) =>
         {
             using var first = new HdrProfileSession(api, directory, exclusive: true);
@@ -149,7 +173,7 @@ internal static class HdrProfileSessionTests
     private sealed class Profiles : IHdrProfiles
     {
         internal bool Connected = true, Hdr = true, UserScope = true, Mhc2 = true;
-        internal bool InstallFails, FailAfterSelecting, SimulateExit;
+        internal bool InstallFails, FailAfterSelecting, SimulateExit, RemoveDenied, UninstallDenied;
         internal int Installs;
         internal string? Active = Calibration;
         internal string? SystemDefault;
@@ -162,7 +186,6 @@ internal static class HdrProfileSessionTests
         public bool UsesCurrentUserScope(HdrProfileTarget target) => UserScope;
         public bool SupportsHardwareCalibration(HdrProfileTarget target) => Mhc2;
         public string? Default(HdrProfileTarget target, bool currentUser = true) => currentUser ? Active : SystemDefault;
-        public string[] Associations(HdrProfileTarget target) => Associated.ToArray();
         public byte[]? Read(string profileName) => Files.GetValueOrDefault(profileName);
 
         public void Install(string fullPath)
@@ -187,11 +210,20 @@ internal static class HdrProfileSessionTests
 
         public void Remove(HdrProfileTarget target, string profileName)
         {
+            if (RemoveDenied)
+                throw new IOException("ICC disassociation denied.");
             Associated.Remove(profileName);
             if (Active == profileName)
                 Active = Associated.FirstOrDefault();
         }
 
-        public void Uninstall(string profileName) => Files.Remove(profileName);
+        public void Uninstall(string profileName)
+        {
+            if (UninstallDenied)
+                throw new IOException("ICC uninstall denied.");
+            if (Associated.Contains(profileName))
+                throw new IOException("Uninstall attempted before removing the extended association.");
+            Files.Remove(profileName);
+        }
     }
 }

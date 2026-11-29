@@ -10,7 +10,6 @@ internal interface IHdrProfiles
     bool UsesCurrentUserScope(HdrProfileTarget target);
     bool SupportsHardwareCalibration(HdrProfileTarget target);
     string? Default(HdrProfileTarget target, bool currentUser = true);
-    string[] Associations(HdrProfileTarget target);
     byte[]? Read(string profileName);
     void Install(string fullPath);
     void AddAndSelect(HdrProfileTarget target, string profileName);
@@ -72,28 +71,6 @@ internal sealed class WindowsHdrProfiles : IHdrProfiles
         }
     }
 
-    public string[] Associations(HdrProfileTarget target)
-    {
-        int hr = ColorProfileGetDisplayList(CurrentUser, target.TargetAdapter, target.SourceId,
-            out nint list, out uint count);
-        try
-        {
-            Check(hr);
-            if (count > 4096 || (count != 0 && list == 0))
-                throw new IOException("Windows returned an invalid display profile list.");
-            var names = new string[count];
-            for (int index = 0; index < names.Length; index++)
-                names[index] = FileName(Marshal.PtrToStringUni(Marshal.ReadIntPtr(list, index * IntPtr.Size))
-                    ?? throw new IOException("Windows returned an invalid display profile name."));
-            return names;
-        }
-        finally
-        {
-            if (list != 0)
-                LocalFree(list);
-        }
-    }
-
     public byte[]? Read(string profileName)
     {
         uint size = 32768;
@@ -130,8 +107,17 @@ internal sealed class WindowsHdrProfiles : IHdrProfiles
         Check(ColorProfileSetDisplayDefaultAssociation(CurrentUser, profileName, Icc, Extended,
             target.TargetAdapter, target.SourceId));
 
-    public void Remove(HdrProfileTarget target, string profileName) =>
-        Check(ColorProfileRemoveDisplayAssociation(CurrentUser, profileName, target.TargetAdapter, target.SourceId, true));
+    // The owned ICC can be installed without an association after an interrupted
+    // activation or cleanup. WCS reports ERROR_PROFILE_NOT_ASSOCIATED_WITH_DEVICE.
+    internal static bool IsMissingAssociation(int result) => result == unchecked((int)0x800707DF);
+
+    public void Remove(HdrProfileTarget target, string profileName)
+    {
+        int result = ColorProfileRemoveDisplayAssociation(CurrentUser, profileName, target.TargetAdapter,
+            target.SourceId, true);
+        if (!IsMissingAssociation(result))
+            Check(result);
+    }
 
     public void Uninstall(string profileName)
     {
@@ -170,10 +156,6 @@ internal sealed class WindowsHdrProfiles : IHdrProfiles
     [DllImport("mscms.dll", ExactSpelling = true)]
     private static extern int ColorProfileGetDisplayDefault(int scope, DisplayConfiguration.Luid adapter, uint source,
         int profileType, int subType, out nint name);
-
-    [DllImport("mscms.dll", ExactSpelling = true)]
-    private static extern int ColorProfileGetDisplayList(int scope, DisplayConfiguration.Luid adapter, uint source,
-        out nint list, out uint count);
 
     [DllImport("mscms.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern int ColorProfileAddDisplayAssociation(int scope, string name, DisplayConfiguration.Luid adapter,
