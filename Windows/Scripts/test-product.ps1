@@ -892,7 +892,25 @@ try {
     Assert-True ($previousDpiContext -ne [IntPtr]::Zero) 'The test could not enter Per-Monitor V2 DPI awareness.'
     $cold = [Diagnostics.Stopwatch]::StartNew()
     $shell = Start-Redlight
-    $window = Wait-For 'Redlight window' { Get-ShellWindow $shell } { param($w) $null -ne $w }
+    $masterId = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::AutomationIdProperty, 'Master')
+    $shellPid = [Windows.Automation.PropertyCondition]::new(
+        [Windows.Automation.AutomationElement]::ProcessIdProperty, $shell.Id)
+    $window = Wait-For 'Visible Redlight popup with enabled Master control' {
+        # WinUI can replace the first top-level window before its controls are ready.
+        $windowsForProcess = [Windows.Automation.AutomationElement]::RootElement.FindAll(
+            [Windows.Automation.TreeScope]::Children, $shellPid)
+        foreach ($candidate in $windowsForProcess) {
+            try {
+                $info = $candidate.Current
+                if ($info.Name -ne 'Redlight' -or $info.IsOffscreen) { continue }
+                $master = $candidate.FindFirst([Windows.Automation.TreeScope]::Descendants, $masterId)
+                if ($master -and $master.Current.IsEnabled) { return $candidate }
+            } catch [Windows.Automation.ElementNotAvailableException] {
+                # Query the replacement window on the next poll.
+            }
+        }
+    } { param($w) $null -ne $w }
     $results.windowObservedMs = $cold.ElapsedMilliseconds
     Assert-Equal $window.Current.Name 'Redlight' 'Window title'
     Assert-Equal $window.Current.ProcessId $shell.Id 'Window PID'
