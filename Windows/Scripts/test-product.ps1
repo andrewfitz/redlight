@@ -463,6 +463,73 @@ function Test-MainSliderDrag($Popup,[string]$Channel,[int[]]$Stops,[int]$Ceiling
     [ordered]@{ channel=$Channel; stops=$samples; grabberContrast=$inkContrast; released=$range.Current.Value; hostTarget=$settled.$Channel.target }
 }
 
+function Test-SolarTint($Popup) {
+    $prior = Invoke-Redlight @('status')
+    $warm = $null
+    $cool = $null
+    function Capture-Plot {
+        $chart = Wait-Control $Popup 'SolarArc'
+        $rect = $chart.Current.BoundingRectangle
+        Assert-True (!$chart.Current.IsOffscreen -and $rect.Width -gt 100 -and $rect.Height -gt 40) 'Solar plot must occupy visible screen space.'
+        $bitmap = [Drawing.Bitmap]::new([int]$rect.Width,[int]$rect.Height)
+        $graphics = [Drawing.Graphics]::FromImage($bitmap)
+        try { $graphics.CopyFromScreen([int]$rect.Left,[int]$rect.Top,0,0,$bitmap.Size) }
+        finally { $graphics.Dispose() }
+        return $bitmap
+    }
+    function RgbDistance($a,$b) {
+        [Math]::Abs([int]$a.R-$b.R)+[Math]::Abs([int]$a.G-$b.G)+[Math]::Abs([int]$a.B-$b.B)
+    }
+    try {
+        $null = Invoke-Redlight @('off')
+        $null = Wait-For 'Neutral desktop isolates the chart from the display filter' { Invoke-Redlight @('status') } {
+            param($s) !$s.enabled -and !$s.fading
+        }
+        $null = Invoke-Redlight @('limits','color','20','20')
+        $null = Wait-For 'Chart uses the warm fixed range' {
+            (Wait-Control $Popup 'Limit-color-low').Current.ItemStatus
+        } { param($text) $text -match '20%' }
+        Start-Sleep -Milliseconds 450
+        $warm = Capture-Plot
+        $null = Invoke-Redlight @('limits','color','85','85')
+        $null = Wait-For 'Chart uses the cool fixed range' {
+            (Wait-Control $Popup 'Limit-color-low').Current.ItemStatus
+        } { param($text) $text -match '85%' }
+        Start-Sleep -Milliseconds 450
+        $cool = Capture-Plot
+        Assert-True ($warm.Size -eq $cool.Size) 'Changing a fixed color band preserves chart dimensions.'
+        $found = 0
+        # A curve segment contrasts with its local background in each frame and
+        # changes color at the same coordinate. Ignore the clock-label region.
+        $dy = [Math]::Max(3,[int]($warm.Height*0.06))
+        foreach ($column in 1..16) {
+            $x = [int]($warm.Width*$column/17)
+            for ($y=$dy+1; $y -lt [int]($warm.Height*0.79); $y++) {
+                $a = $warm.GetPixel($x,$y)
+                $b = $cool.GetPixel($x,$y)
+                if ((RgbDistance $a $b) -gt 24 -and
+                    (RgbDistance $a ($warm.GetPixel($x,$y-$dy))) -gt 50 -and
+                    (RgbDistance $b ($cool.GetPixel($x,$y-$dy))) -gt 50) {
+                    $found++
+                    break
+                }
+            }
+        }
+        if ($TrayScreenshotDirectory) {
+            $dir = [IO.Directory]::CreateDirectory($TrayScreenshotDirectory).FullName
+            $warm.Save((Join-Path $dir 'solar-fixed-20.png'),[Drawing.Imaging.ImageFormat]::Png)
+            $cool.Save((Join-Path $dir 'solar-fixed-85.png'),[Drawing.Imaging.ImageFormat]::Png)
+        }
+        Assert-True ($found -ge 8) "The solar curve must stay visible and change tint across its width ($found of 16 columns)."
+        [ordered]@{ changedVisibleColumns=$found; sampledColumns=16; capture='neutral desktop' }
+    } finally {
+        if ($warm) { $warm.Dispose() }
+        if ($cool) { $cool.Dispose() }
+        $null = Invoke-Redlight @('limits','color',[string]$prior.limits.color.min,[string]$prior.limits.color.max)
+        if ($prior.enabled) { $null = Invoke-Redlight @('on') }
+    }
+}
+
 function Test-TrayFilteredPixels($Form, $Report) {
     # Compare the same input color on either side of the popup. This works for
     # both renderer transfer functions and both Ember themes without a golden PNG.
@@ -1345,6 +1412,7 @@ try {
     }
     $results.ui.learnedChartsAccessible = $true
     Invoke-Control (Wait-Control $window 'SettingsBack')
+    $results.ui.solarTint = Test-SolarTint $window
     $previousLimits = (Invoke-Redlight @('status')).limits.color
     $null = Invoke-Redlight @('limits','color','50','50')
     $null = Wait-For 'Pinned Auto band appears at 50' {
@@ -1421,7 +1489,7 @@ try {
     Invoke-Control (Wait-Control $window 'SavePreset')
     $null = Wait-For 'Preset overwrite selection is active in this popup' {
         (Wait-Control $window 'SavePreset').Current.Name
-    } { param($name) $name -eq 'Cancel saving a preset' }
+    } { param($name) $name -eq 'Cancel saving to a preset' }
     Invoke-Control (Wait-Control $window 'OpenAppRules')
     $null = Wait-For 'Per-App disclosure is expanded in this popup' {
         (Wait-Control $window 'OpenAppRules').Current.Name
