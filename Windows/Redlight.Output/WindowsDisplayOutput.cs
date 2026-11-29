@@ -872,7 +872,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private string? Show(Screen screen, OverlayTint tint, out string backend)
     {
         string key = screen.Descriptor.Key;
-        bool useGpu = !forceOverlay && gpuTintFailure is null && (createTestTint is not null ||
+        bool useGpu = CompositorAllowed && gpuTintFailure is null && (createTestTint is not null ||
             (gpuTintEnabled && screen.Sdr && GetSystemMetrics(SmRemoteSession) == 0 && GetSystemMetrics(SmRemoteControl) == 0));
         if (overlays.TryGetValue(key, out var existing) && existing.Gpu != useGpu)
             Close(key);
