@@ -102,6 +102,7 @@ jobs:
           $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
           $signTool = Join-Path $kits "bin/10.0.26100.0/$arch/signtool.exe"
           ./Windows/Scripts/tests/test-package-signing.ps1 -TestDirectory $env:RUNNER_TEMP -SignTool $signTool
+          ./Windows/Scripts/tests/test-package-architecture.ps1 -TestDirectory $env:RUNNER_TEMP
       - name: Install and update a timestamped package
         if: ${{ inputs.signed-update }}
         env:

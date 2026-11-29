@@ -90,7 +90,30 @@ $productBinaries = [Collections.Generic.HashSet[string]]::new([StringComparer]::
 $managedSymbols = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
 $runtimeFiles = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
-function Assert-PeMachine([string]$Path) {
+function Test-Arm64HybridRuntime([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    $pe = [System.Reflection.PortableExecutable.PEReader]::new($stream)
+    try {
+        $headers = $pe.PEHeaders
+        $header = $headers.PEHeader
+        $directory = $header.LoadConfigTableDirectory
+        # The CHPEMetadataPointer in IMAGE_LOAD_CONFIG_DIRECTORY64 starts at byte 200.
+        $offset = 0
+        if ($header.Magic -ne 'PE32Plus' -or $directory.Size -lt 208 -or
+            !$headers.TryGetDirectoryOffset($directory, [ref]$offset) -or
+            $offset -gt ($stream.Length - 208)) { return $false }
+        $configuration = [byte[]]$pe.GetEntireImage().GetContent($offset, 208)
+        if ([BitConverter]::ToUInt32($configuration, 0) -lt 208) { return $false }
+        $pointer = [BitConverter]::ToUInt64($configuration, 200)
+        if ($pointer -le $header.ImageBase -or ($pointer - $header.ImageBase) -ge $header.SizeOfImage) { return $false }
+        return $pe.GetSectionData([int]($pointer - $header.ImageBase)).Length -ge 4
+    } finally {
+        $pe.Dispose()
+        $stream.Dispose()
+    }
+}
+
+function Assert-PeMachine([string]$Path, [switch]$SwiftRuntime) {
     $file = [IO.File]::OpenRead($Path)
     $reader = [IO.BinaryReader]::new($file)
     try {
@@ -100,7 +123,11 @@ function Assert-PeMachine([string]$Path) {
         if ($reader.ReadUInt32() -ne 0x4550) { throw "Invalid PE signature: $Path" }
         $machine = $reader.ReadUInt16()
         $expected = if ($Architecture -eq 'arm64') { 0xaa64 } else { 0x8664 }
-        if ($machine -ne $expected) { throw ('Unexpected PE machine 0x{0:x4}: {1}' -f $machine, $Path) }
+        if ($machine -eq $expected) { return }
+        # The ARM64 Swift redistributable uses a hybrid Microsoft CRT with x64 or ARM64EC headers.
+        if ($SwiftRuntime -and $Architecture -eq 'arm64' -and [IO.Path]::GetFileName($Path) -eq 'vcruntime140_1.dll' -and
+            $machine -in 0x8664, 0xa641 -and (Test-Arm64HybridRuntime $Path)) { return }
+        throw ('Unexpected PE machine 0x{0:x4}: {1}' -f $machine, $Path)
     }
     finally { $reader.Dispose() }
 }
@@ -284,7 +311,7 @@ try {
         # The product imports Foundation for local dates and policy, without FoundationNetworking.
         if ([IO.Path]::GetFileName($file) -match '^(FoundationNetworking|libcurl(?:[-_].*)?|curl)\.dll$') { continue }
         $runtimeFile = Join-Path $swiftRuntime $file
-        if (Test-PeImage $runtimeFile) { Assert-PeMachine $runtimeFile }
+        if (Test-PeImage $runtimeFile) { Assert-PeMachine $runtimeFile -SwiftRuntime }
         Add-PayloadFile $runtimeFile $file
         [void]$runtimeFiles.Add($file)
     }
