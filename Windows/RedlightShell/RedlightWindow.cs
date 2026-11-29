@@ -405,6 +405,7 @@ internal sealed partial class RedlightWindow : Window
             try { await connection.WaitAsync(lifetime.Token); }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
         }
+        bool receivedStatus = false;
         try
         {
             if (session != popupSession)
@@ -420,17 +421,25 @@ internal sealed partial class RedlightWindow : Window
             var next = Get(reply, "status");
             if (Bool(reply, "ok") && next.ValueKind == JsonValueKind.Object)
             {
+                receivedStatus = true;
                 if (Accept(next) || waitForConnection)
                     ApplyStatus();
             }
             else
-                Disconnect(ErrorMessage(reply) ?? "The Redlight engine did not return its current settings.", replaceReason: initial);
+            {
+                var reason = ErrorMessage(reply);
+                Disconnect(string.IsNullOrWhiteSpace(reason) ? "The Redlight engine did not return its current settings." : reason,
+                    replaceReason: initial);
+            }
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception ex)
         {
+            var phase = receivedStatus ? "Applying the engine's status to the popup failed." : "Reading the engine's status failed.";
+            RedlightApp.LogFailure(new InvalidOperationException(phase, ex));
             if (session == popupSession)
-                Disconnect(ex.Message, replaceReason: initial);
+                Disconnect(string.IsNullOrWhiteSpace(ex.Message) ? $"{phase} See shell-error.log for details." : ex.Message,
+                    replaceReason: initial);
         }
         finally { connection.Release(); }
     }

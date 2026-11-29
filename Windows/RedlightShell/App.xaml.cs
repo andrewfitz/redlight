@@ -46,7 +46,10 @@ public sealed partial class RedlightApp : Application
         {
             var directory = ProductProfile.SettingsDirectory;
             Directory.CreateDirectory(directory);
-            File.WriteAllText(Path.Combine(directory, "shell-error.log"), error.ToString());
+            const int maximumLength = 16 * 1024;
+            var detail = error.ToString();
+            File.WriteAllText(Path.Combine(directory, "shell-error.log"),
+                detail.Length <= maximumLength ? detail : detail[..maximumLength]);
         }
         catch (Exception logError) when (logError is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
