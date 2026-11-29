@@ -28,8 +28,7 @@ internal sealed partial class RedlightWindow
         appRuleEdit.Foreground = palette.Muted;
         appRuleEdit.Padding = new Thickness(0);
         appRuleEdit.FontSize = 12;
-        appRuleEdit.MinHeight = 0;
-        appRuleEdit.Height = 18;
+        appRuleEdit.MinHeight = 24;
         appRuleEdit.Click += (_, _) =>
         {
             editingGlobalLevels = !editingGlobalLevels;
@@ -37,7 +36,7 @@ internal sealed partial class RedlightWindow
         };
 
         appRuleLine = Row(8, GridLength.Auto);
-        appRuleLine.Height = 18;
+        appRuleLine.MinHeight = 24;
         appRuleLine.Visibility = Visibility.Collapsed;
         EmberControls.Column(appRuleLine, appRuleName, 0);
         EmberControls.Column(appRuleLine, appRuleEdit, 1);
