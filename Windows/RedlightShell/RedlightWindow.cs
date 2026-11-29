@@ -47,10 +47,7 @@ internal sealed partial class RedlightWindow : Window
     private readonly EmberAppRules rules;
     private readonly Button settingsLink;
     private readonly Button pause;
-    private readonly UIElement pauseGlyph;
-    private readonly PeekEyes peekGlyph;
-    private readonly StackPanel resumeContent;
-    private readonly TextBlock resumeCountdown;
+    private readonly PausePill pausePill;
     private readonly Button pauseOptions;
     private readonly FontIcon pauseChevron;
     private readonly StackPanel pauseLengths;
@@ -126,16 +123,6 @@ internal sealed partial class RedlightWindow : Window
         var clear = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         pause = HeaderButton("Pause", "Pause Redlight for 30 minutes");
         pause.Background = clear;
-        pause.Width = 24;
-        pauseGlyph = PauseGlyph();
-        peekGlyph = new PeekEyes(palette);
-        resumeCountdown = EmberControls.PopoverLabel("", palette.Text, 11.5, true);
-        AutomationProperties.SetAccessibilityView(resumeCountdown, AccessibilityView.Raw);
-        resumeContent = new StackPanel
-        {
-            Orientation = Orientation.Horizontal, Spacing = 5,
-            Children = { EmberControls.Symbol("\uE768", palette.Accent, 9), resumeCountdown },
-        };
         pause.Click += async (_, _) => await Send(new { command = "pause", value = !Paused });
         pauseOptions = HeaderButton("PauseOptions", "Pause lengths");
         pauseOptions.Background = clear;
@@ -145,13 +132,8 @@ internal sealed partial class RedlightWindow : Window
         pauseOptions.Content = pauseChevron;
         AutomationProperties.SetHelpText(pauseOptions, "Pause for another length");
         ToolTipService.SetToolTip(pauseOptions, "Pause for another length");
-        var pauseGroup = new StackPanel { Orientation = Orientation.Horizontal };
-        pauseGroup.Children.Add(pause);
-        pauseGroup.Children.Add(pauseOptions);
-        EmberControls.Column(header, new Border
-        {
-            CornerRadius = new CornerRadius(13), Background = palette.Surface, Child = pauseGroup,
-        }, 1);
+        pausePill = new PausePill(palette, pause, pauseOptions, PauseGlyph());
+        EmberControls.Column(header, pausePill, 1);
 
         appearance = HeaderButton("Appearance", "Switch to light appearance");
         appearance.Width = 26;
@@ -294,7 +276,7 @@ internal sealed partial class RedlightWindow : Window
         Closed += (_, _) =>
         {
             poll.Stop();
-            peekGlyph.SetLooking(false);
+            pausePill.SetActive(false);
             writes.Stop();
             previewRenewal.Stop();
             lifetime.Cancel();
@@ -328,7 +310,7 @@ internal sealed partial class RedlightWindow : Window
     internal void SetPopupVisible(bool visible)
     {
         popupVisible = visible;
-        peekGlyph.SetLooking(visible && ReferenceEquals(pause.Content, peekGlyph));
+        pausePill.SetActive(visible && settings is null);
         if (!visible)
         {
             color.CancelInteraction();
@@ -469,14 +451,10 @@ internal sealed partial class RedlightWindow : Window
         var paused = Paused;
         var capturedAppRule = CaptureAppRuleContext(next);
         if (!capturedAppRule && connected && JsonElement.DeepEquals(status, next) &&
-            paused == ReferenceEquals(pause.Content, resumeContent) &&
+            paused == pausePill.Paused &&
             palette.HighContrast == EmberPalette.IsHighContrastEnabled() &&
             (!Bool(status, "adaptive") || minute == lastSolarMinute))
-        {
-            if (paused)
-                UpdatePauseCountdown();
             return false;
-        }
         status = next;
         connected = true;
         retry.Visibility = Visibility.Collapsed;
@@ -551,34 +529,14 @@ internal sealed partial class RedlightWindow : Window
         var root = (Grid)Content;
         root.RequestedTheme = highContrast ? ElementTheme.Default : dark ? ElementTheme.Dark : ElementTheme.Light;
 
+        bool focusPause = paused && !pausePill.Paused && PauseChoiceHasFocus();
         pause.IsEnabled = connected && (on || paused);
         pauseOptions.IsEnabled = connected && on && !paused;
-        pauseOptions.Visibility = paused ? Visibility.Collapsed : Visibility.Visible;
-        if (!pauseOptions.IsEnabled)
+        if (!pauseOptions.IsEnabled && pauseLengths.Visibility == Visibility.Visible)
             SetPauseLengthsExpanded(false);
-        pauseUntilSunrise.IsEnabled = Timestamp(status, "nextSunrise") > DateTimeOffset.Now;
-        var sunriseHelp = pauseUntilSunrise.IsEnabled
-            ? "Pause until sunrise" : "Sunrise is unavailable for the current location";
-        AutomationProperties.SetHelpText(pauseUntilSunrise, sunriseHelp);
-        ToolTipService.SetToolTip(pauseUntilSunrise, sunriseHelp);
-        pause.Width = paused ? double.NaN : 24;
-        pause.CornerRadius = paused ? new CornerRadius(13) : new CornerRadius(13, 0, 0, 13);
-        pause.Padding = paused ? new Thickness(10, 0, 10, 0) : new Thickness(4, 0, 0, 0);
-        var pauseContent = paused ? resumeContent : peeking ? peekGlyph : pauseGlyph;
-        peekGlyph.SetLooking(popupVisible && settings is null && !paused && peeking);
-        if (!ReferenceEquals(pause.Content, pauseContent))
-        {
-            pause.Content = pauseContent;
-            AutomationProperties.SetName(pause, paused ? "Resume Redlight" : "Pause Redlight for 30 minutes");
-            if (!paused)
-            {
-                resumeCountdown.Text = "";
-                AutomationProperties.SetItemStatus(pause, peeking ? "Peeking" : "");
-                ToolTipService.SetToolTip(pause, "Pause Redlight for 30 minutes");
-            }
-        }
-        if (paused)
-            UpdatePauseCountdown();
+        pausePill.Update(paused ? Timestamp(status, "pausedUntil") : null, peeking);
+        if (focusPause && popupVisible && settings is null)
+            pause.Focus(FocusState.Programmatic);
         appearance.IsEnabled = connected;
         sun.Visibility = dark ? Visibility.Collapsed : Visibility.Visible;
         moon.Visibility = dark ? Visibility.Visible : Visibility.Collapsed;
@@ -655,22 +613,6 @@ internal sealed partial class RedlightWindow : Window
         UpdateSettingsNotice();
         settings?.Update(connected ? status : default);
         updating = false;
-    }
-
-    private void UpdatePauseCountdown()
-    {
-        var remaining = Timestamp(status, "pausedUntil") - DateTimeOffset.Now;
-        var minutes = Math.Max(1, (long)Math.Ceiling(remaining?.TotalMinutes ?? 0));
-        var hours = minutes / 60;
-        var remainder = minutes % 60;
-        var countdown = hours == 0 ? $"{minutes} min" :
-            remainder == 0 ? $"{hours} h" : $"{hours} h {remainder} m";
-        resumeCountdown.Text = minutes < 100 ? $"{minutes}m" : $"{(minutes + 59) / 60}h";
-        static string Count(long count, string unit) => $"{count} {unit}{(count == 1 ? "" : "s")}";
-        var duration = hours == 0 ? Count(minutes, "minute") : remainder == 0 ? Count(hours, "hour") :
-            $"{Count(hours, "hour")} {Count(remainder, "minute")}";
-        AutomationProperties.SetItemStatus(pause, $"Paused, {duration} left");
-        ToolTipService.SetToolTip(pause, $"Resume Redlight ({countdown} left)");
     }
 
     private void UpdateLevel(EmberLevel level, string channel, double value, bool enabled, bool vivid,
@@ -919,8 +861,19 @@ internal sealed partial class RedlightWindow : Window
         return true;
     }
 
+    private bool PauseChoiceHasFocus() =>
+        pauseOptions.FocusState != FocusState.Unfocused ||
+        pauseLengths.Children.OfType<Button>().Any(chip => chip.FocusState != FocusState.Unfocused);
+
     private void SetPauseLengthsExpanded(bool expanded)
     {
+        if (expanded)
+        {
+            pauseUntilSunrise.IsEnabled = Timestamp(status, "nextSunrise") > DateTimeOffset.Now;
+            var help = pauseUntilSunrise.IsEnabled ? "Pause until sunrise" : "Sunrise is unavailable for the current location";
+            AutomationProperties.SetHelpText(pauseUntilSunrise, help);
+            ToolTipService.SetToolTip(pauseUntilSunrise, help);
+        }
         pauseLengths.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
         pauseChevron.Glyph = expanded ? "\uE70E" : "\uE70D";
         AutomationProperties.SetItemStatus(pauseOptions, expanded ? "Expanded" : "Collapsed");
@@ -971,7 +924,7 @@ internal sealed partial class RedlightWindow : Window
         if (connected)
             settings.Update(status);
         controls.Visibility = Visibility.Collapsed;
-        peekGlyph.SetLooking(false);
+        pausePill.SetActive(false);
         settings.Loaded += (sender, _) =>
         {
             if (sender is FrameworkElement element && FocusManager.FindFirstFocusableElement(element) is Control first)
@@ -998,7 +951,7 @@ internal sealed partial class RedlightWindow : Window
         pagePager.Body.Children.Remove(settings);
         settings = null;
         controls.Visibility = Visibility.Visible;
-        peekGlyph.SetLooking(popupVisible && ReferenceEquals(pause.Content, peekGlyph));
+        pausePill.SetActive(popupVisible);
         scroll.ChangeView(null, 0, null, disableAnimation: true);
         if (restoreFocus && controlsReturnFocus?.Focus(FocusState.Programmatic) != true)
             settingsLink.Focus(FocusState.Programmatic);
@@ -1062,7 +1015,11 @@ internal sealed partial class RedlightWindow : Window
 
     private UIElement PauseGlyph()
     {
-        var bars = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 1.5 };
+        var bars = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 1.5,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+        };
         for (var i = 0; i < 2; i++)
         {
             bars.Children.Add(new Border

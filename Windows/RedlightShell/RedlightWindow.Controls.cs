@@ -224,7 +224,7 @@ internal sealed partial class RedlightWindow
         save.Content = savingPreset ? "Cancel" : "Save to a preset…";
         saveHint.Text = savingPreset ? "Pick a preset to overwrite" : "";
         saveHint.Visibility = savingPreset ? Visibility.Visible : Visibility.Collapsed;
-        AutomationProperties.SetName(save, savingPreset ? "Cancel saving a preset" : "Save to a preset");
+        AutomationProperties.SetName(save, savingPreset ? "Cancel saving to a preset" : "Save to a preset");
         var items = connected && list.ValueKind == JsonValueKind.Array ? list.EnumerateArray().ToArray() : [];
         save.IsEnabled = items.Length > 0;
         var ids = items.Select(item => Text(item, "id") ?? "").ToArray();

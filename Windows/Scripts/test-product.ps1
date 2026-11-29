@@ -1246,7 +1246,23 @@ try {
         param($s) $s.on -and !$s.pausedUntil
     }
     Assert-Equal (Wait-Control $window 'PauseOptions').Current.ItemStatus 'Collapsed' 'Pause lengths after resuming'
+    $null = Wait-For 'The same focused Resume button returns to Pause' { $resume.Current } {
+        param($info) $info.Name -eq 'Pause Redlight for 30 minutes' -and $info.HasKeyboardFocus
+    }
+    $null = Invoke-Redlight @('peek', 'on')
+    try {
+        $null = Wait-For 'Peek changes the focused Pause button in place' {
+            $null = Invoke-Redlight @('peek', 'renew')
+            $resume.Current
+        } { param($info) $info.ItemStatus -eq 'Peeking' -and $info.HasKeyboardFocus }
+    } finally {
+        $null = Invoke-Redlight @('peek', 'off')
+    }
+    $null = Wait-For 'Releasing Peek preserves Pause keyboard focus' { $resume.Current } {
+        param($info) !$info.ItemStatus -and $info.HasKeyboardFocus
+    }
     $results.tray.pauseDisclosure = $true
+    $results.tray.peekRetainsFocus = $true
 
     Invoke-Control (Wait-Control $window 'OpenSettings')
     $null = Wait-Control $window 'Settings-diagnostics'
