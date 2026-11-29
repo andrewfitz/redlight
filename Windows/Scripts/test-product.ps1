@@ -139,7 +139,13 @@ function Find-TrayButton([string]$Pattern) {
                     if ($info.IsOffscreen -or "$($info.AutomationId)|$($info.Name)" -notmatch $Pattern) { continue }
                     $bounds = $info.BoundingRectangle
                     if (!$bounds.IsEmpty -and $bounds.Width -gt 0 -and $bounds.Height -gt 0) {
-                        return [pscustomobject]@{ pid = $explorer.Id; name = $info.Name; id = $info.AutomationId; bounds = $bounds }
+                        $x = [int]($bounds.Left + $bounds.Width / 2)
+                        $y = [int]($bounds.Top + $bounds.Height / 2)
+                        # Explorer can still expose the overflow icon through UIA after closing the flyout.
+                        if ([RedlightAcceptance.Native]::IsProcessAtPoint($explorer.Id, $x, $y)) {
+                            return [pscustomobject]@{ pid = $explorer.Id; name = $info.Name; id = $info.AutomationId;
+                                bounds = $bounds; docked = [RedlightAcceptance.Native]::IsTaskbarAtPoint($x, $y) }
+                        }
                     }
                 }
             } catch [Windows.Automation.ElementNotAvailableException] {
@@ -152,7 +158,10 @@ function Find-TrayButton([string]$Pattern) {
 function Click-TrayButton($Button) {
     $x = [int]($Button.bounds.Left + $Button.bounds.Width / 2)
     $y = [int]($Button.bounds.Top + $Button.bounds.Height / 2)
-    Assert-True ([RedlightAcceptance.Native]::ClickProcess($Button.pid, $x, $y)) "Explorer does not own the click point ($x, $y) for '$($Button.name)'."
+    if (![RedlightAcceptance.Native]::ClickProcess($Button.pid, $x, $y)) {
+        $hit = [RedlightAcceptance.Native]::DescribeWindow([RedlightAcceptance.Native]::HitWindow($x, $y))
+        throw "Explorer does not own the click point ($x, $y) for '$($Button.name)'. Observed $hit."
+    }
 }
 
 function Get-RedlightIcon {
@@ -161,7 +170,6 @@ function Get-RedlightIcon {
 
 function Open-FromTray {
     $icon = Get-RedlightIcon
-    $script:trayOpenedFromOverflow = !$icon
     if (!$icon) {
         $overflow = Wait-For 'Explorer notification overflow button' {
             Find-TrayButton '^SystemTray(?:\.Overflow|Overflow)|HiddenIcons|\|Show hidden icons$'
@@ -171,6 +179,7 @@ function Open-FromTray {
             Get-RedlightIcon
         } { param($button) $null -ne $button }
     }
+    $script:trayOpenedFromOverflow = !$icon.docked
     Click-TrayButton $icon
     $script:trayAnchor = $icon.bounds
     $script:trayIcon = $icon.name
@@ -1468,6 +1477,7 @@ try {
         Wait-TrayHidden 'Clicking the notification icon again dismisses the popup'
         $results.tray.repeatIconClick = 'passed'
     } else {
+        Assert-True $trayOpenedFromOverflow 'The pinned Redlight icon is no longer exposed for a physical repeat click.'
         Assert-True (!$RequireTrayToggle) 'Explorer closed its notification overflow after activation. Pin Redlight to the notification area for repeat-click coverage.'
         $results.tray.repeatIconClick = 'Explorer hid the overflow after activation'
         Press-TrayEscape $window

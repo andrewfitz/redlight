@@ -237,6 +237,23 @@ namespace RedlightAcceptance
             return WindowFromPoint(new Point { X = x, Y = y });
         }
 
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
+        public static bool IsProcessAtPoint(uint processId, int x, int y)
+        {
+            uint actualProcess;
+            return GetWindowThreadProcessId(HitWindow(x, y), out actualProcess) != 0 && actualProcess == processId;
+        }
+
+        public static bool IsTaskbarAtPoint(int x, int y)
+        {
+            var root = GetAncestor(HitWindow(x, y), 2); // GA_ROOT
+            var name = new StringBuilder(128);
+            GetClassName(root, name, name.Capacity);
+            return name.ToString() == "Shell_TrayWnd" || name.ToString() == "Shell_SecondaryTrayWnd";
+        }
+
         public static IntPtr VisibleWindow(uint processId, string title)
         {
             IntPtr found = IntPtr.Zero;
@@ -256,9 +273,7 @@ namespace RedlightAcceptance
 
         public static bool ClickProcess(uint processId, int x, int y)
         {
-            uint process;
-            GetWindowThreadProcessId(HitWindow(x, y), out process);
-            if (process != processId || !SetCursorPos(x, y)) return false;
+            if (!IsProcessAtPoint(processId, x, y) || !SetCursorPos(x, y)) return false;
             mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
             mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
             return true;
