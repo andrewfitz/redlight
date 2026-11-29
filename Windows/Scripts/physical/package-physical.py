@@ -7,6 +7,8 @@ import re
 import tempfile
 import zipfile
 
+from hdr_reference import reference_png
+
 
 def sha256(path):
     with path.open("rb") as source:
@@ -36,6 +38,8 @@ def main():
     files = (
         (physical / "Run-Redlight-Physical-Check.cmd", "Run-Redlight-Physical-Check.cmd"),
         (physical / "Test-RedlightPhysical.ps1", "Test-RedlightPhysical.ps1"),
+        (physical / "Test-RedlightHdr.ps1", "Test-RedlightHdr.ps1"),
+        (physical / "HdrProfileProbe.cs", "HdrProfileProbe.cs"),
         (scripts / "test-product.ps1", "test-product.ps1"),
         (scripts / "ProductSwatch.cs", "ProductSwatch.cs"),
         (scripts / "GpuEngineCounters.ps1", "GpuEngineCounters.ps1"),
@@ -53,6 +57,7 @@ def main():
             for path, name in files:
                 compression = zipfile.ZIP_STORED if path == product else zipfile.ZIP_DEFLATED
                 archive.write(path, name, compress_type=compression)
+            archive.writestr("HDR-Reference.png", reference_png())
         pending_checksum.write_text(f"{sha256(pending)}  {kit.name}\n", encoding="ascii")
         pending.replace(kit)
         pending_checksum.replace(output / pending_checksum.name)

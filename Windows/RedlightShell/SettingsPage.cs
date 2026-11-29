@@ -96,7 +96,8 @@ internal sealed partial class SettingsPage : StackPanel
             : Items(status, "displays").FirstOrDefault(item => Value(item, "key") == displayKey);
         var view = displayKey is not null
             ? Fingerprint(display, "key", "name", "enabled", "inverted", "colorOverride", "whitepointOverride", "saturationOverride")
-                + Fingerprint(DisplayReport(displayKey), "supportsColor", "supportsWhitepoint", "supportsInvert", "supportsSaturation")
+                + Fingerprint(DisplayReport(displayKey), "displayMode", "profileState", "state", "backend", "detail",
+                    "supportsColor", "supportsWhitepoint", "supportsInvert", "supportsSaturation")
                 + Fingerprint(status, "capabilities")
             : section switch
             {

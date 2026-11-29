@@ -18,15 +18,19 @@ internal sealed partial class RedlightWindow
             QueueSaturationPreview(saturation.Value);
             saturationRenewal.Start();
         };
-        saturation.SliderInteractionEnded += () =>
-        {
-            if (!saturationPreviewActive) return;
-            saturationPreviewActive = false;
-            saturationRenewal.Stop();
-            QueueSaturationPreview(null);
-        };
+        saturation.SliderInteractionEnded += EndSaturationPreview;
         saturationRenewal.Tick += (_, _) => QueueSaturationPreview(saturation.Value);
         Closed += (_, _) => saturationRenewal.Stop();
+    }
+
+    private void EndSaturationPreview()
+    {
+        if (!saturationPreviewActive)
+            return;
+        saturationPreviewActive = false;
+        saturationRenewal.Stop();
+        if (connected)
+            QueueSaturationPreview(null);
     }
 
     private void QueueSaturationPreview(double? value)

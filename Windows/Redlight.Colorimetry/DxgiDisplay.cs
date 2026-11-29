@@ -11,7 +11,34 @@ internal static unsafe class DxgiDisplay
     private const int GetDesc1Slot = 27;
     private const uint SdrRgb = 0; // DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
 
-    internal readonly record struct Description(DisplayChromaticities Colors, bool Sdr);
+    private const uint PqRgb = 12; // DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+
+    internal readonly record struct Description(DisplayChromaticities Colors, bool Sdr, uint ColorSpace,
+        (int Left, int Top, int Right, int Bottom) Bounds, double MinimumLuminance, double PeakLuminance,
+        double FullFrameLuminance);
+
+    internal static bool IsPq(string deviceName, int left, int top, int right, int bottom) =>
+        FindPq(deviceName, left, top, right, bottom).HasValue;
+
+    internal static Description? FindPq(string deviceName, int left, int top, int right, int bottom)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(deviceName) || left >= right || top >= bottom)
+            return null;
+
+        Description? match = null;
+        bool ambiguous = false;
+        Scan((name, description) =>
+        {
+            if (!StringComparer.OrdinalIgnoreCase.Equals(name, deviceName) ||
+                description.Bounds != (left, top, right, bottom))
+                return false;
+
+            ambiguous = match.HasValue;
+            match = description;
+            return ambiguous;
+        });
+        return !ambiguous && match is { ColorSpace: PqRgb } ? match : null;
+    }
 
     internal static Description? Find(string deviceName)
     {
@@ -108,7 +135,9 @@ internal static unsafe class DxgiDisplay
                 return null;
 
             return (new string(desc.DeviceName), new(new(new(desc.Red[0], desc.Red[1]), new(desc.Green[0], desc.Green[1]),
-                new(desc.Blue[0], desc.Blue[1]), new(desc.White[0], desc.White[1])), desc.ColorSpace == SdrRgb));
+                new(desc.Blue[0], desc.Blue[1]), new(desc.White[0], desc.White[1])), desc.ColorSpace == SdrRgb, desc.ColorSpace,
+                (desc.DesktopRect[0], desc.DesktopRect[1], desc.DesktopRect[2], desc.DesktopRect[3]),
+                desc.MinLuminance, desc.MaxLuminance, desc.MaxFullFrameLuminance));
         }
         finally
         {

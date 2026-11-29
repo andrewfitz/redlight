@@ -1,15 +1,43 @@
 # Run in an unlocked local Windows PowerShell 5.1 desktop on physical AMD64 hardware.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Sdr')]
 param(
+    [Parameter(ParameterSetName = 'Sdr')]
+    [Parameter(ParameterSetName = 'Hdr')]
     [string]$ProductZip,
 
+    [Parameter(ParameterSetName = 'Sdr')]
     [ValidateSet('Default', 'MonitorCompositor', 'GpuTint', 'Layered')]
     [string]$Backend = 'Default',
 
+    [Parameter(Mandatory, ParameterSetName = 'ListHdr')]
+    [switch]$ListHdrDisplays,
+
+    [Parameter(Mandatory, ParameterSetName = 'Hdr')]
+    [string]$HdrDisplay,
+
+    [Parameter(Mandatory, ParameterSetName = 'Hdr')]
+    [switch]$AllowTemporaryHdrProfile,
+
+    [Parameter(ParameterSetName = 'Hdr')]
+    [switch]$ObserveHdr,
+
+    [Parameter(ParameterSetName = 'Sdr')]
+    [Parameter(ParameterSetName = 'Hdr')]
     [string]$EvidenceRoot = (Join-Path $env:LOCALAPPDATA 'Redlight-Physical-Evidence')
 )
 
 $ErrorActionPreference = 'Stop'
+$hdrRun = $PSCmdlet.ParameterSetName -eq 'Hdr'
+if ($hdrRun -and !$AllowTemporaryHdrProfile) { throw 'Temporary HDR profile changes require explicit opt-in.' }
+if ($ListHdrDisplays) {
+    if (-not ('RedlightAcceptance.HdrProfileProbe' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'HdrProfileProbe.cs')
+    }
+    [RedlightAcceptance.HdrProfileProbe]::Read() |
+        Select-Object Source, Name, Mode, BitsPerColorChannel, Scope,
+            @{ Name = 'UserHdrProfile'; Expression = { $_.User.Extended.Name } }
+    return
+}
 $harness = Join-Path $PSScriptRoot 'test-product.ps1'
 if (!(Test-Path -LiteralPath $harness -PathType Leaf)) {
     $harness = Join-Path (Split-Path $PSScriptRoot) 'test-product.ps1'
@@ -48,7 +76,8 @@ $running = @(Get-Process -Name Redlight.Host, RedlightShell -ErrorAction Silentl
     Where-Object SessionId -eq $sessionId)
 if ($running.Count) { throw 'Quit Redlight from the tray before running the test. The test will leave your running copy alone.' }
 
-$runName = '{0}-{1}-{2}' -f [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'), $Backend, ([guid]::NewGuid().ToString('N').Substring(0, 8))
+$requestedBackend = if ($hdrRun) { 'HDR' } else { $Backend }
+$runName = '{0}-{1}-{2}' -f [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ'), $requestedBackend, ([guid]::NewGuid().ToString('N').Substring(0, 8))
 $run = New-Item -ItemType Directory -Path (Join-Path $EvidenceRoot $runName) -Force
 $stage = Join-Path $run.FullName 'package'
 $result = Join-Path $run.FullName 'product.json'
@@ -56,7 +85,7 @@ $inventory = [ordered]@{
     startedAtUtc = [DateTime]::UtcNow.ToString('o')
     package = $archive.Name
     sha256 = $actualHash
-    requestedBackend = $Backend
+    requestedBackend = $requestedBackend
     os = $os
     processors = $processors
     computer = Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer, Model
@@ -87,8 +116,13 @@ try {
     }
     Expand-Archive -LiteralPath $archive.FullName -DestinationPath $stage
     $shell = Join-Path (Join-Path $stage $archive.BaseName) 'RedlightShell.exe'
-    & $harness -Executable $shell -Architecture x64 -HostArchitecture x64 -EvidencePath $result `
-        -CollectDiagnostics -ExerciseDisplayIsolation @tintChecks | Out-Null
+    if ($hdrRun) {
+        & (Join-Path $PSScriptRoot 'Test-RedlightHdr.ps1') -Executable $shell -DisplaySource $HdrDisplay `
+            -AllowTemporaryHdrProfile -ObserveHdr:$ObserveHdr -EvidencePath $result
+    } else {
+        & $harness -Executable $shell -Architecture x64 -HostArchitecture x64 -EvidencePath $result `
+            -CollectDiagnostics -ExerciseDisplayIsolation @tintChecks | Out-Null
+    }
     Write-Host "Product checks passed. See $result."
 } catch {
     ($_ | Format-List * -Force | Out-String) |

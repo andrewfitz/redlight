@@ -59,6 +59,15 @@ internal static class EmergencyGammaResetTests
         Require(!moved.Ok && endpoint.Writes == earlierWrites && excluded.Writes == 0,
             "Revalidate eligibility and context before writing.");
 
+        var onlyHdr = new EmergencyGammaResult("No SDR ramp", null, [new(Source, "ineligible", null, "")]);
+        Require(CliEmergencyReset.Combine(onlyHdr, new(1, 0, null), true).Ok, "HDR-only restoration succeeds.");
+        Require(!CliEmergencyReset.Combine(onlyHdr, new(0, 0, null), false).Ok, "Preserve the SDR-only reset result.");
+        Require(!CliEmergencyReset.Combine(ignored, new(1, 0, null), true).Ok, "Report actual SDR failures.");
+        Require(!CliEmergencyReset.Combine(null, new(0, 1, "Reconnect the panel."), true).Ok,
+            "Keep disconnected HDR recovery pending.");
+        Require(!CliEmergencyReset.Combine(null, new(0, 0, "Unreadable journal."), true).Ok,
+            "An unreadable HDR journal must block removal.");
+
         if (OperatingSystem.IsWindows())
             CheckDesktopWriter();
     }
@@ -85,6 +94,9 @@ internal static class EmergencyGammaResetTests
             }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         Require(ready.Wait(TimeSpan.FromSeconds(5)), "Start the mock desktop owner.");
+        var maintenance = CliEmergencyReset.WithDesktopWriter(scope + ".Request", scope + ".Desktop", scope + ".Stop",
+            TimeSpan.Zero, () => throw new InvalidOperationException("Do not disturb an active host."), stopRunningOwner: false);
+        Require(!maintenance.Ok && !signal.WaitOne(0), "Installer recovery leaves other active hosts alone.");
         var result = CliEmergencyReset.WithDesktopWriter(scope + ".Request", scope + ".Desktop", scope + ".Stop",
             TimeSpan.FromSeconds(5), () =>
             {

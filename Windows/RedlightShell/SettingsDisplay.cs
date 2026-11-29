@@ -18,6 +18,16 @@ internal sealed partial class SettingsPage
         var capabilities = Field(status, "capabilities");
         var report = DisplayReport(selector);
         bool Supports(string feature) => report.ValueKind != JsonValueKind.Object || Truth(report, feature);
+        var output = Card("Display output");
+        output.Children.Add(Body($"Windows display mode · {DisplayMode(report)}"));
+        output.Children.Add(Body($"Redlight output · {DisplayPath(report)}"));
+        if (HdrProfileStatus(report) is { } profile)
+            output.Children.Add(Body(profile));
+        if (Value(report, "detail") is { Length: > 0 } detail)
+            output.Children.Add(Body(detail));
+        if (Value(report, "displayMode") is "hdr" or "advancedColor")
+            output.Children.Add(Link("Open Windows display settings", "DisplayOutputWindowsSettings", "ms-settings:display"));
+
         var panel = Card("Display effects");
         if (Truth(capabilities, "perDisplayFilter"))
             panel.Children.Add(Switch("Enable Redlight on this display", "DisplayEnabled", Truth(display, "enabled"),
@@ -30,25 +40,68 @@ internal sealed partial class SettingsPage
         {
             var overrides = Card("Per-display levels");
             overrides.Children.Add(Body("A custom level replaces the global setting on this display."));
-            if (Supports("supportsColor"))
-                AddOverride(overrides, display, "Color", "color");
-            if (Supports("supportsWhitepoint"))
-                AddOverride(overrides, display, "White point", "whitepoint");
-            if (Truth(capabilities, "saturation") && Supports("supportsSaturation"))
-                AddOverride(overrides, display, "Saturation", "saturation");
+            AddOverride(overrides, display, "Color", "color", Supports("supportsColor"));
+            AddOverride(overrides, display, "White point", "whitepoint", Supports("supportsWhitepoint"));
+            AddOverride(overrides, display, "Saturation", "saturation",
+                Truth(capabilities, "saturation") && Supports("supportsSaturation"));
         }
         else
             panel.Children.Add(Body("The current Windows output cannot filter this display individually."));
     }
 
     private JsonElement DisplayReport(string? key) =>
-        Items(status, "outputReports").FirstOrDefault(item => Value(item, "key") == key);
+        Items(status, "outputReports").FirstOrDefault(item =>
+            string.Equals(Value(item, "key"), key, StringComparison.OrdinalIgnoreCase));
 
-    private void AddOverride(StackPanel parent, JsonElement display, string label, string channel)
+    private static string DisplayMode(JsonElement report) => Value(report, "displayMode") switch
+    {
+        "sdr" => "SDR",
+        "hdr" => "HDR",
+        "advancedColor" => "Advanced Color",
+        _ => "Unknown",
+    };
+
+    private static string DisplayPath(JsonElement report)
+    {
+        var backend = Value(report, "backend");
+        return Value(report, "state") switch
+        {
+            "active" => backend ?? "Active",
+            "partial" => backend is null ? "Partially applied" : $"{backend} (partially applied)",
+            "inactive" => "No effect active",
+            "unsupported" => "Unavailable",
+            "error" => backend is null ? "Output error" : $"{backend} (output error)",
+            _ => "Awaiting engine status",
+        };
+    }
+
+    private static string? HdrProfileStatus(JsonElement report) => Value(report, "profileState") switch
+    {
+        "available" => "HDR calibration · Ready",
+        "active" => "HDR calibration · Active",
+        "missing" => "HDR calibration · Baseline unavailable",
+        "unsupported" => "HDR calibration · Unsupported",
+        "error" => "HDR calibration · Error",
+        _ => null,
+    };
+
+    private void AddOverride(StackPanel parent, JsonElement display, string label, string channel, bool supported)
     {
         var selector = Value(display, "key");
         var current = Number(display, $"{channel}Override");
         var fieldId = $"Display-{channel}-value";
+        if (!supported)
+        {
+            parent.Children.Add(Body(current is null
+                ? $"{label} is unavailable with this display output."
+                : $"{label} override ({current:0}%) is saved and unavailable with this display output."));
+            if (current is not null)
+                parent.Children.Add(CommandButton("Use global", $"Display-{channel}-clear",
+                    () => new { command = "displayOverride", selector, channel, value = (int?)null },
+                    $"Use global {label.ToLowerInvariant()}", fieldId));
+            return;
+        }
+
         var field = Input($"{label} override (%)", fieldId,
             current?.ToString("0", CultureInfo.InvariantCulture) ?? "", "Global");
         object? SetOverride()

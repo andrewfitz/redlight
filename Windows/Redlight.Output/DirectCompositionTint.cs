@@ -4,7 +4,7 @@ using static Redlight.Output.NativeMethods;
 namespace Redlight.Output;
 
 /// <summary>A color-only composition tree. It never samples the desktop.</summary>
-internal sealed unsafe class DirectCompositionTint : IDisposable
+internal sealed unsafe partial class DirectCompositionTint : IDisposable
 {
     private static readonly Guid DxgiDevice = new("54ec77fa-1377-44e6-8c32-88fd5f44c84c");
     private static readonly Guid DxgiAdapter1 = new("29038f61-3839-4626-91fd-086879011a05");
@@ -47,12 +47,12 @@ internal sealed unsafe class DirectCompositionTint : IDisposable
 
     internal Surface Create(nint window) => new(this, window);
 
-    internal sealed class Surface : IDisposable
+    internal sealed partial class Surface : IDisposable
     {
         private readonly DirectCompositionTint device;
         private nint target, visual, pixels, opacity;
 
-        internal Surface(DirectCompositionTint device, nint window)
+        internal Surface(DirectCompositionTint device, nint window, bool hdr = false)
         {
             this.device = device;
             nint composition = device.composition;
@@ -67,19 +67,26 @@ internal sealed unsafe class DirectCompositionTint : IDisposable
                 hr = ((delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(composition, 7))(composition, &result);
                 visual = result;
                 Check(hr, "Create DirectComposition visual");
-                const int bgra8 = 87, premultiplied = 1;
-                result = 0;
-                hr = ((delegate* unmanaged[Stdcall]<nint, uint, uint, int, int, nint*, int>)Slot(composition, 8))(
-                    composition, 1, 1, bgra8, premultiplied, &result);
-                pixels = result;
-                Check(hr, "Create DirectComposition tint surface");
-                result = 0;
-                hr = ((delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(composition, 23))(composition, &result);
-                opacity = result;
-                Check(hr, "Create DirectComposition opacity effect");
+                if (hdr)
+                {
+                    pixels = device.CreateHdrSwapChain();
+                }
+                else
+                {
+                    const int bgra8 = 87, premultiplied = 1;
+                    result = 0;
+                    hr = ((delegate* unmanaged[Stdcall]<nint, uint, uint, int, int, nint*, int>)Slot(composition, 8))(
+                        composition, 1, 1, bgra8, premultiplied, &result);
+                    pixels = result;
+                    Check(hr, "Create DirectComposition tint surface");
+                    result = 0;
+                    hr = ((delegate* unmanaged[Stdcall]<nint, nint*, int>)Slot(composition, 23))(composition, &result);
+                    opacity = result;
+                    Check(hr, "Create DirectComposition opacity effect");
+                    Check(((delegate* unmanaged[Stdcall]<nint, nint, int>)Slot(visual, 10))(visual, opacity), "Set visual effect");
+                }
 
                 Check(((delegate* unmanaged[Stdcall]<nint, nint, int>)Slot(visual, 15))(visual, pixels), "Set visual content");
-                Check(((delegate* unmanaged[Stdcall]<nint, nint, int>)Slot(visual, 10))(visual, opacity), "Set visual effect");
                 const int nearestNeighbor = 0, hardBorder = 1;
                 Check(((delegate* unmanaged[Stdcall]<nint, int, int>)Slot(visual, 11))(visual, nearestNeighbor), "Set tint sampling");
                 Check(((delegate* unmanaged[Stdcall]<nint, int, int>)Slot(visual, 12))(visual, hardBorder), "Set tint border");
@@ -97,11 +104,7 @@ internal sealed unsafe class DirectCompositionTint : IDisposable
             if (!device.IsValid())
                 throw new COMException("Windows lost the DirectComposition device.");
             if (resized)
-            {
-                float* matrix = stackalloc float[6] { bounds.Width, 0, 0, bounds.Height, 0, 0 };
-                // The constant matrix overload follows the IDCompositionTransform overload in the COM ABI.
-                Check(((delegate* unmanaged[Stdcall]<nint, float*, int>)Slot(visual, 8))(visual, matrix), "Scale tint to monitor");
-            }
+                Resize(bounds);
             if (recolored)
                 WritePixel(tint.ColorRef);
             if (alphaChanged)
@@ -111,8 +114,18 @@ internal sealed unsafe class DirectCompositionTint : IDisposable
                     opacity, tint.Alpha / (float)byte.MaxValue), "Set tint opacity");
             }
             if (resized || recolored || alphaChanged)
-                Check(((delegate* unmanaged[Stdcall]<nint, int>)Slot(device.composition, 3))(device.composition), "Commit tint");
+                Commit();
         }
+
+        private void Resize(Rect bounds)
+        {
+            float* matrix = stackalloc float[6] { bounds.Width, 0, 0, bounds.Height, 0, 0 };
+            // The constant matrix overload follows the IDCompositionTransform overload in the COM ABI.
+            Check(((delegate* unmanaged[Stdcall]<nint, float*, int>)Slot(visual, 8))(visual, matrix), "Scale tint to monitor");
+        }
+
+        private void Commit() =>
+            Check(((delegate* unmanaged[Stdcall]<nint, int>)Slot(device.composition, 3))(device.composition), "Commit tint");
 
         private void WritePixel(uint colorRef)
         {

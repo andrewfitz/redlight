@@ -7,6 +7,8 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Redlight.Output" />
+    <InternalsVisibleTo Include="redlight-mhc-lab" />
     <InternalsVisibleTo Include="Redlight.Colorimetry.Tests" />
   </ItemGroup>
 </Project>

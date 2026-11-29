@@ -120,6 +120,33 @@ function Get-OptionalRegistryValue([string]$Path, [string]$Name) {
     }
 }
 
+function Invoke-RestorationCommand([string]$Executable, [string]$Arguments) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Executable, $Arguments)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $command = [Diagnostics.Process]::Start($start)
+    try {
+        if ($null -eq $command) { throw 'Could not start the Redlight CLI to request display restoration.' }
+        $null = $command.Handle
+        if (-not $command.WaitForExit(15000)) { throw 'Redlight did not acknowledge the restore request.' }
+        if ($command.ExitCode -ne 0) {
+            throw "Redlight $Arguments returned exit code $($command.ExitCode). The installation was preserved."
+        }
+    }
+    finally { if ($null -ne $command) { $command.Dispose() } }
+}
+
+function Restore-OwnedHdrProfiles([string]$Executable) {
+    $journal = Join-Path $localAppData 'Redlight\State\Hdr\ownership.json'
+    if (Test-Path -LiteralPath $journal -ErrorAction Stop) {
+        # A terminated host can leave a persisted EXTENDED association on its display.
+        Invoke-RestorationCommand $Executable 'restore-hdr'
+        if (Test-Path -LiteralPath $journal -ErrorAction Stop) {
+            throw 'HDR recovery is pending. Reconnect the display and retry setup. The installation was preserved.'
+        }
+    }
+}
+
 function Stop-InstalledRedlight {
     $shells = @(Get-InstalledProcess $shellPath)
     foreach ($shell in $shells) {
@@ -130,19 +157,7 @@ function Stop-InstalledRedlight {
         if (-not (Test-Path -LiteralPath $cliPath)) { throw 'Redlight is running and its CLI is missing.' }
         foreach ($runningHost in $runningHosts) { $null = $runningHost.Handle }
         $quit = if (Test-Path -LiteralPath (Join-Path $destination 'Update-Redlight.ps1')) { 'quit --maintenance' } else { 'quit' }
-        $start = [Diagnostics.ProcessStartInfo]::new($cliPath, $quit)
-        $start.UseShellExecute = $false
-        $start.CreateNoWindow = $true
-        $command = [Diagnostics.Process]::Start($start)
-        try {
-            if ($null -eq $command) { throw 'Could not start the Redlight CLI to request display restoration.' }
-            $null = $command.Handle
-            if (-not $command.WaitForExit(15000)) { throw 'Redlight did not acknowledge the restore request.' }
-            if ($command.ExitCode -ne 0) {
-                throw "Redlight quit returned exit code $($command.ExitCode). The installation was preserved."
-            }
-        }
-        finally { if ($null -ne $command) { $command.Dispose() } }
+        Invoke-RestorationCommand $cliPath $quit
         foreach ($runningHost in $runningHosts) {
             if (-not $runningHost.WaitForExit(15000)) {
                 throw 'Redlight did not finish restoring and stopping. The installation was preserved.'
@@ -246,6 +261,7 @@ try {
         if ($Uninstall) {
             if ($currentExists) {
                 [void](Stop-InstalledRedlight)
+                Restore-OwnedHdrProfiles $cliPath
                 Remove-Item -LiteralPath $destination -Recurse -Force
             }
             if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
@@ -281,6 +297,7 @@ try {
                     throw 'The installed version has already reached or exceeded this update.'
                 }
                 $restart = Stop-InstalledRedlight
+                Restore-OwnedHdrProfiles (Join-Path $stage 'redlight.exe')
                 if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }
                 [IO.Directory]::Move($destination, $backup)
             }

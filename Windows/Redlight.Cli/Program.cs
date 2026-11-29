@@ -23,6 +23,8 @@ if (arguments is ["--version"])
 
 try
 {
+    if (arguments is ["restore-hdr"])
+        return CliEmergencyReset.Print(CliEmergencyReset.Run(hdrOnly: true), json);
     if (CommandLine.IsEmergencyReset(arguments))
         return CliEmergencyReset.Print(CliEmergencyReset.Run(), json);
 

@@ -42,14 +42,14 @@ internal sealed partial class SettingsPage
             lines.Add(Availability("Saturation control", Truth(capabilities, "saturation")));
         }
 
-        var reports = Items(status, "outputReports").ToArray();
         foreach (var display in Items(status, "displays"))
         {
-            var report = reports.FirstOrDefault(item => Value(item, "key") == Value(display, "key"));
+            var report = DisplayReport(Value(display, "key"));
             var name = Value(display, "name") ?? "Display";
             var displayState = Truth(display, "enabled") ? "Enabled" : "Disabled";
-            var backend = Value(report, "backend");
-            lines.Add(backend is null ? $"{name} · {displayState}" : $"{name} · {displayState} · {backend}");
+            lines.Add($"{name} · {DisplayMode(report)} · {displayState} · {DisplayPath(report)}");
+            if (HdrProfileStatus(report) is { } profile)
+                lines.Add(profile);
             if (Value(report, "detail") is { Length: > 0 } detail)
                 lines.Add(detail);
         }
@@ -97,7 +97,7 @@ internal sealed partial class SettingsPage
         var desktopTransformEnabled = Truth(preferences, "allowDesktopColorTransform");
         if (hasCompositorSetting)
         {
-            advanced.Children.Add(Body("Automatic output uses the per-display compositor when saturation or inversion is active on a supported SDR display."));
+            advanced.Children.Add(Body("Automatic output selects a backend based on each display mode and the active effects."));
             advanced.Children.Add(Switch("Always use the compositor on supported displays", "UseMonitorCompositor",
                 compositorPreference == JsonValueKind.True,
                 on => new { command = "outputPreferences", useMonitorCompositor = on ? (bool?)true : null }));

@@ -8,19 +8,50 @@ internal static class CliEmergencyReset
 {
     private static readonly TimeSpan OwnerTimeout = TimeSpan.FromSeconds(10);
 
-    internal static EmergencyGammaResult Run()
+    internal static EmergencyGammaResult Run(bool hdrOnly = false)
     {
+        if (hdrOnly && !HdrProfileRecovery.HasRecoveryData)
+            return new(null, null, []);
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100) || !Environment.UserInteractive)
             return Failed("Emergency reset requires an interactive Windows 11 desktop.");
         if (!EmergencyGammaReset.IsLocalDesktopAvailable())
             return Failed("Active displays are unavailable. Run this command from the unlocked local Windows desktop.");
 
         return WithDesktopWriter(ProductProfile.EmergencyResetMutex, ProductProfile.DesktopOwnerMutex,
-            ProductProfile.EmergencyStopEvent, OwnerTimeout, () => EmergencyGammaReset.Prepare().Run);
+            ProductProfile.EmergencyStopEvent, OwnerTimeout, () =>
+            {
+                var gamma = hdrOnly ? null : EmergencyGammaReset.Prepare();
+                bool hadHdr = HdrProfileRecovery.HasRecoveryData;
+                return () => Combine(gamma?.Run(), HdrProfileRecovery.Restore(), hadHdr);
+            }, stopRunningOwner: !hdrOnly);
+    }
+
+    internal static EmergencyGammaResult Combine(EmergencyGammaResult? gamma, HdrProfileRecoveryResult hdr, bool hadHdr)
+    {
+        var displays = gamma?.Displays.ToList() ?? [];
+        string? error = gamma?.Error;
+        if (hdr.Error is null && hdr.PendingMonitors == 0 && (hadHdr || hdr.RestoredMonitors > 0) &&
+            displays.Count > 0 && displays.All(display => display.Status == "ineligible"))
+            error = null;
+
+        if (hdr.Error is not null || hdr.PendingMonitors > 0)
+        {
+            string detail = hdr.Error ?? $"HDR restoration is pending for {hdr.PendingMonitors} display(s).";
+            displays.Add(new("HDR color profiles", "unverified", null, detail));
+            error = error is null ? detail : $"{error} {detail}";
+        }
+        else if (hadHdr || hdr.RestoredMonitors > 0)
+        {
+            string detail = hdr.RestoredMonitors > 0
+                ? $"Cleared Redlight profile ownership for {hdr.RestoredMonitors} display(s)."
+                : "No Redlight HDR profile recovery is pending after host shutdown.";
+            displays.Add(new("HDR color profiles", "restored", null, detail));
+        }
+        return new(error, gamma?.Warning, displays);
     }
 
     internal static EmergencyGammaResult WithDesktopWriter(string requestName, string desktopName, string stopName,
-        TimeSpan timeout, Func<Func<EmergencyGammaResult>> prepare)
+        TimeSpan timeout, Func<Func<EmergencyGammaResult>> prepare, bool stopRunningOwner = true)
     {
         using var request = new Mutex(false, requestName);
         if (!Take(request, TimeSpan.Zero))
@@ -37,6 +68,9 @@ internal static class CliEmergencyReset
                 }
                 finally { desktop.ReleaseMutex(); }
             }
+
+            if (!stopRunningOwner)
+                return Failed("Close the Redlight host before restoring its HDR profiles.");
 
             // The stop event reaches the current desktop owner even when it uses another profile.
             var reset = prepare();

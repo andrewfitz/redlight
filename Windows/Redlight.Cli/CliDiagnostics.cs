@@ -15,7 +15,7 @@ internal static class CliDiagnostics
 
     internal sealed record Check(string Id, bool Passed, string Detail);
     internal sealed record Output(int? Number, string? Name, string? KelvinSource, bool? Enabled, string State,
-        string? Backend, bool Color, bool Whitepoint, bool Saturation, bool Invert);
+        string? Backend, bool Color, bool Whitepoint, bool Saturation, bool Invert, string? DisplayMode, string? ProfileState);
     internal sealed record Host(string? Version, int? Protocol, bool Running, bool? On, bool? Paused,
         bool? Peeking, string[] Issues, Output[] Outputs, [property: JsonIgnore] Check StatusCheck);
 
@@ -84,6 +84,8 @@ internal static class CliDiagnostics
                 Console.WriteLine($"{(check.Passed ? "OK" : "FAILED")} {check.Id} — {check.Detail}");
             foreach (var output in host.Outputs)
                 Console.WriteLine($"Display {output.Number?.ToString() ?? "?"} {output.Name} — {output.Backend ?? "unknown backend"}, {output.State}" +
+                    (output.DisplayMode is { } mode ? $", display mode {mode}" : "") +
+                    (output.ProfileState is { } profile ? $", HDR profile {profile}" : "") +
                     $" (color {output.Color}, white point {output.Whitepoint}, saturation {output.Saturation}, invert {output.Invert})");
             if (host.Issues.Length > 0)
                 Console.WriteLine($"Host reported issues ({string.Join(", ", host.Issues)}).");
@@ -179,8 +181,8 @@ internal static class CliDiagnostics
         ? new(number, name, kelvinSource, enabled, report.GetProperty("state").GetString() ?? "unknown",
             report.GetProperty("backend").GetString(), report.GetProperty("supportsColor").GetBoolean(),
             report.GetProperty("supportsWhitepoint").GetBoolean(), report.GetProperty("supportsSaturation").GetBoolean(),
-            report.GetProperty("supportsInvert").GetBoolean())
-        : new(number, name, kelvinSource, enabled, "unknown", null, false, false, false, false);
+            report.GetProperty("supportsInvert").GetBoolean(), StringProperty(report, "displayMode"), StringProperty(report, "profileState"))
+        : new(number, name, kelvinSource, enabled, "unknown", null, false, false, false, false, null, null);
 
     private static string? StringProperty(JsonElement source, string key) =>
         source.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

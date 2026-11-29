@@ -8,12 +8,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <!-- Exercise the production provider without starting a desktop session. -->
-    <Compile Include="../Redlight.Output/GammaOwnershipJournal.cs" Link="GammaOwnershipJournal.cs" />
-    <Compile Include="../Redlight.Output/NativeGammaOutput.cs" Link="NativeGammaOutput.cs" />
-    <Compile Include="../Redlight.Output/DisplayConfiguration.cs" Link="DisplayConfiguration.cs" />
-    <Compile Include="../Redlight.Output/GammaWindowsEndpoint.cs" Link="GammaWindowsEndpoint.cs" />
-    <Compile Include="../Redlight.Output/EmergencyGammaReset.cs" Link="EmergencyGammaReset.cs" />
+    <ProjectReference Include="../Redlight.Output/Redlight.Output.csproj" />
     <Compile Include="../Redlight.Cli/CliEmergencyReset.cs" Link="CliEmergencyReset.cs" />
     <Compile Include="../Redlight.Cli/CommandLine.cs" Link="CommandLine.cs" />
     <ProjectReference Include="../Redlight.Client/Redlight.Client.csproj" />

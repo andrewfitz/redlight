@@ -34,7 +34,29 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Test-RedlightPhys
 
 The terminal prints the run folder under `%LOCALAPPDATA%\Redlight-Physical-Evidence`. The printed `Redlight-results-…zip` bundles `inventory.json`, `product.json` and any failure report. These records include local display and process details. The run retains the extracted package under `package` so a cleanup failure leaves the exact binaries available. After the test has quit, you can omit that subfolder when sharing evidence. Add a text file with the monitor details and what you saw before, during and after the run. If the desktop looks wrong after a failure, keep the evidence, open Redlight from its tray icon and choose **Quit** in Settings, and restart Windows if the effect remains. Confirm the baseline before retrying.
 
-A pass covers the tested portable package, OS, graphics driver, and desktop configuration. Installer and update behavior require separate tests. The swatch samples digital desktop pixels and, where applicable, gamma readback. Mark visible tint and restoration from your own observations. An optical match to macOS requires panel measurements. Physical ARM64, HDR, other display configurations, sleep or hot-plug, exclusive fullscreen, protected video and other capture paths need their own trials.
+A pass covers the tested portable package, OS, graphics driver, and desktop configuration. Installer and update behavior require separate tests. The SDR swatch samples digital desktop pixels and, where applicable, gamma readback. Mark visible tint and restoration from your own observations. An optical match to macOS requires panel measurements. Physical ARM64, other display configurations, sleep or hot-plug, exclusive fullscreen, protected video and other capture paths need their own trials.
+
+## Opt-in HDR check
+
+Use the extracted kit with **Use HDR** enabled in Windows Settings for the monitor you want to qualify. Use an extended desktop if another monitor is attached, keep Night light and other screen filters off, and quit Redlight. Read the monitor list first. This command only queries Windows.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -ListHdrDisplays
+```
+
+Pick one source reported as `hdr` and replace `\\.\DISPLAY1` with that source below. The selected monitor must have a usable MHC2 pipeline and be configured to use current-user Windows color profiles. The test uses your existing compatible HDR calibration as its baseline. Windows driver calibration is also supported when Windows shows no user associations or named extended default in either profile scope. Resolve any pending recovery from a previous Redlight HDR run before starting.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -HdrDisplay '\\.\DISPLAY1' -AllowTemporaryHdrProfile -ObserveHdr
+```
+
+`-AllowTemporaryHdrProfile` authorizes the packaged app to temporarily install and select generated HDR profiles on the selected target. The test uses an isolated Redlight settings directory and snapshots the exact Windows profile selection before starting. Keep the display connected and leave its HDR and color-profile settings alone throughout the test.
+
+For the visual prompts, open the included `HDR-Reference.png` in an HDR-capable viewer on the selected screen. Verify that the viewer is presenting HDR. You can substitute a known HDR test pattern and record the viewer and content in the prompt. The bundled 16-bit scene uses full-range Rec.2020 RGB and ST 2084 PQ. The upper row contains neutral patches encoded at 0, 1, 20, 100, 203, 400, 600, and 1000 cd/m² from left to right. The lower row contains saturated and mixed-color patches. Actual panel luminance depends on the display, viewer, tone mapping, and calibration. Keep the pattern windowed and record `skip` for any visible behavior you cannot verify. Omit `-ObserveHdr` for a run limited to host and Windows readback.
+
+The HDR run exercises warmth, dimming, desaturation and inversion independently through the packaged CLI. It requires the native HDR profile backend and checks that Windows selects generated calibration profiles only on the chosen monitor. It compares all active monitors' profile state and verifies baseline restoration after Pause, Peek, Off, disabling the selected display and Quit. Pause and Peek are temporary, so watch the panel when prompted before Peek starts. On a multi-display desktop, use a matched pattern on a second monitor to observe visual isolation. The resulting `product.json` records Windows profile readback and any operator observations. Digital readback verifies calibration selection and cleanup. A colorimeter or spectroradiometer is needed to verify panel response quantitatively.
+
+If the test fails and a generated profile is still active, leave the tested monitor connected, quit the packaged Redlight instance, and run `redlight.exe restore-hdr` from the extracted package directory retained with the evidence. Recheck the profile list and panel baseline before reopening Redlight or rerunning the test.
 
 ## Opt-in physical CI
 

@@ -52,9 +52,9 @@ Diagnostics writes the report to standard output and returns exit code 0 when th
 
 ### Emergency display reset
 
-If an SDR gamma ramp makes the desktop unreadable, press **Windows+R**, enter `"%LOCALAPPDATA%\Programs\Redlight\redlight.exe" reset --force`, and press **Enter**. For a portable copy, use the full path to the extracted `redlight.exe`.
+If a Redlight display effect makes the desktop unreadable, press **Windows+R**, enter `"%LOCALAPPDATA%\Programs\Redlight\redlight.exe" reset --force`, and press **Enter**. For a portable copy, use the full path to the extracted `redlight.exe`.
 
-The command works with Redlight closed. If the engine is running, it shuts down before the reset. The command checks every active display source on the unlocked local desktop and applies only to confirmed SDR paths. It prefers a matching captured calibration and otherwise applies a linear ramp, which may temporarily replace custom calibration. Run it in PowerShell for per-display results or add `--json` for machine-readable results. Redlight keeps your preferences and resumes normal operation when you reopen it. Quit and uninstall restore only display state that Redlight still owns.
+The command works with Redlight closed. If the engine is running, it shuts down before the reset. The command recovers Redlight-owned HDR profile associations and checks each active SDR source on the unlocked local desktop. For SDR it prefers a matching captured calibration and otherwise applies a linear ramp, which may temporarily replace custom calibration. To recover only HDR profiles after a crash, close Redlight and run `redlight.exe restore-hdr`. Reconnect a display if its recovery is pending. Setup retains the installation while a profile still needs recovery. Run it in PowerShell for per-display results or add `--json` for machine-readable results. Redlight keeps your preferences and resumes normal operation when you reopen it. Quit and uninstall restore only display state that Redlight still owns.
 
 ## Windows display behavior
 
@@ -68,6 +68,18 @@ The command works with Redlight closed. If the engine is running, it shuts down 
 | Platform integration | Windows provides its own notification icon, Windows global hotkeys, executable-based foreground app rules, per-user startup, CLI, and update checks. Sidecar, Siri, Apple Shortcuts, Control Center and Sparkle belong to the Mac build. |
 
 Redlight uses the per-display compositor automatically for saturation and inversion on eligible native SDR displays. Ordinary color and whitepoint adjustments use DirectComposition on eligible local SDR displays with a hardware device and fall back to the layered tint when needed. Under **Settings → Advanced display output**, you can always use the compositor on supported displays, use layered tint only, or restore automatic compositor use. New profiles on Windows 10 version 2004 and later hide the tint and compositor filter from supported captures by default. Existing profiles keep their capture preference. Turn off **Hide the display filter from supported captures** to include the filter. Windows can reject a capture preference. In that case the filter keeps running and the display report explains the failure. Capture apps, hardware gamma, HDR and exclusive fullscreen can use different output paths.
+
+### Using an HDR monitor
+
+Enable **Use HDR** for the monitor in Windows Display settings. Open Redlight’s display settings to see its current mode, output path and available controls. The tray sliders, Auto, presets, app rules, Pause and Peek use the same settings as SDR. In a mixed setup Redlight selects an output path independently for each display.
+
+| Selected path | Available effects |
+| --- | --- |
+| Windows HDR calibration profile | Color Temp, White Point, Saturation and Invert. Windows applies a per-display MHC2 profile through its hardware color pipeline. Redlight combines its settings with the original calibration. When Windows has no HDR profile, Redlight can use suitable luminance and color data from the graphics driver. |
+| DirectComposition HDR tint overlay | Color Temp and White Point. The GPU blends a floating-point scRGB tint using the monitor’s configured SDR white level. |
+| Layered tint overlay | Approximate warmth and dimming when hardware composition is unavailable or **Layered tint only** is selected. |
+
+The display report explains when Windows denies profile changes or the GPU lacks a usable hardware transform. Profile selection is specific to the current user and the HDR association on that display. Redlight tracks the original selection across restarts and yields if another app or the user selects a different profile. Turning HDR off causes Redlight to reevaluate that display. The capture preference applies to window-based filters. Hardware profile effects can reach the panel after screen capture. [Windows hardware display color pipeline](https://learn.microsoft.com/en-us/windows/win32/wcs/display-calibration-mhc)
 
 ### Tested configurations for 2.0.0
 
@@ -96,7 +108,7 @@ Quit any running Redlight instance, then run the interactive suite with Windows 
 powershell.exe -NoProfile -STA -File Windows/Scripts/test-product.ps1 -Executable D:\RedlightBuild\package\RedlightShell.exe -Architecture ARM64 -EvidencePath D:\RedlightBuild\product.json
 ```
 
-Replace the example executable path with the path to the packaged shell. The build script writes each run’s package under `Product/<run-id>` within the build directory. For an x64 package running under emulation, pass `-Architecture x64 -HostArchitecture ARM64`. Use the [physical display procedure](HARDWARE.md) to qualify a GPU and monitor. The [HDR profile lab](MhcLab/README.md) documents how to validate an MHC2 profile on a measured display. The [Mac reference fixtures](Fixtures/README.md), [original feasibility results](../planning/windows/2026-11-27-bootstrap-results.md), and [staged port plan](../planning/windows/2026-11-27-windows-native-port-plan.md) cover the engineering background.
+Replace the example executable path with the path to the packaged shell. The build script writes each run’s package under `Product/<run-id>` within the build directory. For an x64 package running under emulation, pass `-Architecture x64 -HostArchitecture ARM64`. Use the [physical display procedure](HARDWARE.md) to qualify a GPU and monitor. The [physical product test](PHYSICAL-PRODUCT.md) exercises the packaged app on a real HDR output. The [HDR profile lab](MhcLab/README.md) also supports isolated calibration experiments. The [Mac reference fixtures](Fixtures/README.md), [original feasibility results](../planning/windows/2026-11-27-bootstrap-results.md), and [staged port plan](../planning/windows/2026-11-27-windows-native-port-plan.md) cover the engineering background.
 
 The interactive suite opens the popup by clicking the Redlight icon in Explorer. Pin Redlight in **Taskbar settings → Other system tray icons**, then add `-RequireTrayToggle` to require coverage of a second click while the popup is open. Add `-TrayScreenshotDirectory D:\RedlightBuild\tray` to capture the same controls in light and dark appearance with the filter off.
 

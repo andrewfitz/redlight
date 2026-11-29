@@ -8,6 +8,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../Redlight.Colorimetry/Redlight.Colorimetry.csproj" />
     <InternalsVisibleTo Include="Redlight.MhcLab.Tests" />
   </ItemGroup>
 </Project>

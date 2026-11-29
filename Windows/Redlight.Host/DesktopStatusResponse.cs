@@ -110,7 +110,8 @@ internal static class DesktopStatusResponse
                 {
                     number = numbers.TryGetValue(report.Key, out int number) ? (int?)number : null,
                     state = Bounded(report.State), backend = Bounded(report.Backend), report.SupportsColor,
-                    report.SupportsWhitepoint, report.SupportsSaturation, report.SupportsInvert
+                    report.SupportsWhitepoint, report.SupportsSaturation, report.SupportsInvert,
+                    displayMode = Bounded(report.DisplayMode), profileState = Bounded(report.ProfileState)
                 })
             }
         }, CommandReply.JsonOptions);

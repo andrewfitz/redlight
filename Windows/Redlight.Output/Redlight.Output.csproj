@@ -9,6 +9,7 @@
     <ProjectReference Include="../Redlight.Engine/Redlight.Engine.csproj" />
     <ProjectReference Include="../Redlight.Colorimetry/Redlight.Colorimetry.csproj" />
     <ProjectReference Include="../Redlight.MonitorEffects/Redlight.MonitorEffects.csproj" />
+    <InternalsVisibleTo Include="Redlight.GammaTests" />
     <InternalsVisibleTo Include="Redlight.Output.Tests" />
   </ItemGroup>
 </Project>

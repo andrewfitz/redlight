@@ -32,6 +32,7 @@ invalid = v4.ToArray();
 invalid[16] = (byte)'C';
 Require(KelvinScale.FromIcc(invalid) is null, "Non-RGB profile");
 Require(new DisplayColorProfiles().Get(@"\\.\DISPLAY65535") is null, "Missing display");
+DriverReportedHdrProfileTests.Run(p3, srgb);
 Console.WriteLine("Colorimetry references and invalid inputs passed.");
 
 if (args.Length > 1 && args[0] == "--inventory-benchmark")

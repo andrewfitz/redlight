@@ -24,7 +24,7 @@ internal static class DesktopStatusTests
             var reports = new[]
             {
                 new DisplayOutputReport("monitor", "partial", "Win32 layered overlay", true, true, false, false,
-                    "Per-display inversion and saturation are unavailable.")
+                    "Per-display inversion and saturation are unavailable.", "hdr", "unsupported")
             };
             var name = "RL.status." + Guid.NewGuid().ToString("N")[..10];
             var afterQuit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -78,6 +78,8 @@ internal static class DesktopStatusTests
                 var report = status.GetProperty("outputReports")[0];
                 Require(report.GetProperty("key").GetString() == "monitor" &&
                     report.GetProperty("state").GetString() == "partial" &&
+                    report.GetProperty("displayMode").GetString() == "hdr" &&
+                    report.GetProperty("profileState").GetString() == "unsupported" &&
                     report.GetProperty("detail").GetString() == reports[0].Detail, "Display output report was lost");
                 Require(status.GetProperty("outputPreferences").GetProperty("preferSdrGamma").GetBoolean() &&
                     status.GetProperty("trayError").GetString() == "Tray unavailable" &&
@@ -162,7 +164,7 @@ internal static class DesktopStatusTests
         };
         var reports = Enumerable.Range(1, 140).Select(number => new DisplayOutputReport(
             privateMarker + number, number == 1 ? "partial" : longText, longText,
-            true, true, false, false, privateMarker)).ToArray();
+            true, true, false, false, privateMarker, "hdr", "unsupported")).ToArray();
         Require(DesktopStatusResponse.Encode(new(true, snapshot), [], [], [], new()).Length > PipeProtocol.MaximumFrameBytes,
             "The oversized profile fixture did not exceed the normal status frame limit.");
         byte[] payload = DesktopStatusResponse.EncodeDiagnostics(snapshot, reports, true, true, false, false);
@@ -183,6 +185,8 @@ internal static class DesktopStatusTests
             "Diagnostics lost an issue indicator.");
         var output = status.GetProperty("outputReports")[0];
         Require(output.GetProperty("number").GetInt32() == 1 && output.GetProperty("state").GetString() == "partial" &&
+            output.GetProperty("displayMode").GetString() == "hdr" &&
+            output.GetProperty("profileState").GetString() == "unsupported" &&
             output.GetProperty("supportsColor").GetBoolean(), "Diagnostics lost the display association or capability.");
         Require(status.EnumerateObject().Select(property => property.Name).SequenceEqual(
             ["running", "version", "on", "paused", "peeking", "issues", "displays", "outputReports"]),

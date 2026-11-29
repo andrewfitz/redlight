@@ -9,14 +9,17 @@ using static Redlight.Output.NativeMethods;
 namespace Redlight.Output;
 
 public sealed record DisplayOutputReport(string Key, string State, string Backend, bool SupportsColor,
-    bool SupportsWhitepoint, bool SupportsSaturation, bool SupportsInvert, string Detail);
+    bool SupportsWhitepoint, bool SupportsSaturation, bool SupportsInvert, string Detail,
+    string DisplayMode = "unknown", string? ProfileState = null);
 
 [SupportedOSPlatform("windows10.0.15063")]
 public sealed class WindowsDisplayOutput : IDisplayOutput
 {
     private const string Backend = "Win32 layered overlay";
     internal const string GpuTintBackend = "DirectComposition tint overlay";
+    internal const string HdrTintBackend = "DirectComposition HDR tint overlay";
     private const string GpuTintOverride = "REDLIGHT_WINDOWS_GPU_TINT";
+    internal const string HdrProfileBackend = "Windows HDR calibration profile";
     private const string GammaBackend = "Windows SDR gamma ramp";
     private const string MatrixBackend = "Windows desktop-wide color transform";
     private const string CompositorBackend = "Windows per-display compositor";
@@ -33,18 +36,26 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private nint foregroundOrderHook, objectOrderHook;
     private bool checkOrderPending, orderRetryTimer;
     private const nuint OrderRetryTimerId = 2;
+    private const nuint HdrUpdateTimerId = 3;
+    private const int HdrUpdateDelayMilliseconds = 300;
+    private const int HdrFailureRetryMilliseconds = 5000;
     private readonly HashSet<nint> filterHandles = new();
     private readonly HashSet<nint> inspectedWindows = new();
     private readonly Dictionary<string, Overlay> overlays = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<nint, Overlay> surfaces = new();
     private readonly HashSet<string> gammaSources = new(StringComparer.OrdinalIgnoreCase);
     private readonly DisplayColorProfiles profiles = new();
+    private readonly Dictionary<string, HdrAvailability> hdrAvailability = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, HdrApplication> hdrApplications = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, HdrApplicationFailure> hdrApplicationFailures = new(StringComparer.OrdinalIgnoreCase);
+    private HdrProfileSession? hdrProfiles;
     private readonly Dictionary<string, Rect> compositors = new(StringComparer.OrdinalIgnoreCase);
     private readonly bool forceOverlay = Environment.GetEnvironmentVariable(ForceLayeredOverlay) == "1";
     private readonly Func<DirectCompositionTint>? createTestTint;
     private readonly bool gpuTintEnabled = Environment.GetEnvironmentVariable(GpuTintOverride) != "0";
     private DirectCompositionTint? gpuTint;
     private string? gpuTintFailure;
+    private readonly Dictionary<string, string> hdrTintFailures = new(StringComparer.OrdinalIgnoreCase);
     private NativeGammaOutput? gamma;
     private DesktopColorTransform? matrix;
     private WindowsDesktopColorTransform? matrixNative;
@@ -58,17 +69,37 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private IReadOnlyList<DisplayDescriptor> displays = Array.Empty<DisplayDescriptor>();
     private IReadOnlyList<DisplayOutputReport> reports = Array.Empty<DisplayOutputReport>();
     private nint instance, watcher;
-    private bool disposed, refreshPending, applying, nativeWatch, suspended;
+    private bool disposed, refreshPending, applying, nativeWatch, nativeRetryPending, suspended;
     private bool desktopAvailable = true;
     private Win32Exception? inventoryError;
     private string? cleanupError;
 
-    private sealed record Screen(DisplayDescriptor Descriptor, string Source, Rect Bounds, bool Shared, bool Sdr);
+    private sealed record Screen(DisplayDescriptor Descriptor, string Source, Rect Bounds, bool Shared,
+        DisplayConfiguration.Output? Target, uint SdrWhiteLevel = 0)
+    {
+        internal bool Sdr => Target?.Mode == DisplayConfiguration.ColorMode.Sdr;
+        internal bool Hdr => Target?.Mode == DisplayConfiguration.ColorMode.Hdr;
+        internal string DisplayMode => Target?.Mode switch
+        {
+            DisplayConfiguration.ColorMode.Sdr => "sdr",
+            DisplayConfiguration.ColorMode.AdvancedColor => "advancedColor",
+            DisplayConfiguration.ColorMode.Hdr => "hdr",
+            _ => "unknown"
+        };
+        internal string? MonitorPath => string.IsNullOrWhiteSpace(Target?.MonitorPath) ? null : Target.MonitorPath;
+    }
+
+    private sealed record HdrAvailability(HdrProfileTarget? Target, string State, string Detail, byte[]? DriverBaseline = null);
+    private static readonly HdrAvailability UnavailableHdr = new(null, "unsupported", "HDR calibration is unavailable.");
+    private sealed record HdrApplication(HdrProfileTarget Target, DisplayEffect Effect, long AppliedAt, byte[]? DriverBaseline);
+    private sealed record HdrApplicationFailure(string Detail, long RetryAfter);
     private sealed record OutputRequest(Action Work, TaskCompletionSource Completion);
-    private sealed class Overlay(nint handle, bool gpu)
+    private sealed class Overlay(nint handle, bool gpu, bool hdr)
     {
         internal nint Handle { get; } = handle;
         internal bool Gpu { get; } = gpu;
+        internal bool Hdr { get; } = hdr;
+        internal HdrTint? HdrTint { get; set; }
         internal DirectCompositionTint.Surface? Composition { get; set; }
         internal bool RequestedExclusion { get; set; }
         internal string? CaptureError { get; set; }
@@ -107,9 +138,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         get
         {
             var current = GetReports();
-            return current.Any(report => report.Backend is CompositorBackend or GpuTintBackend)
+            return current.Any(report => report is { State: "active", Backend: CompositorBackend or GpuTintBackend or HdrTintBackend })
                 && current.All(report => report.State == "inactive" ||
-                    report is { State: "active", Backend: CompositorBackend or GpuTintBackend });
+                    report is { State: "active", Backend: CompositorBackend or GpuTintBackend or HdrTintBackend });
         }
     }
     public event Action? DisplaysChanged;
@@ -130,6 +161,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         this.excludeCompositorFromCapture = excludeCompositorFromCapture;
         this.useMonitorCompositor = useMonitorCompositor;
         ConfigureCompositor();
+        hdrTintFailures.Clear();
+        hdrApplicationFailures.Clear();
+        RefreshHdrAvailability();
         if (inventoryError is not null)
             throw inventoryError;
         Reconcile(throwOnError: true);
@@ -252,6 +286,8 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             matrixNative = new WindowsDesktopColorTransform();
             matrix = new DesktopColorTransform(matrixNative, DesktopMatrixRecovery.ForCurrentSession());
             ConfigureCompositor();
+            hdrProfiles = new HdrProfileSession();
+            hdrProfiles.Recover();
             using var profileWatcher = profiles.WatchChanges(() => PostMessage(watcher, ProfilesChanged));
             Refresh();
             ready.SetResult();
@@ -291,6 +327,17 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private void ShutdownNativeBackends()
     {
         var errors = new List<string>();
+        try
+        {
+            if (hdrProfiles?.RestoreAll() == false)
+                errors.Add(hdrProfiles.Error ?? "Redlight could not restore the previous HDR calibration profile.");
+        }
+        catch (Exception error) { errors.Add(error.Message); }
+        finally
+        {
+            try { hdrProfiles?.Dispose(); }
+            catch (Exception error) { errors.Add(error.Message); }
+        }
         foreach (string source in compositors.Keys.ToArray())
         {
             try { CloseCompositor(source); }
@@ -365,8 +412,12 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                     if (orderRetryTimer)
                         UpdateWindowOrderWatch();
                     return 0;
+                case WmTimer when wParam == HdrUpdateTimerId:
+                    KillTimer(watcher, HdrUpdateTimerId);
+                    ReconcileOnNotification();
+                    return 0;
                 case WmTimer when wParam == 1:
-                    if (nativeWatch)
+                    if (nativeWatch && (nativeRetryPending || ColorTopologyChanged()))
                         ScheduleRefresh();
                     return 0;
                 case WmPowerBroadcast when wParam == 4: // PBT_APMSUSPEND
@@ -505,6 +556,36 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             refreshPending = PostMessage(watcher, RefreshDisplays);
     }
 
+    private bool ColorTopologyChanged()
+    {
+        // HDR switches can bypass WM_DISPLAYCHANGE when the display geometry is unchanged.
+        // Poll CCD for mode and HDR reference-white changes. Profile APIs run on actual changes.
+        var configured = DisplayConfiguration.ActiveOutputs();
+        return screens.Any(screen =>
+        {
+            var targets = configured.GetValueOrDefault(screen.Source);
+            var target = targets is [var unique] ? unique : null;
+            if (screen.Target != target)
+                return true;
+            if (target is not { Mode: DisplayConfiguration.ColorMode.Hdr, InternalPanel: not null } || screen.Shared)
+                return false;
+            DisplayConfiguration.TryGetSdrWhiteLevel(target, out uint whiteLevel);
+            return screen.SdrWhiteLevel != whiteLevel;
+        });
+    }
+
+    private void ReconcileOnNotification()
+    {
+        if (inventoryError is not null)
+            return;
+        try { Reconcile(throwOnError: false); }
+        catch (Exception error)
+        {
+            System.Diagnostics.Trace.TraceError(error.ToString());
+            Volatile.Write(ref applied, null);
+        }
+    }
+
     private void RunRequest(OutputRequest request)
     {
         Exception? failure = null;
@@ -537,6 +618,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             StopWindowOrderWatch();
             Volatile.Write(ref compositorAvailable, false);
             matrix?.Apply([], []);
+            hdrProfiles?.RestoreAll();
+            hdrApplications.Clear();
+            hdrApplicationFailures.Clear();
             foreach (string source in gammaSources)
                 gamma?.Restore(source, out _);
             Volatile.Write(ref reports, Array.AsReadOnly(screens.Select(screen =>
@@ -545,14 +629,17 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         }
 
         bool inventoryChanged = !discovered.SequenceEqual(screens);
-        Volatile.Write(ref matrixAvailable, matrix?.Available == true);
+        Volatile.Write(ref matrixAvailable,
+            matrix?.Available == true && discovered.Length != 0 && discovered.All(screen => screen.Sdr && !screen.Shared));
         compositorAccessibilityInactive = CompositorAllowed && matrixNative?.WindowedAccessibilityInactive() == true;
         if (inventoryChanged)
         {
+            hdrTintFailures.Clear();
+            hdrApplicationFailures.Clear();
             foreach (string key in overlays.Keys.ToArray())
             {
                 if (!discovered.Any(screen => screen.Descriptor.Key == key && !screen.Shared &&
-                    screen.Bounds == overlays[key].Bounds))
+                    screen.Bounds == overlays[key].Bounds && (screen.Hdr || !overlays[key].Hdr)))
                     Close(key);
             }
             foreach (string source in compositors.Keys.ToArray())
@@ -563,6 +650,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             }
         }
         screens = discovered;
+        RefreshHdrAvailability();
         if (inventoryChanged)
             Volatile.Write(ref displays, Array.AsReadOnly(screens.Select(screen => screen.Descriptor).ToArray()));
         Reconcile(throwOnError: false);
@@ -621,7 +709,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             {
                 InternalPanel = shared ? null : target?.InternalPanel
             };
-            output.Add(new Screen(descriptor, info.Source, info.Bounds, shared, target?.Sdr == true));
+            output.Add(new Screen(descriptor, info.Source, info.Bounds, shared, target));
             return 1;
         };
 
@@ -637,6 +725,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         var scales = profiles.GetForDisplays(classified.Where(screen => !screen.Shared).Select(screen => screen.Source));
         return classified.Select(screen =>
             {
+                if (!screen.Shared && screen.Target is { Mode: DisplayConfiguration.ColorMode.Hdr, InternalPanel: not null } target &&
+                    DisplayConfiguration.TryGetSdrWhiteLevel(target, out uint whiteLevel))
+                    screen = screen with { SdrWhiteLevel = whiteLevel };
                 var scale = screen.Shared ? null : scales.GetValueOrDefault(screen.Source);
                 return scale is null ? screen : screen with
                 {
@@ -653,6 +744,148 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         first.Left < second.Right && second.Left < first.Right &&
         first.Top < second.Bottom && second.Top < first.Bottom;
 
+    private void RefreshHdrAvailability()
+    {
+        hdrAvailability.Clear();
+        if (!desktopAvailable || suspended)
+            return;
+
+        foreach (var screen in screens.Where(screen => screen.Hdr && !screen.Shared))
+            hdrAvailability[screen.Descriptor.Key] = ProbeHdrProfile(screen);
+    }
+
+    private HdrAvailability ProbeHdrProfile(Screen screen)
+    {
+        if (!CompositorAllowed)
+            return new(null, "unsupported", "The layered tint setting disables the HDR calibration profile.");
+        if (screen.MonitorPath is null || screen.Target is not { InternalPanel: not null } output ||
+            GetSystemMetrics(SmRemoteSession) != 0 || GetSystemMetrics(SmRemoteControl) != 0)
+            return new(null, "unsupported", "HDR calibration requires an independent physical display on the local desktop.");
+
+        var bounds = screen.Bounds;
+        if (DxgiDisplay.FindPq(screen.Source, bounds.Left, bounds.Top, bounds.Right, bounds.Bottom) is not { } dxgi)
+            return new(null, "unsupported", "DXGI did not confirm PQ HDR output for this display.");
+
+        var target = DisplayConfiguration.ProfileTarget(output);
+        if (!hdrProfiles!.TryGetBaseline(target, out var baseline))
+            return new(null, "unsupported", hdrProfiles.Error ?? "Windows could not read the HDR calibration baseline.");
+
+        byte[]? driverBaseline = null;
+        if (baseline is null)
+        {
+            if (hdrProfiles.HasPendingRestore(target.MonitorPath))
+            {
+                if (!hdrApplications.TryGetValue(target.MonitorPath, out var previous) || previous.Target != target)
+                    return new(null, "error", "Restore the previous HDR profile before reading the display’s original metadata.");
+                driverBaseline = previous.DriverBaseline;
+            }
+            else
+            {
+                driverBaseline = DriverReportedHdrProfile.TryCreate(dxgi.Colors, dxgi.MinimumLuminance,
+                    dxgi.PeakLuminance, dxgi.FullFrameLuminance);
+            }
+            baseline = driverBaseline;
+        }
+        if (baseline is null)
+            return new(null, "missing", "Windows did not provide an HDR profile or usable HDR display metadata.");
+
+        try { HdrColorProfile.Parse(baseline); }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException or NotSupportedException)
+        {
+            return new(null, "unsupported", "The current HDR calibration cannot be preserved. " + error.Message);
+        }
+
+        string detail = driverBaseline is null
+            ? "HDR effects can use the display’s current calibration profile."
+            : "HDR effects can use the display metadata reported by the graphics driver.";
+        return new(target, "available", detail, driverBaseline);
+    }
+
+    private HdrAvailability GetHdrAvailability(Screen screen) =>
+        desktopAvailable && !suspended
+            ? hdrAvailability.GetValueOrDefault(screen.Descriptor.Key, UnavailableHdr)
+            : new(null, "unsupported", "Display effects are suspended while the Windows desktop is unavailable.");
+
+    private Dictionary<string, string> RestoreUnusedHdrProfiles(HashSet<string> retained)
+    {
+        var errors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in hdrProfiles!.PendingMonitors.ToArray())
+        {
+            if (retained.Contains(path))
+                continue;
+            hdrApplications.Remove(path);
+            if (!hdrProfiles.Restore(path))
+                errors[path] = hdrProfiles.Error ?? "Windows could not restore the previous HDR calibration profile.";
+        }
+        foreach (var path in hdrApplications.Keys.ToArray())
+        {
+            if (!retained.Contains(path))
+                hdrApplications.Remove(path);
+        }
+        return errors;
+    }
+
+    private bool TryApplyHdrProfile(Screen screen, HdrProfileTarget target, DisplayEffect effect, out string detail)
+    {
+        string? renderError = null;
+        var hdr = GetHdrAvailability(screen);
+        string activeDetail = hdr.DriverBaseline is null
+            ? "Windows verified the HDR effect profile selection using the original display calibration."
+            : "Windows verified the HDR effect profile selection using display metadata reported by the graphics driver.";
+        activeDetail += " Optical output and capture behavior have not been measured.";
+        long now = Environment.TickCount64;
+        if (hdrApplicationFailures.TryGetValue(target.MonitorPath, out var failure) && now < failure.RetryAfter)
+        {
+            detail = failure.Detail;
+            return false;
+        }
+
+        if (hdrApplications.TryGetValue(target.MonitorPath, out var previous) && previous.Target == target)
+        {
+            if (previous.Effect == effect)
+            {
+                detail = activeDetail;
+                return true;
+            }
+            long remaining = HdrUpdateDelayMilliseconds - (now - previous.AppliedAt);
+            if (remaining > 0 && SetTimer(watcher, HdrUpdateTimerId, (uint)remaining, 0) != 0)
+            {
+                detail = activeDetail + " The latest adjustment is waiting for a profile update.";
+                return true;
+            }
+        }
+
+        Close(screen.Descriptor.Key);
+        CloseCompositor(screen.Source);
+        bool success = hdrProfiles!.Apply(target, baseline =>
+        {
+            baseline ??= hdr.DriverBaseline;
+            if (baseline is null)
+                return null;
+            try { return HdrColorProfile.Parse(baseline).WithEffect(effect, "Redlight HDR"); }
+            catch (Exception error) when (error is InvalidDataException or ArgumentException or NotSupportedException)
+            {
+                renderError = error.Message;
+                return null;
+            }
+        });
+        if (success)
+        {
+            hdrApplicationFailures.Remove(target.MonitorPath);
+            if (previous?.Effect != effect || previous.Target != target)
+                hdrApplications[target.MonitorPath] = new(target, effect, Environment.TickCount64, hdr.DriverBaseline);
+            detail = activeDetail;
+            return true;
+        }
+
+        hdrApplications.Remove(target.MonitorPath);
+        detail = renderError ?? hdrProfiles.Error ?? "Windows could not verify HDR profile activation.";
+        if (hdrProfiles.HasPendingRestore(target.MonitorPath) && !hdrProfiles.Restore(target.MonitorPath) && hdrProfiles.Error is { } restoreError)
+            detail += " " + restoreError;
+        hdrApplicationFailures[target.MonitorPath] = new(detail, Environment.TickCount64 + HdrFailureRetryMilliseconds);
+        return false;
+    }
+
     private void Reconcile(bool throwOnError)
     {
         Volatile.Write(ref applied, null);
@@ -665,12 +898,28 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             .ToDictionary(effect => effect.Key, StringComparer.OrdinalIgnoreCase);
         bool wantsMatrix = allowDesktopColorTransform &&
             effective.Any(effect => !ColorTransformDemand.For(effect).IsNeutral);
-        bool matrixUniform = wantsMatrix && screens.Length == effective.Length &&
+        bool allSdr = screens.All(screen => screen.Sdr && !screen.Shared);
+        bool matrixUniform = wantsMatrix && allSdr && screens.Length == effective.Length &&
             effective.Select(ColorTransformDemand.For).Distinct().Count() == 1;
         string[] displayKeys = screens.Select(screen => screen.Descriptor.Key).ToArray();
         bool recoveredMatrix = !desktopAvailable || suspended || matrix!.Recover(displayKeys);
+        var hdrDemand = screens.Where(screen => screen.Hdr && !screen.Shared && screen.MonitorPath is not null &&
+                CompositorAllowed && effects.TryGetValue(screen.Descriptor.Key, out var effect) && MonitorColorMatrix.IsNeeded(effect))
+            .ToArray();
+        var demandedHdrPaths = hdrDemand.Select(screen => screen.MonitorPath!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var hdrTargets = hdrDemand.Where(screen => GetHdrAvailability(screen).Target is not null &&
+                !hdrApplicationFailures.ContainsKey(screen.MonitorPath!))
+            .Select(screen => screen.MonitorPath!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var hdrRestoreErrors = RestoreUnusedHdrProfiles(hdrTargets);
+        hdrProfiles!.ResetInactive(demandedHdrPaths);
+        foreach (var path in hdrApplicationFailures.Keys.ToArray())
+        {
+            if (!demandedHdrPaths.Contains(path))
+                hdrApplicationFailures.Remove(path);
+        }
         var gammaRestoreErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var gammaEligible = screens.Where(screen => recoveredMatrix && !matrixUniform && preferSdrGamma && !screen.Shared &&
+                screen.Sdr && (screen.MonitorPath is null || !hdrRestoreErrors.ContainsKey(screen.MonitorPath)) &&
                 CanUseGamma(effects.GetValueOrDefault(screen.Descriptor.Key)))
             .Select(screen => screen.Source).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -683,17 +932,19 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         }
 
         // Restore the previous backend before another global/native path can take ownership.
-        if (recoveredMatrix && matrixUniform && gammaRestoreErrors.Count == 0)
+        if (recoveredMatrix && matrixUniform && gammaRestoreErrors.Count == 0 && hdrRestoreErrors.Count == 0)
             matrix!.Apply(effective, displayKeys);
         else if (matrix!.HasPendingRestore)
             matrix.Apply([], displayKeys);
         bool matrixActive = matrix.IsActive;
         bool matrixRestorePending = !recoveredMatrix || (matrix.HasPendingRestore && !matrixActive);
-        string? matrixError = !recoveredMatrix ? matrix.Error : wantsMatrix && !matrixUniform
-            ? "The desktop-wide transform requires matching settings on every active display."
-            : matrixUniform && gammaRestoreErrors.Count != 0
-                ? "The previous SDR gamma ramp could not be restored."
-                : matrix.Error;
+        string? matrixError = !recoveredMatrix ? matrix.Error : wantsMatrix && !allSdr
+            ? "The desktop-wide transform requires independent SDR targets."
+            : wantsMatrix && !matrixUniform
+                ? "The desktop-wide transform requires matching settings on every active display."
+                : matrixUniform && (gammaRestoreErrors.Count != 0 || hdrRestoreErrors.Count != 0)
+                    ? "The previous native display calibration could not be restored."
+                    : matrix.Error;
         string? compositorUnavailable = !CompositorAllowed || compositor is null
             ? null
             : compositor.AvailabilityDetail ??
@@ -705,10 +956,33 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         {
             string key = screen.Descriptor.Key;
             var effect = effects.GetValueOrDefault(key);
+            var hdr = GetHdrAvailability(screen);
+            if (screen.MonitorPath is { } monitorPath && hdrRestoreErrors.TryGetValue(monitorPath, out string? restoreError))
+            {
+                updated.Add(Report(screen, "error", restoreError, HdrProfileBackend, profileState: "error", canTint: false));
+                continue;
+            }
             if (screen.Shared)
             {
                 updated.Add(Report(screen, "unsupported", "Multiple outputs share these desktop coordinates."));
                 continue;
+            }
+
+            if (screen.Hdr && hdr.Target is not null && effect is not null && MonitorColorMatrix.IsNeeded(effect) &&
+                recoveredMatrix && !matrix.HasPendingRestore && !matrixActive &&
+                !gammaRestoreErrors.ContainsKey(screen.Source) && !gamma!.HasPendingRestore(screen.Source))
+            {
+                if (TryApplyHdrProfile(screen, hdr.Target, effect, out string detail))
+                {
+                    updated.Add(Report(screen, "active", detail, HdrProfileBackend, true, "active"));
+                    continue;
+                }
+                hdr = new(null, "error", detail);
+                if (hdrProfiles!.HasPendingRestore(screen.MonitorPath!))
+                {
+                    updated.Add(Report(screen, "error", detail, HdrProfileBackend, profileState: "error", canTint: false));
+                    continue;
+                }
             }
 
             var tint = effect is null ? default : OverlayTint.For(effect);
@@ -725,18 +999,18 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                 if (success)
                 {
                     updated.Add(new(key, "active", GammaBackend, true, true, canComposite, effect.Inverted || canComposite,
-                        gammaDetail + " Hardware optical output has not been measured."));
+                        gammaDetail + " Hardware optical output has not been measured.", screen.DisplayMode));
                     continue;
                 }
             }
-            if (gamma!.HasPendingRestore(screen.Source))
+            if (gammaRestoreErrors.ContainsKey(screen.Source) || gamma!.HasPendingRestore(screen.Source))
             {
-                updated.Add(new(key, "error", GammaBackend, true, true, false, false,
-                    gammaDetail ?? "The previous gamma ramp could not be restored."));
+                updated.Add(new(key, "error", GammaBackend, false, false, false, false,
+                    gammaDetail ?? "The previous gamma ramp could not be restored.", screen.DisplayMode));
                 continue;
             }
 
-            bool wantsCompositor = effect is not null && (useMonitorCompositor == true
+            bool wantsCompositor = !screen.Hdr && effect is not null && (useMonitorCompositor == true
                 ? MonitorColorMatrix.IsNeeded(effect)
                 : effect.Inverted || effect is { Enabled: true, Saturation: < 100 });
             string? compositorDetail = CompositorAllowed && wantsCompositor && compositor is not null
@@ -756,7 +1030,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                     if (wantsMatrix && matrixError is not null)
                         compositorDetail += " " + matrixError;
                     updated.Add(new(key, compositor.HasCaptureError(screen.Source) ? "partial" : "active",
-                        CompositorBackend, true, true, true, true, compositorDetail));
+                        CompositorBackend, true, true, true, true, compositorDetail, screen.DisplayMode));
                     continue;
                 }
                 canComposite = false;
@@ -775,6 +1049,8 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             if ((wantsMatrix || matrixRestorePending) && matrixError is not null)
                 unsupported = matrixError;
             string? reportDetail = unsupported;
+            if (screen.Hdr)
+                reportDetail = (reportDetail is null ? "" : reportDetail + " ") + hdr.Detail;
             if (!string.IsNullOrEmpty(gammaDetail))
                 reportDetail = (reportDetail is null ? "" : reportDetail + " ") + "SDR gamma fallback. " + gammaDetail;
             if (compositorDetail is not null)
@@ -789,33 +1065,47 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                         ? "Display effects are suspended while the Windows desktop is unavailable."
                         : "No tint is active.");
                 updated.Add(Report(screen, state, detail,
-                    matrixActive ? MatrixBackend : useMonitorCompositor == true && canComposite ? CompositorBackend : Backend,
-                    canComposite));
+                    matrixActive ? MatrixBackend : hdr.Target is not null ? HdrProfileBackend :
+                        useMonitorCompositor == true && canComposite ? CompositorBackend : Backend,
+                    canComposite || hdr.Target is not null, screen.Hdr ? hdr.State : null));
                 continue;
             }
 
             try
             {
-                string? captureError = Show(screen, tint, out string tintBackend);
-                if (gpuTintFailure is { } fallback && tintBackend == Backend)
-                    reportDetail = (reportDetail is null ? "" : reportDetail + " ") + "DirectComposition tint fallback. " + fallback;
+                string? captureError = Show(screen, effect!, tint, out string tintBackend, out string? tintFallback);
+                if (tintFallback is not null)
+                    reportDetail = (reportDetail is null ? "" : reportDetail + " ") + tintFallback;
                 if (captureError is not null)
                     reportDetail = reportDetail is null ? captureError : reportDetail + " " + captureError;
                 kept.Add(key);
-                string detail = reportDetail ?? (matrixActive
-                    ? "Composited tint and dimming with verified desktop-wide color effect readback."
-                    : "Composited tint and dimming. Tone curve and capture behavior may differ from hardware output.");
-                if (tintBackend == GpuTintBackend)
+                string tintDetail = tintBackend == HdrTintBackend
+                    ? "Composited scRGB HDR tint and dimming."
+                    : screen.Hdr
+                        ? "Composited layered tint and dimming. HDR tone mapping may vary."
+                        : matrixActive
+                            ? "Composited tint and dimming with verified desktop-wide color effect readback."
+                            : "Composited tint and dimming. Tone curve and capture behavior may differ from hardware output.";
+                string detail = reportDetail is null ? tintDetail : reportDetail + " " + tintDetail;
+                if (tintBackend is GpuTintBackend or HdrTintBackend)
                     detail += " DXGI adapter " + gpuTint!.Adapter + ".";
                 updated.Add(Report(screen, matrixRestorePending ? "error" : unsupported is null && captureError is null ? "active" : "partial",
-                    detail, matrixActive ? tintBackend + " + " + MatrixBackend : tintBackend, canComposite));
+                    detail, matrixActive ? tintBackend + " + " + MatrixBackend : tintBackend, canComposite,
+                    screen.Hdr ? hdr.State : null));
             }
             catch (Win32Exception error)
             {
                 Close(key);
                 failure ??= error;
-                updated.Add(Report(screen, "error", error.Message));
+                updated.Add(Report(screen, "error", error.Message,
+                    profileState: screen.Hdr ? hdr.State : null, canTint: false));
             }
+        }
+        foreach (var (monitorPath, detail) in hdrRestoreErrors)
+        {
+            if (!screens.Any(screen => string.Equals(screen.MonitorPath, monitorPath, StringComparison.OrdinalIgnoreCase)))
+                updated.Add(new("windows:monitor:" + monitorPath.ToUpperInvariant(), "error", HdrProfileBackend,
+                    false, false, false, false, detail, ProfileState: "error"));
         }
         foreach (var (source, detail) in gammaRestoreErrors)
         {
@@ -841,9 +1131,13 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         }
         UpdateWindowOrderWatch();
         Volatile.Write(ref compositorAvailable, updated.Any(report => report.SupportsSaturation));
-        Volatile.Write(ref reports, Array.AsReadOnly(updated.ToArray()));
+        if (!reports.SequenceEqual(updated))
+            Volatile.Write(ref reports, Array.AsReadOnly(updated.ToArray()));
+        nativeRetryPending = matrixRestorePending || matrix.HasPendingRecovery ||
+            gammaSources.Any(gamma!.HasPendingRestore) || hdrRestoreErrors.Count != 0 ||
+            hdrProfiles!.PendingMonitors.Any(path => !hdrApplications.ContainsKey(path));
         bool watch = !suspended && desktopAvailable &&
-            (matrix.HasPendingRestore || matrix.HasPendingRecovery || gammaSources.Any(gamma!.HasPendingRestore));
+            (nativeRetryPending || (CompositorAllowed && effective.Any(MonitorColorMatrix.IsNeeded)));
         if (watch && !nativeWatch)
             nativeWatch = SetTimer(watcher, 1, 2000, 0) != 0;
         else if (!watch && nativeWatch)
@@ -862,8 +1156,10 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         (effect.Inverted || (effect.Enabled && (effect.Color < 100 || effect.Whitepoint < 100)));
 
     private static DisplayOutputReport Report(Screen screen, string state, string detail,
-        string backend = Backend, bool canComposite = false) =>
-        new(screen.Descriptor.Key, state, backend, !screen.Shared, !screen.Shared, canComposite, canComposite, detail);
+        string backend = Backend, bool canComposite = false, string? profileState = null, bool canTint = true) =>
+        new(screen.Descriptor.Key, state, backend, canTint && !screen.Shared, canTint && !screen.Shared,
+            canComposite, canComposite, detail,
+            screen.DisplayMode, profileState);
 
     private void CloseCompositor(string source)
     {
@@ -871,12 +1167,29 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             compositor!.Close(source);
     }
 
-    private string? Show(Screen screen, OverlayTint tint, out string backend)
+    private string? Show(Screen screen, DisplayEffect effect, OverlayTint tint, out string backend, out string? fallback)
     {
         string key = screen.Descriptor.Key;
-        bool useGpu = CompositorAllowed && gpuTintFailure is null && (createTestTint is not null ||
-            (gpuTintEnabled && screen.Sdr && GetSystemMetrics(SmRemoteSession) == 0 && GetSystemMetrics(SmRemoteControl) == 0));
-        if (overlays.TryGetValue(key, out var existing) && existing.Gpu != useGpu)
+        HdrTint? hdrTint = null;
+        fallback = null;
+        bool localGpu = CompositorAllowed && gpuTintFailure is null && gpuTintEnabled &&
+            GetSystemMetrics(SmRemoteSession) == 0 && GetSystemMetrics(SmRemoteControl) == 0;
+
+        if (screen.Hdr && localGpu && screen.Target is { InternalPanel: not null })
+        {
+            if (hdrTintFailures.TryGetValue(key, out string? error))
+                fallback = error;
+            else if (screen.SdrWhiteLevel != 0)
+                hdrTint = HdrTint.For(effect, screen.SdrWhiteLevel);
+            else
+                fallback = "Windows did not report the SDR reference white level for the HDR tint.";
+        }
+
+        if (hdrTint is { IsTransparent: true })
+            hdrTint = null;
+        bool useGpu = CompositorAllowed && gpuTintFailure is null &&
+            (hdrTint.HasValue || (!screen.Hdr && createTestTint is not null) || (localGpu && screen.Sdr));
+        if (overlays.TryGetValue(key, out var existing) && (existing.Gpu != useGpu || existing.Hdr != hdrTint.HasValue))
             Close(key);
 
         if (useGpu)
@@ -884,22 +1197,29 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             try
             {
                 gpuTint ??= createTestTint?.Invoke() ?? new DirectCompositionTint();
-                string? captureError = PresentTint(screen, tint, useGpu: true);
+                string? captureError = PresentTint(screen, tint, useGpu: true, hdrTint);
                 if (captureError is null)
                 {
-                    backend = GpuTintBackend;
+                    backend = hdrTint.HasValue ? HdrTintBackend : GpuTintBackend;
                     return null;
                 }
-                DisableGpuTint(captureError);
+                fallback = captureError;
             }
             catch (Exception error) when (error is COMException or Win32Exception or DllNotFoundException or EntryPointNotFoundException)
             {
-                DisableGpuTint(error.Message);
+                fallback = error.Message;
             }
+            if (hdrTint.HasValue)
+                hdrTintFailures[key] = fallback!;
+            else
+                DisableGpuTint(fallback!);
             Close(key);
         }
 
         backend = Backend;
+        fallback ??= gpuTintFailure;
+        if (fallback is not null)
+            fallback = (screen.Hdr ? "DirectComposition HDR tint fallback. " : "DirectComposition tint fallback. ") + fallback;
         return PresentTint(screen, tint, useGpu: false);
     }
 
@@ -910,7 +1230,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         ScheduleRefresh();
     }
 
-    private string? PresentTint(Screen screen, OverlayTint tint, bool useGpu)
+    private string? PresentTint(Screen screen, OverlayTint tint, bool useGpu, HdrTint? hdrTint = null)
     {
         string key = screen.Descriptor.Key;
         Rect bounds = screen.Bounds;
@@ -922,7 +1242,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                 bounds.Left, bounds.Top, bounds.Width, bounds.Height, 0, 0, instance, 0);
             if (handle == 0)
                 throw NativeError("CreateWindowEx");
-            overlay = new Overlay(handle, useGpu);
+            overlay = new Overlay(handle, useGpu, hdrTint.HasValue);
             overlays.Add(key, overlay);
             surfaces.Add(handle, overlay);
         }
@@ -944,8 +1264,17 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         {
             if (overlay.CaptureError is not null)
                 return overlay.CaptureError;
-            overlay.Composition ??= gpuTint!.Create(overlay.Handle);
-            overlay.Composition.Update(bounds, tint, moved, recolored, alphaChanged);
+            if (hdrTint is { } hdr)
+            {
+                overlay.Composition ??= gpuTint!.CreateHdr(overlay.Handle);
+                overlay.Composition.UpdateHdr(bounds, hdr, moved, overlay.HdrTint != hdr);
+                overlay.HdrTint = hdr;
+            }
+            else
+            {
+                overlay.Composition ??= gpuTint!.Create(overlay.Handle);
+                overlay.Composition.Update(bounds, tint, moved, recolored, alphaChanged);
+            }
         }
         overlay.Tint = tint;
         overlay.Bounds = bounds;

@@ -38,7 +38,7 @@ internal sealed partial class RedlightWindow : Window
     private readonly Grid stateRow;
     private readonly FontIcon appPauseGlyph;
     private readonly TextBlock stateLine;
-    private readonly TextBlock unavailable;
+    private readonly TextBlock levelOutputStatus;
     private readonly TextBlock error;
     private readonly StackPanel location;
     private readonly StackPanel footer = new() { Spacing = 12 };
@@ -246,10 +246,11 @@ internal sealed partial class RedlightWindow : Window
         WireAppRuleSlider(whitepoint, "whitepoint");
         WireAppRuleSlider(saturation, "saturation");
         WireSaturationPreview();
-        unavailable = EmberControls.PopoverLabel("", palette.Muted, 11);
-        unavailable.TextWrapping = TextWrapping.Wrap;
-        AutomationProperties.SetAutomationId(unavailable, "SaturationStatus");
-        saturation.Children.Add(unavailable);
+        levelOutputStatus = EmberControls.PopoverLabel("", palette.Muted, 11);
+        levelOutputStatus.TextWrapping = TextWrapping.Wrap;
+        AutomationProperties.SetAutomationId(levelOutputStatus, "SaturationStatus");
+        AutomationProperties.SetLiveSetting(levelOutputStatus, AutomationLiveSetting.Polite);
+        saturation.Children.Add(levelOutputStatus);
         modePane.Body.Children.Add(color);
         modePane.Body.Children.Add(whitepoint);
         modePane.Body.Children.Add(saturation);
@@ -589,13 +590,14 @@ internal sealed partial class RedlightWindow : Window
 
         var showBand = inAuto && editingRule?.Kind != "hold";
         var canWriteLevels = connected && !capturingAppRuleContext;
+        var output = GetLevelOutput();
+        bool desktopWideSaturation = Bool(capabilities, "desktopWideColorTransform") && !Bool(capabilities, "saturation");
+        bool canSaturate = canWriteLevels && (output.Saturation.Supported || desktopWideSaturation && output.HasEnabledDisplays);
         color.SetAppRuleContext(editingRule?.Name, false);
         whitepoint.SetAppRuleContext(editingRule?.Name, false);
         color.SetValueFormatter(ShellPreferences.UseKelvin ? FormatColorTemperature : null);
-        UpdateLevel(color, "color", shownColor, canWriteLevels, true, showBand, null, editingRule?.Kind);
-        UpdateLevel(whitepoint, "whitepoint", shownWhitepoint, canWriteLevels, true, showBand, null, editingRule?.Kind);
-        var desktopWideSaturation = Bool(capabilities, "desktopWideColorTransform") && !Bool(capabilities, "saturation");
-        var canSaturate = canWriteLevels && (Bool(capabilities, "saturation") || desktopWideSaturation);
+        UpdateLevel(color, "color", shownColor, canWriteLevels && output.Color.Supported, true, showBand, null, editingRule?.Kind);
+        UpdateLevel(whitepoint, "whitepoint", shownWhitepoint, canWriteLevels && output.Whitepoint.Supported, true, showBand, null, editingRule?.Kind);
         var saturationOn = Bool(status, "saturationEnabled");
         saturation.SetAppRuleContext(editingRule?.Name, editingRule?.Saturation is not null);
         saturation.Toggle!.Input.IsEnabled = canSaturate && editingRule is null;
@@ -606,9 +608,10 @@ internal sealed partial class RedlightWindow : Window
         UpdateLevel(saturation, "saturation", shownSaturation, canSaturate,
             canSaturate && (editingRule is null ? saturationOn : editingRule.Saturation is not null),
             false, null, editingRule?.Kind, editingRule?.Saturation is not null);
-        unavailable.Text = desktopWideSaturation ? "Desktop-wide. All active displays must use the same settings." :
-            !canSaturate ? "Unavailable with the current display output." : "";
-        unavailable.Visibility = connected && unavailable.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (!canSaturate)
+            EndSaturationPreview();
+        levelOutputStatus.Text = output.Describe(desktopWideSaturation);
+        levelOutputStatus.Visibility = connected && levelOutputStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         UpdateSettingsNotice();
         settings?.Update(connected ? status : default);

@@ -11,7 +11,20 @@ if (args is ["--swatch-click-target", var filterProcess])
 }
 
 DesktopColorTransformTests.Run();
+DisplayConfigurationTests.Run();
 MonitorColorMatrixTests.Run();
+HdrProfileSessionTests.Run();
+
+HdrColorProfileTests.Run();
+HdrTintTests.Run();
+
+if (args is ["--hdr-tint-warp"])
+{
+    if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
+        throw new PlatformNotSupportedException("The FP16 WARP check requires a Windows desktop.");
+    HdrTintTests.RunWarp();
+    return;
+}
 
 Require(!DirectCompositionTint.IsHardwareAdapter("Microsoft Basic Render Driver", 0x1414, 0x008c, 0),
     "An unflagged Basic Render adapter must never select the hardware tint.");

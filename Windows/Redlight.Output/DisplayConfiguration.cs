@@ -2,7 +2,9 @@ using System.Runtime.InteropServices;
 
 namespace Redlight.Output;
 
-internal static unsafe class DisplayConfiguration
+internal sealed record HdrProfileTarget(string MonitorPath, DisplayConfiguration.Luid TargetAdapter, uint SourceId);
+
+internal static unsafe partial class DisplayConfiguration
 {
     internal const uint OnlyActivePaths = 2;
     internal const uint GetAdvancedColorInfo2 = 15;
@@ -36,7 +38,18 @@ internal static unsafe class DisplayConfiguration
         return null;
     }
 
-    internal sealed record Output(string MonitorPath, string FriendlyName, bool Sdr, bool? InternalPanel);
+    internal enum ColorMode { Unknown, Sdr, AdvancedColor, Hdr }
+
+    internal sealed record Output(string MonitorPath, string FriendlyName, ColorMode Mode, bool? InternalPanel,
+        Luid SourceAdapter, uint SourceId, Luid TargetAdapter, uint TargetId);
+
+    internal static ColorMode ClassifyColorMode(uint mode, uint flags) => (mode, flags & AdvancedColorActive) switch
+    {
+        (0, 0) => ColorMode.Sdr,
+        (1, AdvancedColorActive) => ColorMode.AdvancedColor,
+        (2, AdvancedColorActive) => ColorMode.Hdr,
+        _ => ColorMode.Unknown
+    };
 
     // DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY. Indirect, wireless, and unknown
     // targets have no physical connector from which to identify a built-in panel.
@@ -66,19 +79,59 @@ internal static unsafe class DisplayConfiguration
             };
             string sourceName = new(source.Name);
             bool knownTarget = DisplayConfigGetDeviceInfo(&target.Header) == 0;
-            bool sdr = path.Target.Available != 0 && DisplayConfigGetDeviceInfo(&color.Header) == 0 &&
-                (color.Flags & AdvancedColorActive) == 0 && color.Mode == 0;
+            var mode = ColorMode.Unknown;
+            if (path.Target.Available != 0)
+            {
+                if (DisplayConfigGetDeviceInfo(&color.Header) == 0)
+                    mode = ClassifyColorMode(color.Mode, color.Flags);
+                else
+                {
+                    // The legacy request cannot distinguish HDR from wide-color SDR.
+                    color.Header = new(9, (uint)sizeof(ColorInfo) - sizeof(uint), path.Target.Adapter, path.Target.Id);
+                    if (DisplayConfigGetDeviceInfo(&color.Header) == 0 && (color.Flags & (AdvancedColorActive | 4)) == 0)
+                        mode = ColorMode.Sdr;
+                }
+            }
             if (!outputs.TryGetValue(sourceName, out var targets))
             {
                 targets = [];
                 outputs.Add(sourceName, targets);
             }
             targets.Add(new(knownTarget ? new string(target.MonitorPath) : "",
-                knownTarget ? new string(target.Friendly) : "", sdr,
-                path.Target.Available != 0 ? InternalPanel(path.Target.Technology) : null));
+                knownTarget ? new string(target.Friendly) : "", mode,
+                path.Target.Available != 0 ? InternalPanel(path.Target.Technology) : null,
+                path.Source.Adapter, path.Source.Id, path.Target.Adapter, path.Target.Id));
         }
         return outputs;
     }
+
+    internal static HdrProfileTarget? FindProfileTarget(string monitorPath) => FindProfileTarget(monitorPath, false);
+
+    internal static HdrProfileTarget? FindHdrProfileTarget(string monitorPath) => FindProfileTarget(monitorPath, true);
+
+    private static HdrProfileTarget? FindProfileTarget(string monitorPath, bool requireHdr) =>
+        ResolveProfileTarget(ActiveOutputs(), monitorPath, requireHdr);
+
+    internal static HdrProfileTarget? ResolveProfileTarget(IReadOnlyDictionary<string, List<Output>> sources,
+        string monitorPath, bool requireHdr)
+    {
+        if (string.IsNullOrWhiteSpace(monitorPath))
+            return null;
+
+        var matches = sources.Values.Where(targets =>
+            targets.Any(output => string.Equals(output.MonitorPath, monitorPath, StringComparison.OrdinalIgnoreCase))).ToArray();
+        if (matches is not [[var target]] || target.InternalPanel is null || (requireHdr && target.Mode != ColorMode.Hdr))
+            return null;
+
+        // WCS indexes a display by the target adapter and source ID. Reject layouts where this pair is ambiguous.
+        if (sources.Values.SelectMany(targets => targets).Count(output =>
+            output.TargetAdapter == target.TargetAdapter && output.SourceId == target.SourceId) != 1)
+            return null;
+        return ProfileTarget(target);
+    }
+
+    internal static HdrProfileTarget ProfileTarget(Output output) =>
+        new(output.MonitorPath, output.TargetAdapter, output.SourceId);
 
     [StructLayout(LayoutKind.Sequential)]
     internal readonly record struct Luid(uint Low, int High);

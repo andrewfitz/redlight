@@ -17,9 +17,9 @@ internal static class CliDiagnosticsTests
                 displays = new[] { new { number = 1, name = "Display model", enabled = false } },
                 outputReports = new[]
                 {
-                    new { number = (int?)1, state = "inactive", backend = "overlay",
+                    new { number = (int?)1, state = "inactive", backend = "overlay", displayMode = "hdr", profileState = (string?)"missing",
                         supportsColor = true, supportsWhitepoint = true, supportsSaturation = false, supportsInvert = false },
-                    new { number = (int?)null, state = "error", backend = "gamma",
+                    new { number = (int?)null, state = "error", backend = "gamma", displayMode = "unknown", profileState = (string?)null,
                         supportsColor = true, supportsWhitepoint = true, supportsSaturation = false, supportsInvert = false }
                 },
                 issues = new[] { "settingsError" }
@@ -27,7 +27,9 @@ internal static class CliDiagnosticsTests
         });
         var host = await CliDiagnostics.ReadHostAsync(new StubClient(() => reply));
         Require(host.Running && host.StatusCheck.Passed && host.Protocol == PipeProtocol.Version, "A healthy host reply was rejected.");
-        Require(host.Outputs is [{ Number: 1, State: "inactive", Color: true }, { Number: null, State: "error" }],
+        Require(host.Outputs is
+            [{ Number: 1, State: "inactive", Color: true, DisplayMode: "hdr", ProfileState: "missing" },
+             { Number: null, State: "error", ProfileState: null }],
             "Output capabilities or a detached output report were lost.");
         Require(host.Issues.SequenceEqual(["settingsError"]), "Diagnostics lost the settings error indicator.");
 

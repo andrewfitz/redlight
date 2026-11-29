@@ -14,7 +14,8 @@ public static class CommandLine
           saturation <up|down> [step] | saturation <on|off|toggle>
           reset <color|whitepoint>
           diagnostics | self-test          Inspect the running host without changing display state
-          reset --force                      Emergency reset of active SDR gamma ramps
+          reset --force                      Restore owned HDR profiles and reset active SDR gamma ramps
+          restore-hdr                        Recover owned HDR profiles with the host closed
           preset [save] <day|warm|sunset|night|late>
           adaptive <on|off|toggle>
           adaptive <bedtime|wake> <HH:MM|off>
