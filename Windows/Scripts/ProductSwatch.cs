@@ -246,6 +246,12 @@ namespace RedlightAcceptance
             return GetWindowThreadProcessId(HitWindow(x, y), out actualProcess) != 0 && actualProcess == processId;
         }
 
+        public static bool IsSameRootAtPoint(IntPtr window, int x, int y)
+        {
+            var root = GetAncestor(window, 2); // GA_ROOT
+            return root != IntPtr.Zero && root == GetAncestor(HitWindow(x, y), 2);
+        }
+
         public static bool IsTaskbarAtPoint(int x, int y)
         {
             var root = GetAncestor(HitWindow(x, y), 2); // GA_ROOT

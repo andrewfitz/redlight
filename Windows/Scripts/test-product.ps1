@@ -133,7 +133,9 @@ function Find-TrayButton([string]$Pattern) {
             [Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
         foreach ($surface in $surfaces) {
             try {
-                if ($surface.Current.IsOffscreen) { continue }
+                $surfaceInfo = $surface.Current
+                if ($surfaceInfo.IsOffscreen) { continue }
+                $surfaceWindow = [IntPtr]::new($surfaceInfo.NativeWindowHandle)
                 foreach ($button in $surface.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons)) {
                     $info = $button.Current
                     if ($info.IsOffscreen -or "$($info.AutomationId)|$($info.Name)" -notmatch $Pattern) { continue }
@@ -142,7 +144,8 @@ function Find-TrayButton([string]$Pattern) {
                         $x = [int]($bounds.Left + $bounds.Width / 2)
                         $y = [int]($bounds.Top + $bounds.Height / 2)
                         # Explorer can still expose the overflow icon through UIA after closing the flyout.
-                        if ([RedlightAcceptance.Native]::IsProcessAtPoint($explorer.Id, $x, $y)) {
+                        if ([RedlightAcceptance.Native]::IsProcessAtPoint($explorer.Id, $x, $y) -and
+                            ($surfaceWindow -eq [IntPtr]::Zero -or [RedlightAcceptance.Native]::IsSameRootAtPoint($surfaceWindow, $x, $y))) {
                             return [pscustomobject]@{ pid = $explorer.Id; name = $info.Name; id = $info.AutomationId;
                                 bounds = $bounds; docked = [RedlightAcceptance.Native]::IsTaskbarAtPoint($x, $y) }
                         }
