@@ -210,7 +210,9 @@ if (-not $BuildDirectory) {
 $buildRoot = (New-Item -ItemType Directory -Force -Path $BuildDirectory).FullName
 
 $os = Get-CimInstance Win32_OperatingSystem
-$featureVersion = Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' DisplayVersion -ErrorAction SilentlyContinue
+$windowsVersionKey = Get-Item -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+try { $featureVersion = $windowsVersionKey.GetValue('DisplayVersion', $null) }
+finally { $windowsVersionKey.Dispose() }
 $hostDescription = "$($os.Caption) $featureVersion (build $($os.BuildNumber), $Architecture)"
 Write-Host $hostDescription
 if ($env:GITHUB_STEP_SUMMARY) {

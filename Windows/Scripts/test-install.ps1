@@ -100,10 +100,10 @@ function Wait-Window([Diagnostics.Process]$Process) {
     throw 'The Redlight shell did not open its window.'
 }
 
-function Get-OptionalRegistryValue([string]$Path) {
+function Get-OptionalRegistryValue([string]$Path, [string]$Name = 'Redlight') {
     if (Test-Path -LiteralPath $Path) {
         $key = Get-Item -LiteralPath $Path
-        try { return ,($key.GetValue('Redlight', $null)) }
+        try { return ,($key.GetValue($Name, $null)) }
         finally { $key.Dispose() }
     }
 }
@@ -132,7 +132,7 @@ try {
         Assert-True ($parent.PSIsContainer -and -not $redirected) 'The per-user Programs folder is redirected.'
     }
     Assert-True (-not (Get-OptionalRegistryValue $runKey)) 'A Redlight launch-at-login registration already exists.'
-    Assert-True (-not (Get-ItemPropertyValue -Path $runKey -Name $recoveryRunName -ErrorAction SilentlyContinue)) 'A Redlight recovery entry already exists.'
+    Assert-True ($null -eq (Get-OptionalRegistryValue $runKey $recoveryRunName)) 'A Redlight recovery entry already exists.'
     $existingApproval = Get-OptionalRegistryValue $approvalKey
     Assert-True ($null -eq $existingApproval) 'A Redlight launch-at-login approval already exists.'
     $competitors = @(Get-Process -Name Redlight.Host, RedlightShell -ErrorAction SilentlyContinue |
@@ -262,7 +262,7 @@ try {
     Assert-True ((Test-Path -LiteralPath $cli) -and -not (Test-Path -LiteralPath $backup)) 'Setup did not recover an interrupted upgrade.'
     Assert-True (-not (Test-Path -LiteralPath $stage)) 'Setup did not recover an abandoned staging directory.'
     Assert-True (-not (Test-Path -LiteralPath $recoveryLauncher)) 'Successful setup retained an upgrade recovery launcher.'
-    Assert-True (-not (Get-ItemPropertyValue -Path $runKey -Name $recoveryRunName -ErrorAction SilentlyContinue)) 'Successful setup retained an upgrade recovery entry.'
+    Assert-True ($null -eq (Get-OptionalRegistryValue $runKey $recoveryRunName)) 'Successful setup retained an upgrade recovery entry.'
     $results.protectedUnownedFiles = $true
     $results.recoveredInterruptedUpgrade = $true
     Assert-True ((Get-OptionalRegistryValue $runKey) -eq $hostCommand) 'Upgrade lost the login preference.'
@@ -354,7 +354,7 @@ try {
     & $recoveryLauncher -RecoveryOnly
     Assert-True ((Test-Path -LiteralPath $cli) -and -not (Test-Path -LiteralPath $backup)) 'Login recovery did not restore the previous install.'
     Assert-True (-not (Test-Path -LiteralPath $recoveryLauncher)) 'Login recovery retained its launcher.'
-    Assert-True (-not (Get-ItemPropertyValue -Path $runKey -Name $recoveryRunName -ErrorAction SilentlyContinue)) 'Login recovery did not remove its startup registration.'
+    Assert-True ($null -eq (Get-OptionalRegistryValue $runKey $recoveryRunName)) 'Login recovery did not remove its startup registration.'
     Assert-True (-not (Get-OptionalRegistryValue $runKey)) 'Login recovery ignored the previous launch-at-login preference.'
     $recoveredProcesses = @(Get-Process -Name Redlight.Host -ErrorAction SilentlyContinue |
         Where-Object { $_.SessionId -eq $session -and $_.Path -eq $hostExe })

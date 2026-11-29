@@ -842,10 +842,15 @@ function Restore-Appearance {
 function Remember-Appearance($Status) {
     $script:restoreAppearance = $Status.appearance
     $originalTheme.Clear()
-    foreach ($name in $themeNames) {
-        $value = Get-ItemPropertyValue -LiteralPath $themePath -Name $name -ErrorAction SilentlyContinue
-        if ($null -ne $value) { $originalTheme[$name] = $value }
+    if (-not (Test-Path -LiteralPath $themePath)) { return }
+    $themeKey = Get-Item -LiteralPath $themePath
+    try {
+        foreach ($name in $themeNames) {
+            $value = $themeKey.GetValue($name, $null)
+            if ($null -ne $value) { $originalTheme[$name] = $value }
+        }
     }
+    finally { $themeKey.Dispose() }
 }
 
 $exe = (Resolve-Path -LiteralPath $Executable).ProviderPath
