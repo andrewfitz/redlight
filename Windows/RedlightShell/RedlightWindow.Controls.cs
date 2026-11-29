@@ -176,21 +176,14 @@ internal sealed partial class RedlightWindow
         EmberControls.Column(row, detail, 1);
 
         var invert = new ToggleButton { Content = "Invert" };
-        EmberControls.Style(invert, palette, $"DisplayInvert-{display.Number}", $"Invert colors on {display.Name}");
+        EmberControls.Style(invert, palette, $"DisplayInvert-{display.Number}", $"Invert colors on {display.Name}",
+            background: palette.Band, toggleBrushes: new(palette.ActionFill, palette.ActionInk, palette.Band, palette.Band));
         invert.FontSize = 11.5;
         invert.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
         invert.Padding = new Thickness(7, 0, 7, 0);
         invert.MinHeight = 24;
         invert.MinWidth = 24;
         invert.CornerRadius = new CornerRadius(10);
-        foreach (var state in new[] { "", "PointerOver", "Pressed", "Disabled" })
-        {
-            EmberControls.SetButtonBrush(invert, $"ToggleButtonBackgroundChecked{state}",
-                state == "Disabled" ? palette.Band : palette.ActionFill);
-            EmberControls.SetButtonBrush(invert, $"ToggleButtonForegroundChecked{state}",
-                state == "Disabled" ? palette.Disabled : palette.ActionInk);
-            EmberControls.SetButtonBrush(invert, $"ToggleButtonBackground{state}", palette.Band);
-        }
         bool Saved(string field)
         {
             var list = Get(status, "displays");

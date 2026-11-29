@@ -275,7 +275,11 @@ internal static class EmberControls
         return control;
     }
 
-    public static void Style(ButtonBase button, EmberPalette palette, string id, string name, Brush? background = null)
+    internal sealed record ToggleStateBrushes(Brush CheckedBackground, Brush CheckedForeground,
+        Brush? Background = null, Brush? DisabledCheckedBackground = null);
+
+    public static void Style(ButtonBase button, EmberPalette palette, string id, string name, Brush? background = null,
+        ToggleStateBrushes? toggleBrushes = null)
     {
         button.Background = background ?? palette.Surface;
         button.Foreground = palette.Text;
@@ -286,37 +290,35 @@ internal static class EmberControls
         button.FontFamily = Rounded;
         button.FontSize = 13;
         button.MinHeight = 28;
-        var prefix = button is ToggleButton and not RadioButton ? "ToggleButton" :
+        bool toggle = button is ToggleButton and not RadioButton;
+        var prefix = toggle ? "ToggleButton" :
             button is RadioButton ? "RadioButton" : "Button";
+        if (toggle && toggleBrushes is not null)
+        {
+            if (toggleBrushes.Background is { } uncheckedBackground)
+                button.Resources["ToggleButtonBackground"] = uncheckedBackground;
+            button.Resources["ToggleButtonBackgroundChecked"] = toggleBrushes.CheckedBackground;
+            button.Resources["ToggleButtonForegroundChecked"] = toggleBrushes.CheckedForeground;
+        }
         foreach (var state in new[] { "PointerOver", "Pressed", "Disabled" })
         {
             bool disabled = state == "Disabled";
-            button.Resources[$"{prefix}Background{state}"] = disabled ? button.Background :
-                state == "Pressed" ? palette.Strong : palette.Raised;
+            button.Resources[$"{prefix}Background{state}"] = (toggle ? toggleBrushes?.Background : null) ??
+                (disabled ? button.Background : state == "Pressed" ? palette.Strong : palette.Raised);
             button.Resources[$"{prefix}Foreground{state}"] = disabled ? palette.Disabled : palette.Text;
             button.Resources[$"{prefix}BorderBrush{state}"] = palette.ControlOutline;
-            if (button is ToggleButton and not RadioButton)
+            if (toggle)
             {
-                button.Resources[$"{prefix}BackgroundChecked{state}"] = disabled ? palette.Surface : palette.ActionFill;
-                button.Resources[$"{prefix}ForegroundChecked{state}"] = disabled ? palette.Disabled : palette.ActionInk;
+                button.Resources[$"{prefix}BackgroundChecked{state}"] = disabled
+                    ? toggleBrushes?.DisabledCheckedBackground ?? palette.Surface
+                    : toggleBrushes?.CheckedBackground ?? palette.ActionFill;
+                button.Resources[$"{prefix}ForegroundChecked{state}"] = disabled ? palette.Disabled :
+                    toggleBrushes?.CheckedForeground ?? palette.ActionInk;
                 button.Resources[$"{prefix}BorderBrushChecked{state}"] = palette.ControlOutline;
             }
         }
         AutomationProperties.SetAutomationId(button, id);
         AutomationProperties.SetName(button, name);
-    }
-
-    internal static void SetButtonBrush(ButtonBase button, string key, Brush brush)
-    {
-        var resources = button.Resources;
-        if (resources.TryGetValue(key, out var previous))
-        {
-            if (ReferenceEquals(previous, brush))
-                return;
-            // WinUI rejects replacing an existing resource through its IMap indexer.
-            resources.Remove(key);
-        }
-        resources.Add(key, brush);
     }
 
     public static bool SetLiveText(TextBlock label, string text)

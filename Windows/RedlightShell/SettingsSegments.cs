@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
 
 namespace RedlightShell;
 
@@ -9,6 +10,8 @@ internal sealed class SettingsSegments : Grid
 {
     private readonly EmberPalette palette;
     private readonly ToggleButton[] buttons;
+    private readonly SolidColorBrush checkedBackground = new();
+    private readonly SolidColorBrush checkedForeground = new();
     private int selectedIndex;
     private bool updating;
 
@@ -34,7 +37,8 @@ internal sealed class SettingsSegments : Grid
                 HorizontalContentAlignment = HorizontalAlignment.Center,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             };
-            EmberControls.Style(button, palette, $"{id}-{index}", option.Name);
+            EmberControls.Style(button, palette, $"{id}-{index}", option.Name,
+                toggleBrushes: new(checkedBackground, checkedForeground));
             button.Padding = new Thickness(0);
             button.MinHeight = height;
             button.CornerRadius = new CornerRadius(radius - 2);
@@ -59,21 +63,21 @@ internal sealed class SettingsSegments : Grid
     public void Select(int index)
     {
         selectedIndex = index;
+        checkedBackground.Color = (palette.HighContrast ? palette.Accent : palette.Raised).Color;
+        checkedForeground.Color = (palette.HighContrast ? palette.AccentInk : palette.Text).Color;
         updating = true;
-        for (var position = 0; position < buttons.Length; position++)
+        try
         {
-            var button = buttons[position];
-            var selected = index == position;
-            button.IsChecked = selected;
-            button.Background = selected ? palette.HighContrast ? palette.Accent : palette.Raised : palette.Strong;
-            button.Foreground = selected ? palette.HighContrast ? palette.AccentInk : palette.Text : palette.Muted;
-            foreach (var state in new[] { "", "PointerOver", "Pressed" })
+            for (var position = 0; position < buttons.Length; position++)
             {
-                EmberControls.SetButtonBrush(button, $"ToggleButtonBackgroundChecked{state}", button.Background);
-                EmberControls.SetButtonBrush(button, $"ToggleButtonForegroundChecked{state}", button.Foreground);
+                var button = buttons[position];
+                var selected = index == position;
+                button.IsChecked = selected;
+                button.Background = selected ? checkedBackground : palette.Strong;
+                button.Foreground = selected ? checkedForeground : palette.Muted;
             }
         }
-        updating = false;
+        finally { updating = false; }
     }
 
     public void SetEnabled(bool enabled)

@@ -139,7 +139,7 @@ internal sealed partial class SettingsPage : StackPanel
                 _ => Fingerprint(status, "bedtime", "wake", "effectiveWake", "learning", "login", "latitude", "longitude",
                     "effectiveLocation", "locationSource", "deviceLocationEnabled", "deviceLocationCached", "updates", "kelvinSource"),
             };
-        var key = $"{section}:{status.ValueKind}:{view}";
+        var key = $"{section}:{status.ValueKind}:{palette.IsDark}:{palette.HighContrast}:{view}";
         if (lastView == key)
             return;
 
