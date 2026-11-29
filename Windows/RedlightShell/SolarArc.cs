@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -36,7 +37,7 @@ internal sealed class SolarArc : StackPanel
     private DateTimeOffset? bedtime;
     private double? currentElevation;
     private bool connected;
-    private string sampleSource = "";
+    private JsonElement sampleSource;
     private string? renderedTheme;
     private double lastWidth;
 
@@ -69,11 +70,10 @@ internal sealed class SolarArc : StackPanel
         this.connected = connected;
         var array = RedlightWindow.Get(status, "solarTimeline");
         bool hasSamples = array.ValueKind == JsonValueKind.Array;
-        var source = hasSamples ? array.GetRawText() : "";
-        bool changed = source != sampleSource;
-        if (changed)
+        var hadSamples = sampleSource.ValueKind == JsonValueKind.Array;
+        if (hasSamples != hadSamples || hasSamples && !JsonMarshal.GetRawUtf8Value(array)
+            .SequenceEqual(JsonMarshal.GetRawUtf8Value(sampleSource)))
         {
-            sampleSource = source;
             samples = hasSamples
                 ? array.EnumerateArray()
                     .Select(item => (Time: RedlightWindow.Timestamp(item, "at"),
@@ -86,6 +86,7 @@ internal sealed class SolarArc : StackPanel
                     .ToArray()
                 : [];
         }
+        sampleSource = hasSamples ? array : default;
         sunrise = DaylightCrossings(ApparentHorizon).FirstOrDefault(crossing => crossing.Rising)?.Time;
         sunset = DaylightCrossings(ApparentHorizon).LastOrDefault(crossing => !crossing.Rising)?.Time;
         rise.Text = sunrise is { } rising ? ClockText(rising) : "";
@@ -347,7 +348,7 @@ internal sealed class SolarArc : StackPanel
 
     private Color ContrastStroke(Color fill, Color tint, Color night)
     {
-        bool Visible(Color color) => Contrast(color, palette.Background.Color) >= 3 && Contrast(color, night) >= 3;
+        bool Visible(Color color) => EmberPalette.Contrast(color, palette.Background.Color) >= 3 && EmberPalette.Contrast(color, night) >= 3;
         Color Lift(Color from, Color toward)
         {
             if (Visible(from))
@@ -368,16 +369,6 @@ internal sealed class SolarArc : StackPanel
 
         var result = Lift(fill, tint);
         return !palette.IsDark && !Visible(result) ? Lift(result, palette.Text.Color) : result;
-    }
-
-    private static double Contrast(Color a, Color b)
-    {
-        static double Linear(double value) => value <= .04045 ? value / 12.92 : Math.Pow((value + .055) / 1.055, 2.4);
-        static double Luminance(Color color) =>
-            .2126 * Linear(color.R / 255d) + .7152 * Linear(color.G / 255d) + .0722 * Linear(color.B / 255d);
-        var first = Luminance(a) + .05;
-        var second = Luminance(b) + .05;
-        return Math.Max(first, second) / Math.Min(first, second);
     }
 
     private static PathGeometry Curve(Point[] points, double? horizon = null)

@@ -11,6 +11,7 @@ namespace RedlightShell;
 
 internal sealed class EmberPalette
 {
+    private Color? lastTint;
     public bool IsDark { get; private set; }
     public bool HighContrast { get; private set; }
     public SolidColorBrush Background { get; } = new();
@@ -38,8 +39,12 @@ internal sealed class EmberPalette
     {
         if (HighContrast)
             return;
-        Accent.Color = Tint(level);
-        ActionFill.Color = IsDark ? Lift(Accent.Color, Rgb(255, 226, 180),
+        var tint = Tint(level);
+        if (lastTint == tint)
+            return;
+        lastTint = tint;
+        Accent.Color = tint;
+        ActionFill.Color = IsDark ? Lift(tint, Rgb(255, 226, 180),
             fill => ContrastScore(Microsoft.UI.Colors.Black, fill) >= 4.6) : Rgb(35, 31, 28);
         ActionInk.Color = IsDark ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.White;
     }
@@ -54,8 +59,11 @@ internal sealed class EmberPalette
 
     public void Update(bool dark, double color, bool highContrast = false)
     {
+        bool themeChanged = IsDark != dark || HighContrast != highContrast;
         IsDark = dark;
         HighContrast = highContrast;
+        if (themeChanged)
+            lastTint = null;
         if (highContrast)
         {
             Background.Color = SystemColor(5); // COLOR_WINDOW
@@ -77,6 +85,12 @@ internal sealed class EmberPalette
             QuietSlider.Color = Text.Color;
             return;
         }
+        if (!themeChanged)
+        {
+            SetAccent(color);
+            return;
+        }
+
         Background.Color = dark ? Rgb(30, 27, 25) : Rgb(252, 250, 247);
         var wash = dark ? Rgb(255, 238, 224) : Rgb(70, 45, 20);
         Surface.Color = Blend(Background.Color, wash, dark ? 0.06 : 0.07);
@@ -172,20 +186,9 @@ internal sealed class EmberPalette
 
     private static double Ratio(double a, double b) => (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
 
-    private static double Linear(double value) =>
-        value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
+    private static double Luminance(Color color) => PaletteLuminance.Srgb(color.R, color.G, color.B);
 
-    private static double Luminance(Color color) =>
-        0.2126 * Linear(color.R / 255.0) + 0.7152 * Linear(color.G / 255.0) + 0.0722 * Linear(color.B / 255.0);
-
-    private static double LateLuminance(Color color)
-    {
-        // Late leaves only red and applies the preset's 7% white-point curve.
-        const double lateWhitepoint = 0.07;
-        var red = color.R / 255.0;
-        var rest = 1 - red;
-        return Linear(red * (lateWhitepoint + (1 - lateWhitepoint) * rest * rest)) / Linear(lateWhitepoint);
-    }
+    private static double LateLuminance(Color color) => PaletteLuminance.Late(color.R);
 
     private static Color Grey(Color color)
     {

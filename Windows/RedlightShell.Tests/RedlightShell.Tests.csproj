@@ -9,5 +9,6 @@
     <Compile Include="../RedlightShell/AppIconLayout.cs" Link="AppIconLayout.cs" />
     <Compile Include="../RedlightShell/AppRuleAmounts.cs" Link="AppRuleAmounts.cs" />
     <Compile Include="../RedlightShell/EmberSliderMath.cs" Link="EmberSliderMath.cs" />
+    <Compile Include="../RedlightShell/PaletteLuminance.cs" Link="PaletteLuminance.cs" />
   </ItemGroup>
 </Project>

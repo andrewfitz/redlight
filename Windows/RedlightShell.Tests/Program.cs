@@ -55,3 +55,22 @@ if (AppIconLayout.Fit(9, 194) != (9, 22) || AppIconLayout.Fit(9, 193) != (9, 11)
     || AppIconLayout.Fit(12, 200) != (12, 11) || AppIconLayout.Fit(13, 200) != (11, 11)
     || AppIconLayout.Fit(13, 282) != (13, 22))
     throw new InvalidOperationException("Folded app icons did not use the available width.");
+
+static double Linear(double value) =>
+    value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
+
+// Retain the exact luminance around the palette's contrast thresholds.
+for (int channel = 0; channel < 256; channel++)
+{
+    byte red = (byte)channel;
+    byte green = (byte)(255 - channel);
+    byte blue = (byte)((channel + 128) % 256);
+    Equal(PaletteLuminance.Srgb(red, green, blue),
+        0.2126 * Linear(red / 255.0) + 0.7152 * Linear(green / 255.0) + 0.0722 * Linear(blue / 255.0));
+    const double whitepoint = 0.07;
+    var encoded = red / 255.0;
+    var rest = 1 - encoded;
+    Equal(PaletteLuminance.Late(red),
+        Linear(encoded * (whitepoint + (1 - whitepoint) * rest * rest)) / Linear(whitepoint));
+}
+Console.WriteLine("Palette lookup matches the original luminance calculations.");
