@@ -52,6 +52,7 @@ internal static class RefreshScheduleTests
         ExpectDelay(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
         CheckFrames(Path.Combine(path, "fallback"), fast: false, expectedTicks: 7, minimumChanges: 6);
         CheckFrames(Path.Combine(path, "compositor"), fast: true, expectedTicks: 22, minimumChanges: 18);
+        CheckTrayAtFadeDeadline(Path.Combine(path, "tray-fade-deadline"));
 
         void ExpectDelay(TimeSpan expected, TimeSpan maximum)
         {
@@ -64,6 +65,34 @@ internal static class RefreshScheduleTests
         {
             Execute(engine, json);
         }
+    }
+
+    private static void CheckTrayAtFadeDeadline(string path)
+    {
+        var output = new CountingOutput(fast: true);
+        var clock = new ManualClock();
+        using var engine = new ProductEngine(path, output, clock: clock);
+        var cap = TimeSpan.FromSeconds(5);
+        engine.SetDisplays([new("desk", "Desk", true)]);
+        Execute(engine, """{"command":"master","value":"on"}""");
+        clock.Advance(TimeSpan.FromSeconds(1));
+        engine.Refresh();
+        Execute(engine, """{"command":"color","value":60}""");
+        Execute(engine, """{"command":"peek","value":"on"}""");
+
+        clock.Advance(TimeSpan.FromMilliseconds(149));
+        engine.Refresh();
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        if (engine.NextRefreshDelay(cap) != TimeSpan.FromMilliseconds(1) || !output.Effects[0].Enabled)
+            throw new Exception("The test did not reach an unapplied fade endpoint.");
+
+        var tray = engine.TrayStatus();
+        if (!tray.ShowsTint || engine.NextRefreshDelay(cap) != TimeSpan.FromMilliseconds(1))
+            throw new Exception("Reading the tray at the deadline must preserve the final frame and report the current output.");
+
+        engine.Refresh();
+        if (output.Effects[0].Enabled || engine.TrayStatus().ShowsTint)
+            throw new Exception("The final fade-out frame must restore the desktop and update the tray.");
     }
 
     private static void CheckFrames(string path, bool fast, int expectedTicks, int minimumChanges)

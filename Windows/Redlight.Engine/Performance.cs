@@ -57,12 +57,13 @@ public sealed partial class ProductEngine
     {
         lock (gate)
         {
-            var active = Enabled ? ActiveRule : null;
-            // Like the status item on Mac, keep counting the tint through its fade-out
-            // and show the effective color target, including the current app's rule.
-            var visible = Render(clock.GetTimestamp());
-            return (visible.Any(effect => effect.Enabled), visible.Any(effect => effect.Inverted),
-                GetLevels().Target.Color, StatusLine(active is null ? null : foreground?.Name, active));
+            var rule = ActiveRule;
+            var active = Enabled ? rule : null;
+            // Show the last applied frame through fade-out. Only refresh advances the
+            // fade, so reading the tray cannot consume an unapplied final frame.
+            return (Array.Exists(lastApplied, static effect => effect.Enabled),
+                Array.Exists(lastApplied, static effect => effect.Inverted), GetLevels(rule).Target.Color,
+                StatusLine(active is null ? null : foreground?.Name, active));
         }
     }
 
