@@ -3,7 +3,7 @@
 param(
     [string]$ProductZip,
 
-    [ValidateSet('Default', 'MonitorCompositor', 'GpuTint')]
+    [ValidateSet('Default', 'MonitorCompositor', 'GpuTint', 'Layered')]
     [string]$Backend = 'Default',
 
     [string]$EvidenceRoot = (Join-Path $env:LOCALAPPDATA 'Redlight-Physical-Evidence')
@@ -81,6 +81,9 @@ try {
     if ($Backend -eq 'GpuTint') {
         $env:REDLIGHT_WINDOWS_GPU_TINT = '1'
         $tintChecks.ExpectedTintBackend = 'DirectComposition'
+    } elseif ($Backend -eq 'Layered') {
+        $env:REDLIGHT_WINDOWS_GPU_TINT = '0'
+        $tintChecks.ExpectedTintBackend = 'Layered'
     }
     Expand-Archive -LiteralPath $archive.FullName -DestinationPath $stage
     $shell = Join-Path (Join-Path $stage $archive.BaseName) 'RedlightShell.exe'

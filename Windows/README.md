@@ -61,13 +61,13 @@ The command works with Redlight closed. If the engine is running, it shuts down 
 | Feature | Windows implementation and limits |
 | --- | --- |
 | Per-display controls | The host enumerates active displays and reports which Windows backend it can use for each one. A mirrored output may share a single source with another display. |
-| Color and white point | The default per-display layered window approximates warmth and dimming. An optional SDR gamma-ramp path uses the Mac tone curve and checks ownership before restoring calibration. Drivers can reject ramp updates. |
+| Color and white point | The per-display DirectComposition tint and layered fallback approximate warmth and dimming. An optional SDR gamma-ramp path uses the Mac tone curve and checks ownership before restoring calibration. Drivers can reject ramp updates. |
 | Saturation and invert | Available on eligible native color-transform paths. Settings reports the active output path and its capabilities. The optional desktop-wide transform requires all active displays to use the same settings. |
 | Kelvin | Uses a supported Windows color profile or usable SDR display chromaticities. Generic virtual displays can lack enough information for a Kelvin reading. Percent controls remain available. |
 | HDR and capture | An SDR VM can test digital output and restoration. HDR tone mapping, exclusive fullscreen, protected content, physical panel appearance, and which capture apps include the tint depend on the active graphics path. The Mac guarantee for screenshots and recordings is specific to macOS. |
 | Platform integration | Windows provides its own notification icon, Windows global hotkeys, executable-based foreground app rules, per-user startup, CLI, and update checks. Sidecar, Siri, Apple Shortcuts, Control Center and Sparkle belong to the Mac build. |
 
-Redlight uses the per-display compositor automatically for saturation and inversion on eligible native SDR displays. Ordinary color and whitepoint adjustments use the layered tint by default. Under **Settings → Advanced display output**, you can always use the compositor on supported displays, use layered tint only, or restore automatic compositor use. New profiles on Windows 10 version 2004 and later hide both the layered tint and compositor filter from supported captures by default. Existing profiles keep their capture preference. Turn off **Hide the display filter from supported captures** to include the filter. Windows can reject a capture preference. In that case the filter keeps running and the display report explains the failure. Capture apps, hardware gamma, HDR and exclusive fullscreen can use different output paths.
+Redlight uses the per-display compositor automatically for saturation and inversion on eligible native SDR displays. Ordinary color and whitepoint adjustments use DirectComposition on eligible local SDR displays with a hardware device and fall back to the layered tint when needed. Under **Settings → Advanced display output**, you can always use the compositor on supported displays, use layered tint only, or restore automatic compositor use. New profiles on Windows 10 version 2004 and later hide the tint and compositor filter from supported captures by default. Existing profiles keep their capture preference. Turn off **Hide the display filter from supported captures** to include the filter. Windows can reject a capture preference. In that case the filter keeps running and the display report explains the failure. Capture apps, hardware gamma, HDR and exclusive fullscreen can use different output paths.
 
 ### Tested configurations for 2.0.0
 
@@ -100,17 +100,16 @@ Replace the example executable path with the path to the packaged shell. The bui
 
 The interactive suite opens the popup by clicking the Redlight icon in Explorer. Pin Redlight in **Taskbar settings → Other system tray icons**, then add `-RequireTrayToggle` to require coverage of a second click while the popup is open. Add `-TrayScreenshotDirectory D:\RedlightBuild\tray` to capture the same controls in light and dark appearance with the filter off.
 
-For a focused retained GPU tint check, enable the experimental presenter and select the expected backend. The focused check samples swatches, clicks the tray and an overlapping topmost window, toggles capture exclusion, switches the output preference, and verifies desktop restoration after terminating the active host. Use `-ExpectedTintBackend Layered` for the baseline or to verify fallback on a desktop without a usable hardware D3D11 adapter.
+Automatic output selects the DirectComposition tint on an eligible local SDR desktop with a usable hardware D3D11 adapter. To verify the selection, run the focused suite with the expected backend. The suite samples swatches, clicks the tray and an overlapping topmost window, toggles capture exclusion, switches the output preference, and verifies desktop restoration after terminating the active host. Use `-ExpectedTintBackend Layered` to verify fallback. Set `REDLIGHT_WINDOWS_GPU_TINT=0` to select the layered tint for a baseline comparison.
 
 ```powershell
-$env:REDLIGHT_WINDOWS_GPU_TINT = '1'
 powershell.exe -NoProfile -STA -File Windows/Scripts/test-product.ps1 -Executable D:\RedlightBuild\package\RedlightShell.exe -Architecture ARM64 -ExpectedTintBackend DirectComposition -TrayFilterOnly -EvidencePath D:\RedlightBuild\gpu-tint.json
-Remove-Item Env:REDLIGHT_WINDOWS_GPU_TINT
 ```
 
-On an unlocked Windows test desktop, the output test project can exercise the same presenter through WARP and separately simulate a hardware device creation failure. WARP is injected by the test assembly. The packaged app uses a hardware device for DirectComposition tint.
+On an unlocked Windows test desktop, the output test project can exercise the presenter on hardware, through WARP, or with simulated hardware device creation failure. Both GPU checks require a separate topmost process to receive a real mouse click through the tint. WARP is injected by the test assembly. The packaged app uses a hardware device for DirectComposition tint.
 
 ```powershell
+dotnet run --project Windows/Redlight.Output.Tests -- --gpu-tint-hardware --capture-exclusion
 dotnet run --project Windows/Redlight.Output.Tests -- --gpu-tint-warp --capture-exclusion
 dotnet run --project Windows/Redlight.Output.Tests -- --gpu-tint-unavailable --capture-exclusion
 ```

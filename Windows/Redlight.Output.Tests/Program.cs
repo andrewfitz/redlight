@@ -58,13 +58,14 @@ Console.WriteLine($"10,201 tint mappings verified in {clock.Elapsed.TotalMillise
 
 bool gpuTintWarp = args.Contains("--gpu-tint-warp", StringComparer.Ordinal);
 bool gpuTintUnavailable = args.Contains("--gpu-tint-unavailable", StringComparer.Ordinal);
-if (args.Contains("--live", StringComparer.Ordinal) || gpuTintWarp || gpuTintUnavailable)
+bool gpuTintHardware = args.Contains("--gpu-tint-hardware", StringComparer.Ordinal);
+if (args.Contains("--live", StringComparer.Ordinal) || gpuTintWarp || gpuTintUnavailable || gpuTintHardware)
 {
     if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
         throw new PlatformNotSupportedException("The live check requires a Windows desktop.");
     LiveOutputChecks.Run(args.Contains("--compositor", StringComparer.Ordinal),
         args.Contains("--capture-exclusion", StringComparer.Ordinal),
-        args.Contains("--multi-monitor", StringComparer.Ordinal), gpuTintWarp, gpuTintUnavailable);
+        args.Contains("--multi-monitor", StringComparer.Ordinal), gpuTintWarp, gpuTintUnavailable, gpuTintHardware);
 }
 
 static int WhitePatch(OverlayTint tint, int channel)

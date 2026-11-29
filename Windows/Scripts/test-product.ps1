@@ -737,7 +737,7 @@ function Test-RetainedTint([string]$Backend, [bool]$SupportsCompositor, $Report)
     } else {
         $Report.explicitCompositorSkipped = 'The primary display did not expose per-display compositor capabilities.'
     }
-    if ($Backend -eq 'DirectComposition tint overlay') {
+    if ($Backend -eq $gpuTintBackend) {
         Invoke-Control (Wait-Control $popup 'UseLayeredTintOnly')
         $layered = Wait-TintBackend $layeredBackend $false
         Assert-Equal $layered.outputPreferences.useMonitorCompositor $false 'Layered-only preference'
@@ -819,7 +819,11 @@ Assert-True ($competing.Count -eq 0) 'Exit any existing Redlight host and shell 
 
 $windows = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $layeredBackend = 'Win32 layered overlay'
-$automaticTintBackend = if ($ExpectedTintBackend -eq 'DirectComposition') { 'DirectComposition tint overlay' } else { $layeredBackend }
+$gpuTintBackend = 'DirectComposition tint overlay'
+$automaticTintBackend = switch ($ExpectedTintBackend) {
+    'DirectComposition' { $gpuTintBackend }
+    'Layered' { $layeredBackend }
+}
 $results = [ordered]@{
     passed = $false
     windows = $windows.DisplayVersion
@@ -1041,6 +1045,10 @@ try {
         Assert-Equal $primaryOutput.backend $automaticTintBackend 'Requested retained tint backend'
     }
     if ($RequireAutomaticCompositor) {
+        if (!$automaticTintBackend) {
+            Assert-True ($primaryOutput.backend -in @($layeredBackend, $gpuTintBackend)) 'Expected an automatic retained tint backend.'
+            $automaticTintBackend = $primaryOutput.backend
+        }
         Assert-Equal $primaryOutput.backend $automaticTintBackend 'Automatic tint backend'
         Assert-True ($primaryOutput.supportsSaturation -and $primaryOutput.supportsInvert) 'Automatic tint lost the on-demand controls.'
     }
@@ -1087,7 +1095,7 @@ try {
     if ($ExpectedTintBackend) {
         $results.capture.retainedTint = [ordered]@{
             expectedBackend = $automaticTintBackend
-            optIn = $env:REDLIGHT_WINDOWS_GPU_TINT -eq '1'
+            presenterOverride = $env:REDLIGHT_WINDOWS_GPU_TINT
             forcedLayered = $env:REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY -eq '1'
         }
         Assert-True (!$results.capture.gammaChanged) 'The retained tint must leave the system gamma ramp unchanged.'

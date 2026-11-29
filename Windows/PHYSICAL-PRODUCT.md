@@ -20,10 +20,16 @@ To test the experimental per-display compositor on this machine, run a separate 
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -Backend MonitorCompositor
 ```
 
-To qualify the experimental retained GPU tint with a package that supports it, run a separate `GpuTint` pass. This pass requires the DirectComposition backend and checks the desktop swatches, physical clicks through the tint, tray stacking, capture exclusion and switching to and from the per-display compositor.
+The default pass records the backend selected by the packaged app. To require the retained GPU tint, run a separate `GpuTint` pass. This pass requires the DirectComposition backend and checks the desktop swatches, physical clicks through the tint, tray stacking, capture exclusion and switching between backends.
 
 ```powershell
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -Backend GpuTint
+```
+
+Run the layered tint pass with the same package, monitor, and desktop settings to compare the same CPU and GPU counter phases. This pass disables DirectComposition tint and leaves the per-display compositor available for saturation and inversion.
+
+```powershell
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -Backend Layered
 ```
 
 The terminal prints the run folder under `%LOCALAPPDATA%\Redlight-Physical-Evidence`. The printed `Redlight-results-…zip` bundles `inventory.json`, `product.json` and any failure report. These records include local display and process details. The run retains the extracted package under `package` so a cleanup failure leaves the exact binaries available. After the test has quit, you can omit that subfolder when sharing evidence. Add a text file with the monitor details and what you saw before, during and after the run. If the desktop looks wrong after a failure, keep the evidence, open Redlight from its tray icon and choose **Quit** in Settings, and restart Windows if the effect remains. Confirm the baseline before retrying.

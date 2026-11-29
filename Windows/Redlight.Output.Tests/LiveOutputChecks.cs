@@ -10,20 +10,21 @@ using static Redlight.Output.NativeMethods;
 internal static class LiveOutputChecks
 {
     internal static void Run(bool useCompositor, bool testCaptureExclusion, bool testMultipleDisplays,
-        bool gpuTintWarp, bool gpuTintUnavailable)
+        bool gpuTintWarp, bool gpuTintUnavailable, bool gpuTintHardware)
     {
-        bool testGpuTint = gpuTintWarp || gpuTintUnavailable;
-        Require(!(gpuTintWarp && gpuTintUnavailable) && !(useCompositor && testGpuTint),
+        bool injectGpuTint = gpuTintWarp || gpuTintUnavailable;
+        bool expectGpuTint = gpuTintWarp || gpuTintHardware;
+        Require(new[] { useCompositor, gpuTintWarp, gpuTintUnavailable, gpuTintHardware }.Count(value => value) <= 1,
             "Select one output backend for each run.");
         int presenterAttempts = 0;
-        Func<DirectCompositionTint>? createTestTint = testGpuTint ? () =>
+        Func<DirectCompositionTint>? createTestTint = injectGpuTint ? () =>
         {
             presenterAttempts++;
             if (gpuTintUnavailable)
                 throw new COMException("Simulated hardware device unavailable.", unchecked((int)0x887A0004));
             return new DirectCompositionTint(useWarp: true);
         } : null;
-        bool? compositorPreference = testGpuTint ? null : useCompositor;
+        bool? compositorPreference = injectGpuTint || gpuTintHardware ? null : useCompositor;
         using var swatch = new DesktopSwatch();
         Require(swatch.WaitFor(pixel => pixel == 0xffffff) == 0xffffff, "The baseline white patch was obscured.");
         using var output = new WindowsDisplayOutput(preferSdrGamma: false, allowDesktopColorTransform: false,
@@ -37,10 +38,10 @@ internal static class LiveOutputChecks
         var activeReports = output.GetReports();
         var report = activeReports.Single(entry => entry.Key == screen.Key);
         Require(report.State == "active", report.Detail);
-        string expectedBackend = gpuTintWarp ? WindowsDisplayOutput.GpuTintBackend
+        string expectedBackend = expectGpuTint ? WindowsDisplayOutput.GpuTintBackend
             : useCompositor ? "Windows per-display compositor" : "Win32 layered overlay";
         Require(report.Backend == expectedBackend, $"Expected {expectedBackend}. Actual backend: {report.Backend}. {report.Detail}");
-        if (testGpuTint)
+        if (injectGpuTint)
             Require(presenterAttempts == 1, "Expected one GPU presenter creation attempt before first output.");
         if (gpuTintUnavailable)
             Require(report.Detail.Contains("DirectComposition tint fallback", StringComparison.Ordinal),
@@ -77,10 +78,10 @@ internal static class LiveOutputChecks
         }
         swatch.WaitFor(pixel => Matches(pixel, 0xffffff));
         Console.WriteLine("A newly shown topmost window stayed filtered without changing foreground focus.");
-        if (gpuTintWarp)
+        if (expectGpuTint)
             VerifyCrossProcessClick(swatch, tint);
 
-        if (testGpuTint)
+        if (injectGpuTint || gpuTintHardware)
         {
             var changedEffect = active[0] with { Color = 55 };
             var changedTint = OverlayTint.For(changedEffect);
@@ -97,11 +98,12 @@ internal static class LiveOutputChecks
             }
             Require(output.GetReports().Single(entry => entry.Key == screen.Key).Backend == expectedBackend,
                 "Changing tint color and opacity unexpectedly changed the output backend.");
-            Require(presenterAttempts == 1, "Changing tint color and opacity recreated or retried the GPU presenter.");
+            if (injectGpuTint)
+                Require(presenterAttempts == 1, "Changing tint color and opacity recreated or retried the GPU presenter.");
             output.Apply(active);
             swatch.WaitFor(pixel => Matches(pixel, 0xffffff));
             activeReports = output.GetReports();
-            Console.WriteLine($"{expectedBackend} updated the tint to {Rgb(updated)} without recreating its presenter.");
+            Console.WriteLine($"{expectedBackend} updated the tint to {Rgb(updated)} and preserved the output backend.");
         }
 
         var clock = Stopwatch.StartNew();
@@ -157,12 +159,12 @@ internal static class LiveOutputChecks
         output.SetDesktopAvailable(true);
         Require(output.GetReports().Single(entry => entry.Key == screen.Key).State == "active",
             "Returning to the desktop did not restore the effect.");
-        nint gpuWindow = gpuTintWarp ? swatch.WaitForFilterAbove("Redlight display tint", Environment.ProcessId) : 0;
+        nint gpuWindow = expectGpuTint ? swatch.WaitForFilterAbove("Redlight display tint", Environment.ProcessId) : 0;
         output.Dispose();
         output.Dispose();
         Require(output.ShutdownError is null && output.GetReports().Count == 0,
             "Disposal left output state or a cleanup error.");
-        if (gpuTintWarp)
+        if (expectGpuTint)
             Require(!DesktopSwatch.IsWindow(gpuWindow), "Disposal left the GPU tint window alive.");
         swatch.WaitFor(pixel => pixel == 0xffffff);
         try
