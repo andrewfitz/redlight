@@ -962,13 +962,21 @@ internal sealed partial class RedlightWindow : Window
             if (!other.IsEnabled)
                 return;
             args.Handled = true;
-            other.Focus(FocusState.Keyboard);
-            other.IsChecked = true;
+            SelectRadioWithKeyboard(button, other);
         };
         ToolTipService.SetToolTip(button, automaticMode ? "Adjust color and white point with the sun" : "Set color and white point manually");
         button.MinHeight = 0;
         var view = new Grid { MinHeight = 24, Children = { value, outline, button } };
         return new ModeSegment(button, view, value);
+    }
+
+    private static void SelectRadioWithKeyboard(RadioButton current, RadioButton next)
+    {
+        // WinUI cannot move keyboard focus to the inactive radio until it is a tab stop.
+        next.IsTabStop = true;
+        if (next.Focus(FocusState.Keyboard))
+            current.IsTabStop = false;
+        next.IsChecked = true;
     }
 
     private async Task RequestAutoLocation()

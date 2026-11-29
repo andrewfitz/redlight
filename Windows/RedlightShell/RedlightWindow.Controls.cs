@@ -337,8 +337,7 @@ internal sealed partial class RedlightWindow
             args.Handled = true;
             int index = presetButtons.FindIndex(preset => preset.Choice == choice);
             var next = presetButtons[(index + direction + presetButtons.Count) % presetButtons.Count];
-            next.Choice.Focus(FocusState.Keyboard);
-            next.Choice.IsChecked = true;
+            SelectRadioWithKeyboard(choice, next.Choice);
         };
         presets.ColumnDefinitions.Add(new ColumnDefinition());
         EmberControls.Column(presets, host, presets.ColumnDefinitions.Count - 1);
