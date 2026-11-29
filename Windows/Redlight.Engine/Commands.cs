@@ -27,13 +27,14 @@ public sealed partial class ProductEngine
                 {
                     if (args.Value.ValueKind == JsonValueKind.Null)
                         saturationPreview = null;
-                    else if (!settings.SaturationEnabled && output.Capabilities.Saturation)
+                    else if (!settings.SaturationEnabled && SupportsSaturation)
                         saturationPreview = new(clock.GetTimestamp(), Whole(Percent(args.Value)));
                     RefreshCore();
                     return new(true);
                 }
                 if (command == "limitPreview")
                 {
+                    var previousPreview = limitPreview?.Channel;
                     if (args.Value.ValueKind is JsonValueKind.Null)
                     {
                         if (limitPreview is null)
@@ -48,19 +49,16 @@ public sealed partial class ProductEngine
                             return new(true);
                         limitPreview = new(clock.GetTimestamp(), channel, value);
                     }
-                    fade = null;
-                    RefreshCore();
+                    RefreshCore(immediate: ChannelMask(limitPreview?.Channel ?? previousPreview));
                     return new(true);
                 }
-                if (limitPreview is not null)
-                {
-                    limitPreview = null;
-                    fade = null;
-                }
+                var previewChannel = limitPreview?.Channel;
+                limitPreview = null;
+                var wasPauseRule = ActiveRule?.Kind == "pause";
                 plannedSample = null;
                 plannedLearning = null;
                 var (candidate, transition) = Plan(command, args);
-                if (!TrySave(candidate))
+                if (!TryCommitSettings(candidate))
                 {
                     peek = formerPeek;
                     shortcutPeek = formerShortcutPeek;
@@ -75,25 +73,43 @@ public sealed partial class ProductEngine
                 if (plannedLearning is { } learnedStatus)
                     learningStatus = learnedStatus;
                 var settingsChanged = candidate != formerSettings;
+                var levelNudge = command is "color" or "colorKelvin" or "whitepoint" or "step" or "shortcutStep";
                 if (command == "location" && settingsChanged)
                     InvalidateAuto(resetSunrise: true);
-                else if (candidate.Adaptive && (settingsChanged || Peeking != formerlyPeeking))
+                else if (candidate.Adaptive && (settingsChanged || Peeking != formerlyPeeking)
+                    && !(levelNudge && plannedSample is not null))
                     InvalidateAuto();
                 if (settingsChanged && command is "bedtime" or "wake" or "savePreset" or "limits" or "limitsKelvin")
                     nextTimelineRefresh = default;
                 else if (predictedTimeline != null && (candidate.LearnedState != formerSettings.LearnedState
                     || candidate.LearningEnabled != formerSettings.LearningEnabled || candidate.ColorOffset != formerSettings.ColorOffset
                     || candidate.WhitepointOffset != formerSettings.WhitepointOffset))
-                    nextTimelineRefresh = default;
-                if (transition == 0 && command is "color" or "colorKelvin" or "whitepoint" or "step"
-                    or "saturation" or "saturationStep" or "displayOverride" or "shortcutStep")
-                    fade = null;
-                if (command == "adaptive" && formerSettings.Adaptive && !candidate.Adaptive && transition == 0)
-                    fade = null;
-                bool globalLevels = command is "adaptive" or "limits" or "limitsKelvin" or "reset" or "location"
-                    or "wake" or "bedtime" or "learn" or "preset";
-                RefreshCore(wasPreviewing && command is ("limits" or "limitsKelvin") ? 0 : transition, globalLevels);
-                return new(true, SnapshotCore());
+                    nextTimelineRefresh = levelNudge && args.Get("slider").ValueKind == JsonValueKind.True ? Now.AddMilliseconds(350) : default;
+                var immediate = command switch
+                {
+                    "color" or "colorKelvin" or "limitsKelvin" => LevelChannels.Color,
+                    "whitepoint" => LevelChannels.Whitepoint,
+                    "step" or "shortcutStep" or "limits" => ChannelMask(Channel(args.Get("channel", "_0"))),
+                    "reset" => ChannelMask(Channel(args.Get("channel", "value", "_0"))),
+                    "saturation" or "saturationStep" or "saturationEnabled" => LevelChannels.Saturation,
+                    "displayOverride" => AdjustmentChannel(args.Get("channel").GetString()),
+                    "adaptive" when formerSettings.Adaptive && !candidate.Adaptive && transition == 0 => LevelChannels.All,
+                    "appsAdjust" when settingsChanged => AdjustmentChannel(args.Get("channel").GetString()),
+                    _ => LevelChannels.None
+                };
+                if (wasPauseRule != (ActiveRule?.Kind == "pause"))
+                {
+                    transition = .7;
+                    immediate = LevelChannels.None;
+                }
+                bool globalLevels = command is "adaptive" or "location" or "wake" or "bedtime" or "learn" or "preset";
+                RefreshCore(transition, globalLevels, immediate | ChannelMask(previewChannel),
+                    snapChanges: command is "appsSet" or "apps" or "appsRemove" or "appsClear");
+                if (command == "location" && args.Value.ValueKind == JsonValueKind.String && args.Value.GetString() == "device")
+                    deviceFixAcquiredAt = clock.GetTimestamp();
+                var omitStatus = command is "color" or "colorKelvin" or "whitepoint" or "saturation" or "appsAdjust"
+                    && args.Get("includeStatus").ValueKind == JsonValueKind.False;
+                return new(true, omitStatus ? null : SnapshotCore());
             }
             catch (CommandFailure error)
             {
@@ -114,6 +130,27 @@ public sealed partial class ProductEngine
             }
         }
     }
+
+    private void RequireSaturation()
+    {
+        if (!SupportsSaturation)
+            throw SystemFailure("Saturation is unavailable in the current output mode.");
+    }
+
+    private static LevelChannels AdjustmentChannel(string? channel) => channel switch
+    {
+        "color" => LevelChannels.Color,
+        "whitepoint" => LevelChannels.Whitepoint,
+        "saturation" => LevelChannels.Saturation,
+        _ => LevelChannels.None
+    };
+
+    private static LevelChannels ChannelMask(LearningChannel? channel) => channel switch
+    {
+        LearningChannel.Color => LevelChannels.Color,
+        LearningChannel.Whitepoint => LevelChannels.Whitepoint,
+        _ => LevelChannels.None
+    };
 
     private (Settings Candidate, double FadeSeconds) Plan(string command, Arguments args)
     {
@@ -150,11 +187,14 @@ public sealed partial class ProductEngine
                 return (Nudge(current, channel, Whole((channel == LearningChannel.Color ? set.Color : set.Whitepoint) + delta), false), 0);
             }
             case "saturation":
+                RequireSaturation();
                 return (current with { Saturation = Whole(Percent(args.Value)) }, 0);
             case "saturationStep":
+                RequireSaturation();
                 return (current with { Saturation = Whole(set.Saturation + Delta(args.Value)) }, 0);
             case "saturationEnabled":
-                return (current with { SaturationEnabled = Switch(args.Value, current.SaturationEnabled) }, .4);
+                RequireSaturation();
+                return (current with { SaturationEnabled = Switch(args.Value, current.SaturationEnabled) }, 0);
             case "pause":
             {
                 var pause = Switch(args.Value, Paused);
@@ -185,12 +225,12 @@ public sealed partial class ProductEngine
                 var enabled = Switch(args.Value, current.Adaptive);
                 if (enabled == current.Adaptive)
                     return (current, 0);
-                bool freeze = !enabled && fade is { GlobalLevels: true } && !Paused && !Peeking && ActiveRule is null;
+                bool freeze = !enabled && Array.Exists(fades, static fade => fade is { GlobalLevels: true }) && !Paused && !Peeking && ActiveRule is null;
                 if (freeze)
                 {
                     // Freeze the displayed Auto frame. Per-display overrides are independent
                     // of the global sliders, so sample only channels displaying global output.
-                    var visible = Render(clock.GetTimestamp()).Where(effect => Preference(effect.Key).Enabled).ToArray();
+                    var visible = lastApplied.Where(effect => Preference(effect.Key).Enabled).ToArray();
                     var color = visible.FirstOrDefault(effect => Preference(effect.Key).ColorOverride == null);
                     var whitepoint = visible.FirstOrDefault(effect => Preference(effect.Key).WhitepointOverride == null);
                     set = set with { Color = color?.Color ?? set.Color, Whitepoint = whitepoint?.Whitepoint ?? set.Whitepoint };
@@ -199,8 +239,8 @@ public sealed partial class ProductEngine
                 {
                     Adaptive = enabled,
                     ActivePreset = enabled ? null : current.ActivePreset,
-                    Color = set.Color,
-                    Whitepoint = set.Whitepoint
+                    Color = Whole(set.Color),
+                    Whitepoint = Whole(set.Whitepoint)
                 }, freeze ? 0 : 2);
             }
             case "limits":
@@ -215,12 +255,16 @@ public sealed partial class ProductEngine
                 if (band.Min > band.Max)
                     throw Invalid("Limits require a minimum at or below the maximum.");
                 var next = ChangeBand(current, channel, band);
-                if (current.LearningEnabled && current.LearnedState != null && auto is ILearnedAutoCalculator)
-                    next = PlanLearned(next, LearningActionKind.SetLimits, channel);
-                return (next, 2);
+                if (current.LearningEnabled && current.LearnedState != null && LearningAvailable)
+                {
+                    var upper = args.Get("upper");
+                    next = PlanLearned(next, LearningActionKind.SetLimits, channel,
+                        upperLimit: upper.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? null : Boolean(upper));
+                }
+                return (next, 0);
             }
             case "reset":
-                return (ResetChannel(current, Channel(args.Get("channel", "value", "_0"))), 2);
+                return (ResetChannel(current, Channel(args.Get("channel", "value", "_0"))), 0);
             case "preset":
             case "savePreset":
             {
@@ -232,8 +276,13 @@ public sealed partial class ProductEngine
                     throw Invalid("Choose Day, Warm, Sunset, Night, or Late.");
                 if (command == "savePreset")
                 {
-                    var presets = (PresetStatus[])current.Presets.Clone();
-                    presets[index] = presets[index] with { Color = set.Color, Whitepoint = set.Whitepoint };
+                    var updated = current.Presets[index] with { Color = Whole(set.Color), Whitepoint = Whole(set.Whitepoint) };
+                    var presets = current.Presets;
+                    if (updated != presets[index])
+                    {
+                        presets = (PresetStatus[])presets.Clone();
+                        presets[index] = updated;
+                    }
                     var next = current with { Presets = presets, ActivePreset = current.Adaptive ? null : id };
                     if (next.Adaptive)
                         next = RebasePreset(next, set);
@@ -283,11 +332,11 @@ public sealed partial class ProductEngine
             case "appsAdjust":
                 return (PlanAppAdjustment(args), 0);
             case "appsSet":
-                return (PlanAppRule(args), .4);
+                return (PlanAppRule(args), 0);
             case "appsRemove":
-                return (RemoveRule(AppIdentity(args)), .4);
+                return (RemoveRule(AppIdentity(args)), 0);
             case "appsClear":
-                return (current with { Rules = [] }, .4);
+                return (ClearRules(), 0);
             case "update":
                 if (system?.CanUpdate != true)
                     throw SystemFailure("The update service is unavailable for this copy of Redlight.");
@@ -311,6 +360,8 @@ public sealed partial class ProductEngine
             foreach (var key in preferences.Keys.ToArray())
                 preferences[key] = preferences[key] with { Enabled = false };
             ClearPeek();
+            if (preferences.All(pair => pair.Value == Preference(pair.Key)) && current.PausedUntil is null)
+                return current;
             return current with { Displays = preferences, PausedUntil = null, RememberedDisplays = remembered };
         }
         if (displays.Length == 0)
@@ -365,7 +416,8 @@ public sealed partial class ProductEngine
             ClearPeek();
             return settings with { Displays = preferences, PausedUntil = null };
         }
-        return settings with { Displays = preferences };
+        return addressed.All(display => preferences[display.Key] == Preference(display.Key)) ? settings
+            : settings with { Displays = preferences };
     }
 
     private DisplayDescriptor[] SelectDisplays(JsonElement selector)
@@ -415,10 +467,16 @@ public sealed partial class ProductEngine
     {
         if (!Enabled)
             throw Invalid("Turn Redlight on before pausing.");
-        if (sunrise is not { } deadline || deadline <= Now || deadline > Now.AddHours(25))
+        var now = Now;
+        if (sunrise is not { } deadline || deadline <= now || deadline > now.AddHours(25))
             throw Invalid("Redlight could not find a sunrise here in the next 25 hours.");
         ClearPeek();
-        return settings with { PausedUntil = deadline, PauseUsesDeadline = true };
+        return settings with
+        {
+            PausedUntil = deadline,
+            PauseMinutes = (int)Math.Ceiling((deadline - now).TotalMinutes),
+            PauseUsesDeadline = true
+        };
     }
 
     private void ClearPeek()
@@ -462,18 +520,18 @@ public sealed partial class ProductEngine
     {
         var target = GetLevels().Target;
         var shown = channel == LearningChannel.Color ? target.Color : target.Whitepoint;
-        return SetShownRuleLevel(rule, channel, shown + delta);
+        return SetShownRuleLevel(rule, channel, Whole(shown) + delta);
     }
 
     private Settings SetShownRuleLevel(StoredRule rule, LearningChannel channel, int value)
     {
         var color = channel == LearningChannel.Color;
         var set = GetLevels().Set;
-        var baseline = color ? set.Color : set.Whitepoint;
+        var baseline = Whole(color ? set.Color : set.Whitepoint);
         var band = color ? settings.Limits.Color : settings.Limits.Whitepoint;
         var amount = color ? rule.Color : rule.Whitepoint;
-        var shown = rule.Kind == "hold" ? amount : Shift(baseline, amount, band);
-        var desired = rule.Kind == "hold" ? Whole(value) : Shift(baseline, value - baseline, band);
+        var shown = rule.Kind == "hold" ? amount : Whole(Shift(baseline, amount, band));
+        var desired = rule.Kind == "hold" ? Whole(value) : Whole(Shift(baseline, value - baseline, band));
         if (desired == shown)
             return settings;
         var next = rule.Kind == "hold" ? desired : desired - baseline;
@@ -500,14 +558,15 @@ public sealed partial class ProductEngine
         if (channel != "saturation")
             return SetShownRuleLevel(rule, Channel(args.Get("channel")), Whole(value));
 
+        RequireSaturation();
         var percent = Whole(value);
         var baseline = settings.SaturationEnabled ? settings.Saturation : 100;
         int? saturation = percent == 100 ? null : rule.Kind == "shift" ? percent - baseline : percent;
         return ReplaceRule(rule, rule with { Saturation = saturation });
     }
 
-    private Settings ReplaceRule(StoredRule old, StoredRule updated) => updated == old ? settings :
-        settings with { Rules = settings.Rules.Select(rule => rule == old ? updated : rule).ToArray() };
+    private Settings ReplaceRule(StoredRule old, StoredRule updated) =>
+        updated == old ? settings : StoreRule(old, updated);
 
     private Settings PlanLocation(Arguments args)
     {
@@ -527,11 +586,12 @@ public sealed partial class ProductEngine
                 return settings with { Latitude = null, Longitude = null, DeviceLocationEnabled = true };
             if (mode is "timezone" or "timeZone")
                 return settings with { Latitude = null, Longitude = null, LastLatitude = null,
-                    LastLongitude = null, DeviceLocationEnabled = false };
+                    LastLongitude = null, LastLocationOffsetSeconds = null, DeviceLocationEnabled = false };
             if (mode == "device")
             {
                 var device = LocationCoordinates(args);
                 return device with { LastLatitude = device.Latitude, LastLongitude = device.Longitude,
+                    LastLocationOffsetSeconds = AutoZone().StandardOffsetSeconds,
                     DeviceLocationEnabled = true, Latitude = null, Longitude = null };
             }
             if (mode != "manual")
@@ -567,8 +627,8 @@ public sealed partial class ProductEngine
             var text = value.GetString();
             if (text == "off")
                 return null;
-            if (TimeOnly.TryParseExact(text, "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
-                return time.ToString("HH:mm", CultureInfo.InvariantCulture);
+            if (SettingsStore.ReadSchedule(text) is { } schedule)
+                return schedule;
             throw Invalid("Use a 24-hour time as HH:mm, or off.");
         }
         var hour = Number(args.Get("hour"));
@@ -584,9 +644,9 @@ public sealed partial class ProductEngine
         var payload = new Arguments(action.Value);
         return action.Name switch
         {
-            "set" => (PlanAppRule(payload), .4),
-            "remove" => (RemoveRule(AppIdentity(payload)), .4),
-            "clear" => (settings with { Rules = [] }, .4),
+            "set" => (PlanAppRule(payload), 0),
+            "remove" => (RemoveRule(AppIdentity(payload)), 0),
+            "clear" => (ClearRules(), 0),
             _ => throw Invalid("Choose apps set, remove, or clear.")
         };
     }
@@ -594,12 +654,15 @@ public sealed partial class ProductEngine
     private Settings PlanAppRule(Arguments args)
     {
         var id = AppIdentity(args);
-        var previous = FindRule(id);
+        var previous = FindRule(id) ?? (foreground is { } app && app.BundleID.Equals(id, StringComparison.OrdinalIgnoreCase)
+            ? FindVersionedRule(app.ExecutablePath ?? id) : null);
         var suppliedName = TextOrNull(args.Get("name"))?.Trim();
         var executable = foreground?.ExecutablePath ?? foreground?.BundleID;
         var activeName = foreground != null && (foreground.BundleID.Equals(id, StringComparison.OrdinalIgnoreCase)
             || executable?.Equals(id, StringComparison.OrdinalIgnoreCase) == true
-            || executable != null && ExecutableName(executable).Equals(id, StringComparison.OrdinalIgnoreCase))
+            || executable != null && (ExecutableName(executable).Equals(id, StringComparison.OrdinalIgnoreCase)
+                || ApplicationIdentity.StablePath(executable).Equals(ApplicationIdentity.StablePath(id),
+                    StringComparison.OrdinalIgnoreCase)))
             ? foreground.Name : null;
         var name = string.IsNullOrEmpty(suppliedName) ? previous?.Name ?? activeName ?? id : suppliedName;
         if (name.Length > 1024 || name.Any(char.IsControl))
@@ -623,6 +686,8 @@ public sealed partial class ProductEngine
         {
             var saturation = parsed.Values.Get("saturation");
             int? amount = saturation.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? null : Read(saturation);
+            if (amount.HasValue)
+                RequireSaturation();
             stored = stored with
             {
                 Color = Read(parsed.Values.Get("color")),
@@ -630,9 +695,28 @@ public sealed partial class ProductEngine
                 Saturation = parsed.Kind == "hold" && amount == 100 ? null : amount
             };
         }
-        return settings with { Rules = previous == null ? [.. settings.Rules, stored] :
-            settings.Rules.Select(rule => rule == previous ? stored : rule).ToArray() };
+        return stored == previous ? settings : StoreRule(previous, stored);
     }
+
+    // Reserve the rest of the 256 KiB IPC frame for display, timeline and host status.
+    private const int AppRuleReplyBudget = 128 * 1024;
+
+    private static int RuleReplyBytes(AppStatus rule) =>
+        JsonSerializer.SerializeToUtf8Bytes(rule, CommandReply.JsonOptions).Length + 1;
+
+    private Settings StoreRule(StoredRule? previous, StoredRule updated)
+    {
+        var updatedSize = RuleReplyBytes(updated.ToStatus());
+        var previousSize = previous is null ? 0 : RuleReplyBytes(previous.ToStatus());
+        if (updatedSize > previousSize &&
+            settings.Rules.Sum(rule => RuleReplyBytes(rule.ToStatus())) + updatedSize - previousSize > AppRuleReplyBudget)
+            throw Invalid("The app rule list is full. Remove a rule or shorten its name.");
+
+        return settings with { Rules = previous is null ? [.. settings.Rules, updated] :
+            settings.Rules.Select(rule => rule == previous ? updated : rule).ToArray() };
+    }
+
+    private Settings ClearRules() => settings.Rules.Length == 0 ? settings : settings with { Rules = [] };
 
     private static (string, Arguments) ParseRule(JsonElement rule)
     {
@@ -664,7 +748,7 @@ public sealed partial class ProductEngine
         if (request.ValueKind != JsonValueKind.Object)
             throw Invalid("A command request must be a JSON object.");
         if (request.TryGetProperty("v", out var version) &&
-            (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var protocol)
+            (version.ValueKind != JsonValueKind.Number || !version.TryGetDecimal(out var protocol)
                 || protocol != CommandReply.CurrentVersion))
             throw SystemFailure("Command protocol version mismatch; update Redlight.");
         if (!request.TryGetProperty("command", out var command))

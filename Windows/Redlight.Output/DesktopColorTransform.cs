@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Redlight.Output;
 
-internal readonly record struct ColorTransformDemand(int Saturation, bool Inverted)
+internal readonly record struct ColorTransformDemand(double Saturation, bool Inverted)
 {
     internal bool IsNeutral => Saturation == 100 && !Inverted;
 
@@ -12,7 +12,7 @@ internal readonly record struct ColorTransformDemand(int Saturation, bool Invert
 
     internal float[] Matrix()
     {
-        float saturation = Saturation / 100f;
+        float saturation = (float)(Saturation / 100);
         float sign = Inverted ? -1f : 1f;
         float gray = sign * (1f - saturation);
         float red = gray * 0.2126f;

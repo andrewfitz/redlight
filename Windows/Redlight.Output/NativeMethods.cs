@@ -7,6 +7,7 @@ internal static class NativeMethods
     internal const uint WmPaint = 0x000F;
     internal const uint WmEraseBackground = 0x0014;
     internal const uint WmSettingChange = 0x001A;
+    internal const uint WmEndSession = 0x0016;
     internal const uint WmDisplayChange = 0x007E;
     internal const uint WmNcHitTest = 0x0084;
     internal const uint WmMouseActivate = 0x0021;
@@ -19,7 +20,7 @@ internal static class NativeMethods
     internal const uint RefreshDisplays = 0x8002;
     internal const uint Stop = 0x8003;
     internal const uint ProfilesChanged = 0x8004;
-    internal const uint CheckWindowOrder = 0x8005;
+    internal const uint ReconcileOutputs = 0x8005;
     internal const uint Popup = 0x80000000;
     internal const uint OverlayStyle = 0x00080000 | 0x00000020 | 0x00000008 | 0x00000080 | 0x08000000;
     internal const int SmRemoteSession = 0x1000;
@@ -105,6 +106,12 @@ internal static class NativeMethods
 
     [DllImport("user32.dll")]
     internal static extern bool IsWindowVisible(nint window);
+
+    [DllImport("user32.dll")]
+    internal static extern bool GetWindowRect(nint window, out Rect rect);
+
+    [DllImport("dwmapi.dll")]
+    internal static extern int DwmGetWindowAttribute(nint window, uint attribute, out int value, int size);
 
     [DllImport("user32.dll")]
     internal static extern nint GetAncestor(nint window, uint flags);

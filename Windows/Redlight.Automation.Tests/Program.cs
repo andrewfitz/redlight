@@ -46,8 +46,9 @@ Check(resolved.Sunrise > evening && resolved.Location is { Latitude: > 41 and < 
 using (var italy = new SwiftAutoCalculator(() => TimeZoneInfo.FindSystemTimeZoneById("W. Europe Standard Time"), () => "IT"))
     Check(italy.ResolveSunrise(input).Location is { Latitude: > 41 and < 43, Longitude: > 11 and < 14 },
         "A user in Italy must follow Rome's sun rather than Berlin's.");
-var polar = calculator.ResolveSunrise(input with { Latitude = 90, Longitude = 0 });
-Check(polar.Location == new GeoCoordinate(90, 0), "The effective coordinate was lost in polar daylight.");
+var polar = calculator.ResolveEnvironment(input with { Latitude = 90, Longitude = 0 });
+Check(polar.Location == new GeoCoordinate(90, 0) && polar.Elevation is > 0,
+    "The effective coordinate and solar elevation must be available even in polar daylight.");
 var manual = calculator.Calculate(input with { Latitude = 41.88, Longitude = -87.63 });
 Check(manual.LocationSource == "manual" && manual.Elevation is > 0, "Manual location did not reach Swift.");
 var bedtime = calculator.Calculate(input with { Now = new(2025, 6, 21, 3, 30, 0, TimeSpan.Zero), Bedtime = "22:30" });
@@ -81,4 +82,13 @@ var reset = restarted.EvaluateLearning(input, recalled.State, new(LearningAction
 Check(reset.Learning.Anchors == 0 && reset.Learning.Backups == 1, "Reset did not preserve a learning backup.");
 var restored = restarted.EvaluateLearning(input, reset.State, new(LearningActionKind.Restore));
 Check(Math.Abs(restored.Sample.Color - learned.Sample.Color) < 1e-8, "Restore did not recover the learned output.");
+using var fixedClock = new SwiftAutoCalculator(() => TimeZoneInfo.CreateCustomTimeZone(
+    "Central Standard Time", TimeSpan.FromHours(-6), "Fixed", "Fixed"), () => "US");
+var fixedBedtimeInput = input with { Now = new(2025, 6, 21, 3, 30, 0, TimeSpan.Zero), Bedtime = "22:30" };
+Check(fixedClock.Calculate(fixedBedtimeInput).Color > bedtime.Color
+    && fixedClock.Calculate(fixedBedtimeInput).Elevation == bedtime.Elevation,
+    "Disabling DST must move bedtime without changing the location of the sun.");
+var unreadable = calculator.EvaluateLearning(input, "damaged saved state", new(LearningActionKind.Reset));
+Check(unreadable.StateUnavailable && unreadable.State == "damaged saved state" && !unreadable.Learning.Enabled,
+    "Unavailable learning must be detected across the bridge without replacing data.");
 Console.WriteLine($"Swift automation interop passed ({RuntimeInformation.ProcessArchitecture}).");

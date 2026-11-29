@@ -10,9 +10,14 @@ public sealed partial class ProductEngine
             var now = Now;
             var timestamp = clock.GetTimestamp();
             var delay = maximum;
-            if (fade is { } transition)
+            if (SettingsRefreshDelay(timestamp) is { } settingsDelay)
+                Earlier(settingsDelay);
+            foreach (var fade in fades)
             {
-                Earlier(TimeSpan.FromMilliseconds(output.SupportsFastTransitions ? 33 : 100));
+                if (fade is not { } transition)
+                    continue;
+                if (outputFailures == 0)
+                    Earlier(TimeSpan.FromMilliseconds(output.SupportsFastTransitions ? 33 : 100));
                 Earlier(transition.Duration - clock.GetElapsedTime(transition.Timestamp, timestamp));
             }
 
@@ -25,7 +30,6 @@ public sealed partial class ProductEngine
             if (shortcutPeek is { } shortcutLease)
                 Earlier(TimeSpan.FromSeconds(4) - clock.GetElapsedTime(shortcutLease.Timestamp, timestamp));
 
-            // Retry a failed expiration save on the normal cadence.
             if (settings.PausedUntil is { } pause && pause > now)
                 Earlier(pause - now);
 
@@ -39,8 +43,8 @@ public sealed partial class ProductEngine
                 }
             }
 
-            if (outputError is not null)
-                Earlier(TimeSpan.FromMilliseconds(100));
+            if (outputFailures > 0)
+                Earlier(OutputRetryDelay - clock.GetElapsedTime(outputFailedAt, timestamp));
 
             return delay;
 
@@ -53,6 +57,10 @@ public sealed partial class ProductEngine
         }
     }
 
+    public bool IsFading { get { lock (gate) return Fading; } }
+
+    public bool IsPeeking { get { lock (gate) return Peeking; } }
+
     public (bool ShowsTint, bool Inverted, int TargetColor, string StatusLine) TrayStatus()
     {
         lock (gate)
@@ -62,16 +70,17 @@ public sealed partial class ProductEngine
             // Show the last applied frame through fade-out. Only refresh advances the
             // fade, so reading the tray cannot consume an unapplied final frame.
             return (Array.Exists(lastApplied, static effect => effect.Enabled),
-                Array.Exists(lastApplied, static effect => effect.Inverted), GetLevels(rule).Target.Color,
+                Array.Exists(lastApplied, static effect => effect.Inverted), Whole(GetLevels(rule).Target.Color),
                 StatusLine(active is null ? null : foreground?.Name, active));
         }
     }
 
     private string StatusLine(string? activeAppName, StoredRule? rule)
     {
-        var message = settings.Adaptive ? autoError ?? sample?.StatusLine ?? "Location needed" : "";
-        if (settings.Adaptive && settings.DeviceLocationEnabled && settings.Latitude == null
-            && settings.LastLatitude != null && message.EndsWith(" · manual", StringComparison.Ordinal))
+        if (quitting)
+            return "Quitting…";
+        var message = settings.Adaptive ? automationUnavailable ?? autoError ?? sample?.StatusLine ?? "Location needed" : "";
+        if (settings.Adaptive && settings.Latitude == null && HasDeviceFix(settings) && message.EndsWith(" · manual", StringComparison.Ordinal))
             message = message[..^" · manual".Length];
         if (activeAppName is not null && rule is not null)
             message += (message.Length > 0 ? " · " : "") + $"{activeAppName}: {rule.Kind}";

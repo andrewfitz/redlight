@@ -1,5 +1,6 @@
+using System.Globalization;
 using System.Text.Json;
-using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace Redlight.Engine;
 
@@ -44,11 +45,14 @@ internal sealed record Settings
     public bool PauseUsesDeadline { get; init; }
     public double? Latitude { get; init; }
     public double? Longitude { get; init; }
+    public int? LastLocationOffsetSeconds { get; init; }
     public bool DeviceLocationEnabled { get; init; } = true;
     public double? LastLatitude { get; init; }
     public double? LastLongitude { get; init; }
     public string? Bedtime { get; init; }
     public string? Wake { get; init; }
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? ExtraFields { get; init; }
 
     internal static readonly LimitStatus FactoryLimits = new(new(0, 100), new(50, 100));
     internal static readonly PresetStatus[] FactoryPresets =
@@ -65,49 +69,62 @@ internal sealed class SettingsStore
 {
     private readonly string path;
     private string? unreadablePath;
-    private bool futureSchema;
+    private const int BackupLimit = 3;
+    private static readonly JsonSerializerOptions ReadOptions = new(CommandReply.JsonOptions)
+    {
+        NumberHandling = JsonNumberHandling.Strict
+    };
+    public string? WriteBlockReason { get; private set; }
 
     public SettingsStore(string directory)
     {
-        Directory.CreateDirectory(directory);
         path = Path.Combine(directory, "settings.json");
     }
 
     public (Settings Settings, string? Error) Load()
     {
+        byte[] bytes;
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+            bytes = ReadSettings();
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            SweepOldFiles();
+            return (new(), null);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            WriteBlockReason = "Redlight could not open the saved settings. Restart Redlight after restoring access. " + error.Message;
+            return (new(), WriteBlockReason);
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(bytes);
             var data = document.RootElement;
             if (data.ValueKind != JsonValueKind.Object)
                 throw new JsonException("Redlight settings must be an object.");
-            if (data.TryGetProperty("schemaVersion", out var schema) && schema.GetInt32() > 2)
+            var legacy = !data.TryGetProperty("schemaVersion", out var schema);
+            if (!legacy)
             {
-                futureSchema = true;
-                return (new(), "These settings require a newer version of Redlight.");
+                if (schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version) || version < 0)
+                {
+                    WriteBlockReason = "Redlight could not identify the version of the saved settings.";
+                    return (new(), WriteBlockReason);
+                }
+                if (version > 2)
+                {
+                    WriteBlockReason = "These settings require a newer version of Redlight.";
+                    return (new(), WriteBlockReason);
+                }
+                legacy = version < 2;
             }
-            var canonical = JsonNode.Parse(data.GetRawText())!.AsObject();
-            var legacy = !data.TryGetProperty("schemaVersion", out schema) || schema.GetInt32() < 2;
-            canonical["schemaVersion"] = 2;
-            canonical["color"] = LegacyPercent(data, "color", "colorPercent", "intensity", 100, 0, legacy);
-            canonical["whitepoint"] = LegacyPercent(data, "whitepoint", "whitepointPercent", "whitepoint", 100, .25, legacy);
-            if (legacy && data.TryGetProperty("saturation", out var saturation)
-                && saturation.ValueKind == JsonValueKind.Number && saturation.TryGetDouble(out var oldSaturation)
-                && oldSaturation is >= 0 and <= 1 && !data.TryGetProperty("saturationEnabled", out _))
-            {
-                canonical["saturation"] = ProductEngine.Whole(oldSaturation * 100);
-                canonical["saturationEnabled"] = oldSaturation < 1;
-            }
-            canonical.Remove("presets");
-            canonical.Remove("rules");
-            var settings = canonical.Deserialize<Settings>(CommandReply.JsonOptions) ?? throw new JsonException();
-            var normalized = Normalize(settings, data, legacy);
+
+            var normalized = Normalize(ReadFields(data, legacy), data, legacy);
             if (legacy)
             {
-                try
-                {
-                    Save(normalized);
-                }
+                try { Save(normalized); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 {
                     return (normalized, "Redlight could not save the migrated settings. " + error.Message);
@@ -115,22 +132,152 @@ internal sealed class SettingsStore
             }
             return (normalized, null);
         }
-        catch (FileNotFoundException)
-        {
-            return (new(), null);
-        }
-        catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException
-            or InvalidOperationException or FormatException)
+        catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException)
         {
             unreadablePath = path + ".unreadable-" + Guid.NewGuid().ToString("N");
             return (new(), "Redlight could not read the saved settings. " + error.Message);
         }
+        finally
+        {
+            SweepOldFiles();
+        }
+    }
+
+    private byte[] ReadSettings()
+    {
+        // Sharing violations and access errors can be transient during startup.
+        for (var attempt = 0; ; attempt++)
+        {
+            try { return File.ReadAllBytes(path); }
+            catch (Exception error) when (attempt < 10 && (error is UnauthorizedAccessException ||
+                error is IOException and not (FileNotFoundException or DirectoryNotFoundException)))
+            {
+                Thread.Sleep(100);
+            }
+        }
+    }
+
+    private static Settings ReadFields(JsonElement data, bool legacy)
+    {
+        var known = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "schemaVersion", "presets", "rules", "color", "whitepoint"
+        };
+        if (legacy)
+            known.UnionWith(["intensity", "colorPercent", "whitepointPercent", "activePresetIndex", "appRules"]);
+
+        T Field<T>(string key, T fallback)
+        {
+            known.Add(key);
+            if (data.TryGetProperty(key, out var value) && value.ValueKind != JsonValueKind.Null)
+            {
+                try { return value.Deserialize<T>(ReadOptions) ?? fallback; }
+                catch (JsonException) { }
+            }
+            return fallback;
+        }
+
+        double Finite(string key, double fallback)
+        {
+            var value = Field(key, fallback);
+            return double.IsFinite(value) ? value : fallback;
+        }
+
+        double? OptionalNumber(string key)
+        {
+            var value = Field<double?>(key, null);
+            return value is { } number && double.IsFinite(number) ? number : null;
+        }
+
+        known.Add("displays");
+        var displays = new Dictionary<string, DisplayPreference>(StringComparer.OrdinalIgnoreCase);
+        if (data.TryGetProperty("displays", out var inventory) && inventory.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var entry in inventory.EnumerateObject())
+            {
+                try
+                {
+                    if (entry.Value.Deserialize<DisplayPreference>(ReadOptions) is { } display)
+                        displays[entry.Name] = display;
+                }
+                catch (JsonException) { }
+            }
+        }
+
+        var saturation = Field("saturation", 0);
+        var saturationEnabled = Field("saturationEnabled", false);
+        if (legacy && !data.TryGetProperty("saturationEnabled", out _) &&
+            data.TryGetProperty("saturation", out var oldValue) && oldValue.ValueKind == JsonValueKind.Number &&
+            oldValue.TryGetDouble(out var fraction) && fraction is >= 0 and <= 1)
+        {
+            saturation = ProductEngine.Whole(fraction * 100);
+            saturationEnabled = fraction < 1;
+        }
+
+        known.Add("limits");
+        var limits = data.TryGetProperty("limits", out var savedLimits) && savedLimits.ValueKind == JsonValueKind.Object
+            ? new LimitStatus(ReadBand(savedLimits, "color", Settings.FactoryLimits.Color),
+                ReadBand(savedLimits, "whitepoint", Settings.FactoryLimits.Whitepoint))
+            : Settings.FactoryLimits;
+        var settings = new Settings
+        {
+            Color = LegacyPercent(data, "color", "colorPercent", "intensity", 100, 0, legacy),
+            Whitepoint = LegacyPercent(data, "whitepoint", "whitepointPercent", "whitepoint", 100, .25, legacy),
+            Saturation = saturation,
+            SaturationEnabled = saturationEnabled,
+            Adaptive = Field("adaptive", false),
+            LearningEnabled = Field("learningEnabled", true),
+            LearnedState = Field<string?>("learnedState", null),
+            ColorOffset = Finite("colorOffset", 0),
+            WhitepointOffset = Finite("whitepointOffset", 0),
+            PendingColor = OptionalNumber("pendingColor"),
+            PendingWhitepoint = OptionalNumber("pendingWhitepoint"),
+            Limits = limits,
+            ActivePreset = Field<string?>("activePreset", null),
+            Displays = displays,
+            RememberedDisplays = Field<string[]>("rememberedDisplays", []),
+            Appearance = Field("appearance", "light"),
+            Login = Field("login", false),
+            PausedUntil = Field<DateTimeOffset?>("pausedUntil", null),
+            PauseMinutes = Field("pauseMinutes", 30),
+            PauseUsesDeadline = Field("pauseUsesDeadline", false),
+            Latitude = OptionalNumber("latitude"),
+            Longitude = OptionalNumber("longitude"),
+            DeviceLocationEnabled = Field("deviceLocationEnabled", true),
+            LastLocationOffsetSeconds = Field<int?>("lastLocationOffsetSeconds", null),
+            LastLatitude = OptionalNumber("lastLatitude"),
+            LastLongitude = OptionalNumber("lastLongitude"),
+            Bedtime = ReadSchedule(Field<string?>("bedtime", null)),
+            Wake = ReadSchedule(Field<string?>("wake", null))
+        };
+
+        var extra = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var property in data.EnumerateObject())
+            if (!known.Contains(property.Name))
+                extra[property.Name] = property.Value.Clone();
+        return settings with { ExtraFields = extra.Count > 0 ? extra : null };
+    }
+
+    internal static string? ReadSchedule(string? text) =>
+        TimeOnly.TryParseExact(text, ["H:mm", "HH:mm"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)
+            ? time.ToString("HH:mm", CultureInfo.InvariantCulture) : null;
+
+    private static BandStatus ReadBand(JsonElement limits, string key, BandStatus fallback)
+    {
+        if (limits.TryGetProperty(key, out var element) && element.ValueKind == JsonValueKind.Object &&
+            element.TryGetProperty("min", out var min) && min.ValueKind == JsonValueKind.Number &&
+            min.TryGetDouble(out var low) && element.TryGetProperty("max", out var max) &&
+            max.ValueKind == JsonValueKind.Number && max.TryGetDouble(out var high))
+            return NormalizeBand(new(low, high), fallback);
+        return fallback;
     }
 
     public void Save(Settings settings)
     {
-        if (futureSchema)
-            throw new IOException("These settings require a newer version of Redlight.");
+        if (WriteBlockReason is { } reason)
+            throw new IOException(reason);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -143,13 +290,46 @@ internal sealed class SettingsStore
             if (unreadablePath is not null && File.Exists(path) && !File.Exists(unreadablePath))
                 File.Copy(path, unreadablePath);
             File.Move(temp, path, overwrite: true);
-            unreadablePath = null;
+            if (unreadablePath is not null)
+            {
+                unreadablePath = null;
+                SweepOldFiles();
+            }
         }
         finally
         {
             if (File.Exists(temp))
-                File.Delete(temp);
+                TryDelete(temp);
         }
+    }
+
+    private void SweepOldFiles()
+    {
+        var directory = Path.GetDirectoryName(path)!;
+        var fileName = Path.GetFileName(path);
+        try
+        {
+            var cutoff = DateTime.UtcNow.AddDays(-1);
+            foreach (var temp in Directory.EnumerateFiles(directory, fileName + ".*.tmp"))
+            {
+                var name = Path.GetFileName(temp);
+                if (Guid.TryParseExact(name[(fileName.Length + 1)..^4], "N", out _) &&
+                    File.GetLastWriteTimeUtc(temp) < cutoff)
+                    TryDelete(temp);
+            }
+
+            foreach (var backup in Directory.EnumerateFiles(directory, fileName + ".unreadable-*")
+                .Where(file => Guid.TryParseExact(Path.GetFileName(file)[(fileName.Length + 12)..], "N", out _))
+                .OrderByDescending(File.GetCreationTimeUtc).Skip(BackupLimit))
+                TryDelete(backup);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static void TryDelete(string file)
+    {
+        try { File.Delete(file); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     private static Settings Normalize(Settings settings, JsonElement data, bool legacy)
@@ -212,11 +392,13 @@ internal sealed class SettingsStore
             Rules = rules,
             Latitude = manualLocationValid ? settings.Latitude : null,
             Longitude = manualLocationValid ? settings.Longitude : null,
+            LastLocationOffsetSeconds = detectedLocationValid && settings.LastLocationOffsetSeconds is >= -64800 and <= 64800
+                ? settings.LastLocationOffsetSeconds : null,
             LastLatitude = detectedLocationValid ? settings.LastLatitude : null,
             LastLongitude = detectedLocationValid ? settings.LastLongitude : null,
             Displays = displays,
             RememberedDisplays = settings.RememberedDisplays ?? [],
-            PauseMinutes = Math.Clamp(settings.PauseMinutes, 1, 1440)
+            PauseMinutes = Math.Clamp(settings.PauseMinutes, 1, settings.PauseUsesDeadline ? 1500 : 1440)
         };
     }
 
@@ -238,7 +420,9 @@ internal sealed class SettingsStore
             var id = ReadText(item, "bundleID") ?? ReadText(item, "bundleId");
             if (!ProductEngine.ValidIdentity(id) || seen.Contains(id!))
                 continue;
-            var name = ReadText(item, "name") ?? id!;
+            var name = ReadText(item, "name");
+            if (name is null || name.Length > 1024 || name.Any(char.IsControl))
+                name = id!;
             var kind = ReadText(item, "kind");
             var levels = item;
             if (item.TryGetProperty("rule", out var envelope) && envelope.ValueKind == JsonValueKind.Object)
@@ -284,7 +468,7 @@ internal sealed class SettingsStore
         double Read(string name) => item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number
             && value.TryGetDouble(out var number) ? number : double.NaN;
         var explicitPercent = Read(percent);
-        if (double.IsFinite(explicitPercent))
+        if (legacyDocument && double.IsFinite(explicitPercent))
             return ProductEngine.Whole(explicitPercent);
         var value = Read(current);
         // Legacy white point shared the same name but used physical output (0.25...1).
@@ -292,7 +476,8 @@ internal sealed class SettingsStore
             || item.TryGetProperty("id", out _)))
             return ProductEngine.Whole(value);
         var old = Read(legacy);
-        return double.IsFinite(old) ? ProductEngine.Whole((old - floor) * 100 / (1 - floor)) : Math.Clamp(fallback, 0, 100);
+        return legacyDocument && double.IsFinite(old)
+            ? ProductEngine.Whole((old - floor) * 100 / (1 - floor)) : fallback;
     }
 
     private static BandStatus NormalizeBand(BandStatus? band, BandStatus fallback)

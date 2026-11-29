@@ -5,7 +5,13 @@ public sealed partial class ProductEngine
     private bool attended;
     private bool wasLearningActive;
     private bool learnedStateDirty;
-    private DateTimeOffset nextLearningSave;
+    private long learningSaveStarted;
+    private TimeSpan learningSaveDelay;
+    private bool closeLearningDay = true;
+    private bool animateLearningDay;
+    private bool learningStateUnavailable;
+    private bool LearningAvailable => !learningStateUnavailable && auto is ILearnedAutoCalculator;
+    private (string Id, int StandardOffsetSeconds, bool FixedOffset)? lastAutoZone;
     private bool away;
     private LearningStatus? learningStatus;
     private TimelinePoint[] solarTimeline = [];
@@ -15,6 +21,8 @@ public sealed partial class ProductEngine
     private DateTimeOffset? sunset;
     private DateTimeOffset nextTimelineRefresh;
     private DateTimeOffset timelineDay;
+    private double? manualElevation;
+    private long? deviceFixAcquiredAt;
     private AutoSample? plannedSample;
     private LearningStatus? plannedLearning;
 
@@ -27,17 +35,52 @@ public sealed partial class ProductEngine
                 return;
             this.attended = attended;
             if (away && !this.away && learnedStateDirty)
-                nextLearningSave = Now;
+                learningSaveDelay = TimeSpan.Zero;
             this.away = away;
             InvalidateAuto();
             RefreshCore();
+            if (away)
+                FlushSettings();
         }
     }
 
+    public int? DeviceLocationRefreshOffset()
+    {
+        lock (gate)
+        {
+            return !disposed && auto != null && settings.Adaptive && settings.DeviceLocationEnabled
+                && !settings.Latitude.HasValue ? AutoZone().StandardOffsetSeconds : null;
+        }
+    }
+
+    public void NotifyWake()
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            closeLearningDay = true;
+            if (learnedStateDirty)
+                learningSaveDelay = TimeSpan.Zero;
+            InvalidateAuto(resetSunrise: true);
+        }
+    }
+
+    private (string Id, int StandardOffsetSeconds, bool FixedOffset) AutoZone()
+    {
+        if (auto is IAutoTimeZoneSource source)
+            return source.LocalTimeZone();
+        var zone = TimeZoneInfo.Local;
+        return (zone.Id, (int)zone.BaseUtcOffset.TotalSeconds, !zone.SupportsDaylightSavingTime);
+    }
+
+    private bool HasDeviceFix(Settings candidate) =>
+        candidate.DeviceLocationEnabled && candidate.LastLatitude.HasValue
+        && candidate.LastLocationOffsetSeconds == (lastAutoZone ?? AutoZone()).StandardOffsetSeconds;
+
     private AutoInput AutoInputs(Settings candidate, DateTimeOffset now)
     {
-        var latitude = candidate.Latitude ?? (candidate.DeviceLocationEnabled ? candidate.LastLatitude : null);
-        var longitude = candidate.Longitude ?? (candidate.DeviceLocationEnabled ? candidate.LastLongitude : null);
+        var latitude = candidate.Latitude ?? (HasDeviceFix(candidate) ? candidate.LastLatitude : null);
+        var longitude = candidate.Longitude ?? (HasDeviceFix(candidate) ? candidate.LastLongitude : null);
         return new(now.ToLocalTime(), latitude, longitude, candidate.Bedtime, candidate.Wake,
             candidate.Presets, candidate.Limits);
     }
@@ -47,6 +90,7 @@ public sealed partial class ProductEngine
         nextAutoRefresh = default;
         if (resetSunrise)
         {
+            manualElevation = null;
             nextSunriseRefresh = nextTimelineRefresh = default;
             effectiveLocation = null;
         }
@@ -54,34 +98,52 @@ public sealed partial class ProductEngine
 
     private void RefreshAuto(DateTimeOffset now)
     {
+        animateLearningDay = false;
         if (auto == null)
             return;
         try
         {
-            AutoInput? input = null;
-            var learningActive = settings.Adaptive && settings.LearningEnabled && auto is ILearnedAutoCalculator;
-            if (!learningActive && auto is ILearnedAutoCalculator idleLearning)
+            var zone = AutoZone();
+            if (lastAutoZone != zone)
             {
-                if (wasLearningActive)
+                if (lastAutoZone is { } priorZone && priorZone.StandardOffsetSeconds != zone.StandardOffsetSeconds)
+                    deviceFixAcquiredAt = null;
+                lastAutoZone = zone;
+                InvalidateAuto(resetSunrise: true);
+            }
+            AutoInput? input = null;
+            var learningActive = settings.Adaptive && settings.LearningEnabled && LearningAvailable;
+            if (!learningActive && LearningAvailable && auto is ILearnedAutoCalculator idleLearning)
+            {
+                if (closeLearningDay && settings.LearningEnabled && settings.LearnedState != null)
+                {
+                    var closed = idleLearning.EvaluateLearning(input ??= AutoInputs(settings, now), settings.LearnedState,
+                        LearningContext(settings, LearningActionKind.Tick));
+                    ApplyLearningTick(closed);
+                    closeLearningDay = false;
+                    learningStatus = closed.Learning;
+                }
+                else if (wasLearningActive)
                 {
                     var stopped = idleLearning.EvaluateLearning(input ??= AutoInputs(settings, now), settings.LearnedState,
                         LearningContext(settings, LearningActionKind.Tick));
-                    ApplyLearningTick(stopped, now);
+                    ApplyLearningTick(stopped);
                     if (learnedStateDirty)
-                        TrySave(settings, flushLearning: true);
+                        FlushPendingSettings(includeLearning: true);
                     learningStatus = stopped.Learning;
                 }
                 else if (learningStatus == null && settings.LearnedState != null)
                 {
                     var restored = idleLearning.EvaluateLearning(input ??= AutoInputs(settings, now), settings.LearnedState,
                         LearningContext(settings, LearningActionKind.Sample));
+                    learningStateUnavailable = restored.StateUnavailable;
                     learningStatus = restored.Learning;
                 }
             }
             wasLearningActive = learningActive;
             if (now >= nextSunriseRefresh || now < nextSunriseRefresh.AddMinutes(-10))
             {
-                (sunrise, effectiveLocation) = auto.ResolveSunrise(input ??= AutoInputs(settings, now));
+                (sunrise, effectiveLocation, manualElevation) = auto.ResolveEnvironment(input ??= AutoInputs(settings, now));
                 nextSunriseRefresh = now.AddMinutes(10);
                 if (sunrise > now && sunrise < nextSunriseRefresh)
                     nextSunriseRefresh = sunrise.Value.AddSeconds(1);
@@ -89,11 +151,21 @@ public sealed partial class ProductEngine
             if (settings.Adaptive && (now >= nextAutoRefresh || now < nextAutoRefresh.AddSeconds(-5)))
             {
                 nextAutoRefresh = now.AddSeconds(5);
-                if (auto is ILearnedAutoCalculator native && settings.LearningEnabled)
+                if (LearningAvailable && auto is ILearnedAutoCalculator native && settings.LearningEnabled)
                 {
                     var evaluated = native.EvaluateLearning(input ??= AutoInputs(settings, now), settings.LearnedState, LearningContext(settings, LearningActionKind.Tick));
-                    ApplyLearningTick(evaluated, now);
-                    sample = evaluated.Sample;
+                    animateLearningDay = evaluated.DayClosed && !closeLearningDay;
+                    ApplyLearningTick(evaluated);
+                    closeLearningDay = false;
+                    if (evaluated.StateUnavailable)
+                    {
+                        sample = auto.Calculate(input!);
+                        ApplyPending();
+                    }
+                    else
+                    {
+                        sample = evaluated.Sample;
+                    }
                     learningStatus = evaluated.Learning;
                 }
                 else
@@ -122,13 +194,19 @@ public sealed partial class ProductEngine
         }
     }
 
-    private void ApplyLearningTick(LearnedAutoResult result, DateTimeOffset now)
+    private void ApplyLearningTick(LearnedAutoResult result)
     {
+        if (result.StateUnavailable)
+        {
+            learningStateUnavailable = true;
+            return;
+        }
+        var timestamp = clock.GetTimestamp();
         var updated = ApplyLearnedSettings(settings, result);
         if (updated with { LearnedState = settings.LearnedState } != settings)
         {
-            // A changed learned band affects the configured output and is durable immediately.
-            TrySave(updated);
+            // A changed learned band affects the configured output and uses the settings save schedule.
+            TryCommitSettings(updated);
             return;
         }
 
@@ -136,14 +214,20 @@ public sealed partial class ProductEngine
         {
             settings = updated;
             if (!learnedStateDirty)
-                nextLearningSave = away ? now : now.AddMinutes(10);
+            {
+                learningSaveStarted = timestamp;
+                learningSaveDelay = away || closeLearningDay || result.DayClosed ? TimeSpan.Zero : TimeSpan.FromMinutes(10);
+            }
             learnedStateDirty = true;
         }
 
-        if (!learnedStateDirty || now < nextLearningSave)
+        if (!learnedStateDirty || clock.GetElapsedTime(learningSaveStarted, timestamp) < learningSaveDelay)
             return;
-        if (!TrySave(settings, flushLearning: true))
-            nextLearningSave = now.AddMinutes(1);
+        if (!FlushPendingSettings(includeLearning: true))
+        {
+            learningSaveStarted = timestamp;
+            learningSaveDelay = TimeSpan.FromMinutes(1);
+        }
     }
 
     private void ApplyPending()
@@ -151,7 +235,7 @@ public sealed partial class ProductEngine
         if (sample is not { Elevation: not null } calculated ||
             (settings.PendingColor == null && settings.PendingWhitepoint == null))
             return;
-        TrySave(settings with
+        TryCommitSettings(settings with
         {
             ColorOffset = settings.PendingColor is { } color
                 ? Offset(AutoBaseline(calculated, settings, LearningChannel.Color), color, settings.Limits.Color) : settings.ColorOffset,
@@ -200,7 +284,7 @@ public sealed partial class ProductEngine
         var localZone = TimeZoneInfo.Local;
         var midnight = LocalMidnight(now.Date);
         var tomorrow = LocalMidnight(now.Date.AddDays(1));
-        var prediction = (auto as ISolarTimelinePredictor)?.PredictTimeline(input, settings.LearnedState,
+        var prediction = (auto as ISolarTimelinePredictor)?.PredictTimeline(input, learningStateUnavailable ? null : settings.LearnedState,
             LearningContext(settings, LearningActionKind.Sample));
         predictedTimeline = prediction is null ? null : Array.AsReadOnly(prediction.Points.ToArray());
         if (prediction is not null)
@@ -243,12 +327,12 @@ public sealed partial class ProductEngine
     private sealed record TimelinePoint(DateTimeOffset At, double Elevation, double Color, double Whitepoint);
 
     private LearningAction LearningContext(Settings candidate, LearningActionKind kind, LearningChannel channel = LearningChannel.Both,
-        double? value = null, double? otherValue = null, bool slider = false)
+        double? value = null, double? otherValue = null, bool slider = false, bool? upperLimit = null)
     {
-        var evidence = attended && Enabled && !Paused && !Peeking && ActiveRule?.Kind is not ("pause" or "hold");
+        var evidence = limitPreview is null && attended && Enabled && !Paused && !Peeking && ActiveRule?.Kind is not ("pause" or "hold");
         var active = candidate.Adaptive && (candidate.LearningEnabled || kind == LearningActionKind.Disable);
         return new(kind, channel, value, otherValue, slider, evidence, away, active,
-            candidate.ColorOffset, candidate.WhitepointOffset);
+            candidate.ColorOffset, candidate.WhitepointOffset, kind == LearningActionKind.Tick && closeLearningDay, upperLimit);
     }
 
     private Settings Nudge(Settings current, LearningChannel channel, double value, bool slider)
@@ -259,7 +343,7 @@ public sealed partial class ProductEngine
             : current with { Whitepoint = whole, ActivePreset = null };
         if (!current.Adaptive)
             return next;
-        if (current.LearningEnabled && auto is ILearnedAutoCalculator)
+        if (current.LearningEnabled && LearningAvailable)
             return PlanLearned(next, LearningActionKind.Nudge, channel, whole, slider: slider);
         var color = channel == LearningChannel.Color;
         var band = color ? current.Limits.Color : current.Limits.Whitepoint;
@@ -285,14 +369,12 @@ public sealed partial class ProductEngine
         {
             return current with
             {
-                Limits = current.Limits with { Color = band },
-                ColorOffset = band.Min == band.Max ? 0 : current.ColorOffset
+                Limits = current.Limits with { Color = band }
             };
         }
         return current with
         {
-            Limits = current.Limits with { Whitepoint = band },
-            WhitepointOffset = band.Min == band.Max ? 0 : current.WhitepointOffset
+            Limits = current.Limits with { Whitepoint = band }
         };
     }
 
@@ -303,13 +385,13 @@ public sealed partial class ProductEngine
                 Limits = current.Limits with { Color = Settings.FactoryLimits.Color } }
             : current with { Whitepoint = 100, WhitepointOffset = 0, PendingWhitepoint = null, ActivePreset = null,
                 Limits = current.Limits with { Whitepoint = Settings.FactoryLimits.Whitepoint } };
-        return next.LearnedState != null && auto is ILearnedAutoCalculator
+        return next.LearnedState != null && LearningAvailable
             ? PlanLearned(next, LearningActionKind.ResetChannel, channel) : next;
     }
 
     private Settings RebasePreset(Settings current, Levels set)
     {
-        if (current.LearningEnabled && auto is ILearnedAutoCalculator)
+        if (current.LearningEnabled && LearningAvailable)
             return PlanLearned(current, LearningActionKind.Preset, value: set.Color, otherValue: set.Whitepoint);
         if (auto == null)
             return current;
@@ -325,7 +407,9 @@ public sealed partial class ProductEngine
 
     private Settings PlanLearning(Settings current, string value)
     {
-        if (auto is not ILearnedAutoCalculator)
+        if (learningStateUnavailable)
+            throw SystemFailure("The saved learning model cannot be read by this version of Redlight.");
+        if (!LearningAvailable)
             throw SystemFailure("Learning is unavailable in this copy of Redlight.");
         var (set, _) = GetLevels();
         switch (value)
@@ -353,10 +437,15 @@ public sealed partial class ProductEngine
     }
 
     private Settings PlanLearned(Settings current, LearningActionKind kind, LearningChannel channel = LearningChannel.Both,
-        double? value = null, double? otherValue = null, bool slider = false)
+        double? value = null, double? otherValue = null, bool slider = false, bool? upperLimit = null)
     {
         var result = ((ILearnedAutoCalculator)auto!).EvaluateLearning(AutoInputs(current, Now), current.LearnedState,
-            LearningContext(current, kind, channel, value, otherValue, slider));
+            LearningContext(current, kind, channel, value, otherValue, slider, upperLimit));
+        if (result.StateUnavailable)
+        {
+            learningStateUnavailable = true;
+            throw SystemFailure("The saved learning model cannot be read by this version of Redlight.");
+        }
         plannedSample = result.Sample;
         plannedLearning = result.Learning;
         return ApplyLearnedSettings(current, result);
@@ -384,6 +473,6 @@ public sealed partial class ProductEngine
     private static double Offset(double baseline, double desired, BandStatus band) => Banded(desired, band) - Banded(baseline, band);
 
     private LearningStatus LearningStatus() => learningStatus is { } latest
-        ? latest with { Enabled = settings.LearningEnabled, Summary = latest.Summary.ToArray() }
-        : new(settings.LearningEnabled, 0, [], 0, 0, 0);
+        ? latest with { Enabled = settings.LearningEnabled && !learningStateUnavailable, Summary = latest.Summary.ToArray() }
+        : new(settings.LearningEnabled && !learningStateUnavailable, 0, [], 0, 0, 0);
 }

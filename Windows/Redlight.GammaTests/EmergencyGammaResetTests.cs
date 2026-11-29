@@ -14,7 +14,8 @@ internal static class EmergencyGammaResetTests
 
         var calibrated = GammaRamp.Compose(null, 1, .9f, false);
         var foreign = GammaRamp.Compose(null, .8f, 1, false);
-        var lease = new GammaLease("matching", calibrated, new ushort[GammaRamp.Words], null);
+        var lease = new GammaLease("matching", calibrated, new ushort[GammaRamp.Words], null)
+            { CalibrationContext = "same display and profile" };
         var journal = new Dictionary<string, GammaLease> { [Source] = lease, [Other] = lease };
         var endpoint = new TestEndpoint(foreign);
         var excluded = new TestEndpoint(foreign) { Eligible = false };
@@ -45,6 +46,19 @@ internal static class EmergencyGammaResetTests
             _ => throw new InvalidOperationException("Do not retire a different display context."));
         Require(linear.Ok && linear.Displays[0].Baseline == "linear" &&
             endpoint.Ramp.SequenceEqual(GammaRamp.Compose(null, 1, 1, false)), "Verify explicit linear fallback.");
+
+        endpoint.CalibrationContext = lease.CalibrationContext;
+        endpoint.Ramp = lease.Owned;
+        var changedMode = EmergencyGammaReset.Reset(() => [Source], Open, () => true, journal, null, _ => true);
+        Require(changedMode.Ok && changedMode.Displays[0].Baseline == "capturedCalibration" &&
+            endpoint.Ramp.SequenceEqual(calibrated), "Preserve calibration if a changed mode still has the exact owned ramp.");
+
+        int quarantines = 0;
+        var unreadable = EmergencyGammaReset.Reset(() => [Source], Open, () => true, null, null,
+            _ => throw new InvalidOperationException("Quarantine before creating a replacement journal."),
+            () => ++quarantines == 1);
+        Require(unreadable.Ok && quarantines == 1 && unreadable.Warning?.Contains("quarantined") == true,
+            "Quarantine unreadable records only after a verified reset.");
 
         endpoint.Ramp = foreign;
         endpoint.IgnoreWrite = true;
@@ -117,6 +131,49 @@ internal static class EmergencyGammaResetTests
                 return result;
             });
         Require(offline.Ok, "An offline reset runs under the same desktop owner mutex.");
+
+        CheckForcedDesktopWriter(scope, signal);
+    }
+
+    private static void CheckForcedDesktopWriter(string scope, EventWaitHandle signal)
+    {
+        using var release = new ManualResetEventSlim();
+        using var ready = new ManualResetEventSlim();
+        var hungOwner = Task.Factory.StartNew(() =>
+        {
+            using var guard = new Mutex(true, scope + ".Desktop", out bool created);
+            Require(created, "Create an isolated hung desktop writer.");
+            ready.Set();
+            try { Require(release.Wait(TimeSpan.FromSeconds(5)), "Release the mock hung writer."); }
+            finally { guard.ReleaseMutex(); }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        try
+        {
+            Require(ready.Wait(TimeSpan.FromSeconds(5)), "Start the mock hung desktop owner.");
+            int attempts = 0;
+            var result = CliEmergencyReset.WithDesktopWriter(scope + ".Request", scope + ".Desktop", scope + ".Stop",
+                TimeSpan.FromMilliseconds(200), () => () =>
+                {
+                    Require(Volatile.Read(ref attempts) == 1 && signal.WaitOne(0),
+                        "Restore ramps only while holding the desktop lock after forced shutdown.");
+                    return new EmergencyGammaResult("No display ramp reset was verified.", null,
+                        [new(Source, "ineligible", null, "")]);
+                }, terminateOwner: () =>
+                {
+                    Require(signal.WaitOne(0), "Try cooperative shutdown before forcing the owner to exit.");
+                    Interlocked.Increment(ref attempts);
+                    release.Set();
+                    hungOwner.GetAwaiter().GetResult();
+                    return true;
+                });
+            Require(result.Ok && result.Warning is not null && !signal.WaitOne(0),
+                "A stopped host with no eligible SDR ramp returns a warning and clears the stop signal.");
+        }
+        finally
+        {
+            release.Set();
+            hungOwner.GetAwaiter().GetResult();
+        }
     }
 
     private static void Require(bool value, string message)
@@ -129,6 +186,7 @@ internal static class EmergencyGammaResetTests
     {
         public string Context { get; set; } = "matching";
         public bool Eligible { get; init; } = true;
+        public string? CalibrationContext { get; set; }
         internal ushort[] Ramp { get; set; } = ramp;
         internal int Writes { get; private set; }
         internal bool IgnoreWrite { get; set; }

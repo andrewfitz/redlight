@@ -17,10 +17,11 @@ internal static class LiveOutputChecks
         Require(new[] { useCompositor, gpuTintWarp, gpuTintUnavailable, gpuTintHardware }.Count(value => value) <= 1,
             "Select one output backend for each run.");
         int presenterAttempts = 0;
+        bool failPresenter = gpuTintUnavailable;
         Func<DirectCompositionTint>? createTestTint = injectGpuTint ? () =>
         {
-            presenterAttempts++;
-            if (gpuTintUnavailable)
+            Interlocked.Increment(ref presenterAttempts);
+            if (Volatile.Read(ref failPresenter))
                 throw new COMException("Simulated hardware device unavailable.", unchecked((int)0x887A0004));
             return new DirectCompositionTint(useWarp: true);
         } : null;
@@ -31,6 +32,15 @@ internal static class LiveOutputChecks
             useMonitorCompositor: compositorPreference, excludeCompositorFromCapture: false, createTestTint: createTestTint);
         var screen = output.GetDisplays().FirstOrDefault(screen => screen.Primary) ??
             throw new InvalidOperationException("A primary display is required.");
+        foreach (var (source, targets) in DisplayConfiguration.ActiveOutputs())
+        {
+            if (targets.Count > 1)
+            {
+                string sharedKey = "windows:source:" + source.ToUpperInvariant();
+                Require(output.GetDisplays().Count(display => display.Key == sharedKey) == 1,
+                    "A duplicated desktop source must have exactly one output control.");
+            }
+        }
         DisplayEffect[] active = [new(screen.Key, true, 70, 85, 100, false)];
         output.Apply(active);
         // Let initial Windows display and profile notifications settle before measuring.
@@ -116,6 +126,11 @@ internal static class LiveOutputChecks
             "Identical requests unexpectedly changed the native output.");
         Console.WriteLine($"{report.Backend}: 25,000 identical requests in {clock.Elapsed.TotalMilliseconds:F2} ms.");
 
+        MeasureChangingEffects(output, active);
+        Require(ReferenceEquals(activeReports, output.GetReports()),
+            "Changing only the tint strength unexpectedly republished the output reports.");
+        swatch.WaitFor(pixel => Matches(pixel, 0xffffff));
+
         if (testMultipleDisplays)
         {
             Require(useCompositor, "The multiple display test requires --compositor.");
@@ -161,12 +176,22 @@ internal static class LiveOutputChecks
         output.SetDesktopAvailable(true);
         Require(output.GetReports().Single(entry => entry.Key == screen.Key).State == "active",
             "Returning to the desktop did not restore the effect.");
-        nint gpuWindow = expectGpuTint ? swatch.WaitForFilterAbove("Redlight display tint", Environment.ProcessId) : 0;
+        if (gpuTintUnavailable)
+        {
+            Volatile.Write(ref failPresenter, false);
+            Require(SpinWait.SpinUntil(() => output.GetReports().Any(entry => entry.Key == screen.Key &&
+                entry.State == "active" && entry.Backend == WindowsDisplayOutput.GpuTintBackend), TimeSpan.FromSeconds(35)),
+                "The static tint never recovered DirectComposition after the presenter became available.");
+            swatch.WaitFor(pixel => Matches(pixel, 0xffffff));
+            Console.WriteLine("A static layered tint returned to DirectComposition without a new effect request.");
+        }
+        nint gpuWindow = expectGpuTint || gpuTintUnavailable
+            ? swatch.WaitForFilterAbove("Redlight display tint", Environment.ProcessId) : 0;
         output.Dispose();
         output.Dispose();
         Require(output.ShutdownError is null && output.GetReports().Count == 0,
             "Disposal left output state or a cleanup error.");
-        if (expectGpuTint)
+        if (gpuWindow != 0)
             Require(!DesktopSwatch.IsWindow(gpuWindow), "Disposal left the GPU tint window alive.");
         swatch.WaitFor(pixel => pixel == 0xffffff);
         try
@@ -179,6 +204,26 @@ internal static class LiveOutputChecks
             return;
         }
         throw new InvalidOperationException("The adapter accepted an effect after disposal.");
+    }
+
+    private static void MeasureChangingEffects(WindowsDisplayOutput output, DisplayEffect[] active)
+    {
+        const int count = 512;
+        DisplayEffect[] alternate = [active[0] with { Whitepoint = 75 }];
+        // Warm the changing path and alternate prebuilt requests to measure the output alone.
+        for (int i = 0; i < 32; i++)
+            output.Apply(i % 2 == 0 ? alternate : active);
+
+        long totalBefore = GC.GetTotalAllocatedBytes(precise: true);
+        long callerBefore = GC.GetAllocatedBytesForCurrentThread();
+        long started = Stopwatch.GetTimestamp();
+        for (int i = 0; i < count; i++)
+            output.Apply(i % 2 == 0 ? alternate : active);
+        var elapsed = Stopwatch.GetElapsedTime(started);
+        long callerBytes = GC.GetAllocatedBytesForCurrentThread() - callerBefore;
+        long totalBytes = GC.GetTotalAllocatedBytes(precise: true) - totalBefore;
+        Console.WriteLine($"{count} changing requests: {elapsed.TotalMilliseconds / count:F3} ms/request, " +
+            $"{callerBytes / count} caller bytes/request, {totalBytes / count} process bytes/request.");
     }
 
     private static void VerifyCrossProcessClick(DesktopSwatch swatch, OverlayTint tint)

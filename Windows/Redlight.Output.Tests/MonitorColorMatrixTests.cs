@@ -19,6 +19,12 @@ internal static class MonitorColorMatrixTests
         Check(tint with { Saturation = 0, Inverted = true }, input,
             [.55f * (1 - gray), .4125f * (1 - gray), .275f * (1 - gray), input[3], 1]);
 
+        const float fractionalSaturation = .9975f;
+        var nearNeutral = tint with { Saturation = 99.75 };
+        float Mix(float value) => value * fractionalSaturation + gray * (1 - fractionalSaturation);
+        Check(nearNeutral, input, [.55f * Mix(input[0]), .4125f * Mix(input[1]), .275f * Mix(input[2]), input[3], 1]);
+        Check(nearNeutral, [0, 0, 0, .7f, 1], [0, 0, 0, .7f, 1]);
+
         var paused = tint with { Enabled = false, Saturation = 0 };
         Require(!MonitorColorMatrix.IsNeeded(paused), "Pausing clears tint, whitepoint and saturation.");
         Check(paused, input, input);

@@ -43,12 +43,12 @@ public sealed class EmergencyGammaReset
         return Reset(GammaWindowsEndpoint.ActiveSources, GammaWindowsEndpoint.Open,
             () => RecordIntent(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 GammaWindowsEndpoint.SessionIdentity()),
-            current, beforeShutdown, journal.Write);
+            current, beforeShutdown, journal.Write, journal.Quarantine);
     }
 
     internal static EmergencyGammaResult Reset(Func<IReadOnlyList<string>?> activeSources, Func<string, IGammaEndpoint?> open,
         Func<bool> mark, IReadOnlyDictionary<string, GammaLease>? current, IReadOnlyDictionary<string, GammaLease>? beforeShutdown,
-        Func<IReadOnlyDictionary<string, GammaLease>, bool> writeJournal)
+        Func<IReadOnlyDictionary<string, GammaLease>, bool> writeJournal, Func<bool>? quarantineJournal = null)
     {
         if (activeSources() is not { Count: > 0 } sources)
             return new("Active displays are unavailable. Run this command from the unlocked local Windows desktop.", null, []);
@@ -72,17 +72,23 @@ public sealed class EmergencyGammaReset
                 continue;
             }
 
-            var owned = Match(current, source, endpoint.Context);
-            var saved = owned ?? Match(beforeShutdown, source, endpoint.Context);
+            var activeRamp = endpoint.Read();
+            var owned = Match(current, source, endpoint, activeRamp);
+            var saved = owned ?? Match(beforeShutdown, source, endpoint, activeRamp);
             var baseline = saved is null ? "linear" : "capturedCalibration";
             var ramp = saved?.Baseline ?? GammaRamp.Compose(null, 1, 1, false);
 
-            if (!Matches(endpoint.Read(), ramp))
+            if (!Matches(activeRamp, ramp))
             {
                 using var confirmed = open(source);
                 if (confirmed is null || !confirmed.Eligible || confirmed.Context != endpoint.Context)
                 {
                     displays.Add(new(source, "unavailable", baseline, "The display context changed before the reset."));
+                    continue;
+                }
+                if (saved is not null && saved.Context != endpoint.Context && !Matches(confirmed.Read(), activeRamp))
+                {
+                    displays.Add(new(source, "unavailable", baseline, "The owned ramp changed before the reset."));
                     continue;
                 }
                 confirmed.Write(ramp);
@@ -111,14 +117,26 @@ public sealed class EmergencyGammaReset
             error = "No display ramp reset was verified.";
         else if (displays.Any(display => display.Status is "unverified" or "unavailable"))
             error = "The reset could not be verified on every eligible display.";
+        if (current is null && error is null && quarantineJournal is not null)
+            warning = quarantineJournal()
+                ? "The verified reset quarantined the unreadable SDR gamma ownership journal."
+                : "The verified reset succeeded, but the unreadable SDR gamma ownership journal could not be quarantined.";
         return new(error, warning, displays);
     }
 
-    private static GammaLease? Match(IReadOnlyDictionary<string, GammaLease>? entries, string source, string context) =>
-        entries is not null && entries.TryGetValue(source, out var lease) && lease.Context == context ? lease : null;
+    private static GammaLease? Match(IReadOnlyDictionary<string, GammaLease>? entries, string source,
+        IGammaEndpoint endpoint, ushort[]? activeRamp)
+    {
+        if (entries is null || !entries.TryGetValue(source, out var lease))
+            return null;
+        if (lease.Context == endpoint.Context)
+            return lease;
+        return lease.CalibrationContext is not null && lease.CalibrationContext == endpoint.CalibrationContext &&
+            (Matches(activeRamp, lease.Owned) || Matches(activeRamp, lease.Previous)) ? lease : null;
+    }
 
-    private static bool Matches(ushort[]? current, ushort[] requested) =>
-        current is not null && current.AsSpan().SequenceEqual(requested);
+    private static bool Matches(ushort[]? current, ushort[]? requested) =>
+        current is not null && requested is not null && current.AsSpan().SequenceEqual(requested);
 
     private static bool RecordIntent(string userData, string? session)
     {

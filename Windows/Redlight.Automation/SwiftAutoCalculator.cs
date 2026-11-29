@@ -4,9 +4,11 @@ using System.Text.Json.Serialization;
 using Microsoft.Win32.SafeHandles;
 using Redlight.Engine;
 
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
 namespace Redlight.Automation;
 
-public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimelinePredictor, IDisposable
+public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimelinePredictor, IAutoTimeZoneSource, IDisposable
 {
     private readonly AutomationHandle context;
     private readonly object gate = new();
@@ -18,6 +20,9 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
     // Local time is supplied as an IANA identifier because Windows and Swift may return
     // different identifiers for the same local zone.
     private readonly Func<TimeZoneInfo>? timeZone;
+    private (string Id, int StandardOffsetSeconds, bool FixedOffset)? windowsZone;
+    private long nextTimeZoneCheck;
+    private string? nativeState;
 
     // One Windows zone spans several countries. The user's region picks the zone's city
     // there, which is the coordinate Auto follows until a device or manual location is set.
@@ -45,12 +50,23 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
 
     public (DateTimeOffset? Sunrise, GeoCoordinate? Location) ResolveSunrise(AutoInput input)
     {
-        var reply = Call("sunrise", input);
-        return (reply.Sunrise is { } seconds ? DateTimeOffset.UnixEpoch.AddSeconds(seconds) : null, reply.Location);
+        var (sunrise, location, _) = ResolveEnvironment(input);
+        return (sunrise, location);
     }
 
-    public LearnedAutoResult EvaluateLearning(AutoInput input, string? state, LearningAction action) =>
-        Call("learn", input, state, action).Learned ?? throw new InvalidOperationException("Missing learning result.");
+    public (DateTimeOffset? Sunrise, GeoCoordinate? Location, double? Elevation) ResolveEnvironment(AutoInput input)
+    {
+        var reply = Call("sunrise", input);
+        var sunrise = reply.Sunrise is { } seconds ? DateTimeOffset.UnixEpoch.AddSeconds(seconds) : (DateTimeOffset?)null;
+        return (sunrise, reply.Location, reply.Elevation);
+    }
+
+    public LearnedAutoResult EvaluateLearning(AutoInput input, string? state, LearningAction action)
+    {
+        var result = Call("learn", input, state, action).Learned ?? throw new InvalidOperationException("Missing learning result.");
+        return new(result.Sample, result.Limits, result.State ?? throw new InvalidOperationException("Missing learned state."),
+            result.Learning, result.ColorOffset, result.WhitepointOffset, result.StateUnavailable, result.DayClosed);
+    }
 
     public SolarTimelinePrediction? PredictTimeline(AutoInput input, string? state, LearningAction context)
     {
@@ -68,17 +84,23 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
     private unsafe WireReply Call(string operation, AutoInput input, string? state = null, LearningAction? action = null,
         bool? timeline = null)
     {
-        string local = timeZone?.Invoke().Id ?? CurrentTimeZoneId();
-        string zone = IanaZone(local, region());
-        var request = new WireRequest(operation, new WireInput(
-            (input.Now - DateTimeOffset.UnixEpoch).TotalSeconds, zone, input.Latitude, input.Longitude,
+        var local = LocalTimeZone();
+        string zone = IanaZone(local.Id, region());
+        var wireInput = new WireInput((input.Now - DateTimeOffset.UnixEpoch).TotalSeconds, zone,
+            local.FixedOffset ? local.StandardOffsetSeconds : null, input.Latitude, input.Longitude,
             input.Bedtime, input.Wake, input.Presets.Select(item =>
-                new WirePreset(item.Name, item.Color, item.Whitepoint)).ToArray(), input.Limits),
-            state, action, timeline);
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(request, WireOptions);
+                new WirePreset(item.Name, item.Color, item.Whitepoint)).ToArray(), input.Limits);
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(context.IsClosed, this);
+            // Native ABI v1 historically required the full state every time. Reuse it
+            // only when the library explicitly confirms it retained the previous reply.
+            bool reuseState = state is not null && state == nativeState;
+            var request = new WireRequest(operation, wireInput, reuseState ? null : state, action, timeline,
+                reuseState ? true : null);
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(request, WireOptions);
+            if (operation == "learn")
+                nativeState = null;
             IntPtr response = Native.Call(context, bytes, bytes.Length, out int size);
             if (response == IntPtr.Zero)
                 throw new InvalidOperationException("Redlight automation did not return a response.");
@@ -92,6 +114,16 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
                     ?? throw new InvalidOperationException("Redlight automation returned an empty response.");
                 if (reply.Error is { } error)
                     throw new InvalidOperationException($"Redlight automation could not calculate the target. {error}");
+                if (reply.Learned is { } learned)
+                {
+                    if (learned.StateUnchanged && reuseState)
+                    {
+                        learned = learned with { State = state };
+                        reply = reply with { Learned = learned };
+                    }
+                    if (learned.UsesCachedState)
+                        nativeState = learned.State;
+                }
                 return reply;
             }
             finally
@@ -133,20 +165,39 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
         catch (ArgumentException) { return null; }
     }
 
-    private static string CurrentTimeZoneId()
+    public (string Id, int StandardOffsetSeconds, bool FixedOffset) LocalTimeZone()
     {
-        string cached = TimeZoneInfo.Local.Id;
-        if (!OperatingSystem.IsWindows()
-            || Native.GetDynamicTimeZoneInformation(out var zone) == uint.MaxValue
-            || string.IsNullOrEmpty(zone.TimeZoneKeyName))
-            return cached;
+        if (timeZone != null || !OperatingSystem.IsWindows())
+            return DescribeTimeZone(timeZone?.Invoke() ?? TimeZoneInfo.Local);
 
-        // .NET caches the local zone until its cache is cleared. Keep wall-clock
-        // scheduling and the solar arc on the new clock when a user travels.
-        if (!string.Equals(cached, zone.TimeZoneKeyName, StringComparison.OrdinalIgnoreCase))
-            TimeZoneInfo.ClearCachedData();
-        return zone.TimeZoneKeyName;
+        lock (gate)
+        {
+            var now = Environment.TickCount64;
+            if (windowsZone is { } previous && now < nextTimeZoneCheck)
+                return previous;
+            nextTimeZoneCheck = now + 1000;
+            var current = TimeZoneInfo.Local;
+            if (Native.GetDynamicTimeZoneInformation(out var native) == uint.MaxValue)
+            {
+                windowsZone = DescribeTimeZone(current);
+                return windowsZone.Value;
+            }
+
+            var id = string.IsNullOrEmpty(native.TimeZoneKeyName) ? current.Id : native.TimeZoneKeyName;
+            var fixedOffset = native.DynamicDaylightTimeDisabled != 0;
+            var updated = (id, -(native.Bias + native.StandardBias) * 60, fixedOffset);
+            // Clear .NET's cached wall clock after a move or a change in Windows DST policy.
+            if (!string.Equals(current.Id, id, StringComparison.OrdinalIgnoreCase)
+                || (windowsZone is { } prior && prior != updated)
+                || (windowsZone is null && fixedOffset && current.SupportsDaylightSavingTime))
+                TimeZoneInfo.ClearCachedData();
+            windowsZone = updated;
+            return updated;
+        }
     }
+
+    private static (string Id, int StandardOffsetSeconds, bool FixedOffset) DescribeTimeZone(TimeZoneInfo zone) =>
+        (zone.Id, (int)zone.BaseUtcOffset.TotalSeconds, !zone.SupportsDaylightSavingTime);
 
     public void Dispose()
     {
@@ -154,12 +205,14 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
             context.Dispose();
     }
 
-    private sealed record WireRequest(string Operation, WireInput Input, string? State, LearningAction? Action, bool? Timeline);
-    private sealed record WireInput(double EpochSeconds, string TimeZone, double? Latitude, double? Longitude,
+    private sealed record WireRequest(string Operation, WireInput Input, string? State, LearningAction? Action, bool? Timeline, bool? ReuseState);
+    private sealed record WireInput(double EpochSeconds, string TimeZone, int? FixedOffsetSeconds, double? Latitude, double? Longitude,
         string? Bedtime, string? Wake, IReadOnlyList<WirePreset> Presets, LimitStatus Limits);
     private sealed record WirePreset(string Name, int ColorPercent, int WhitepointPercent);
-    private sealed record WireReply(AutoSample? Sample, double? Sunrise, LearnedAutoResult? Learned, string? Error,
-        WireTimeline? Timeline, GeoCoordinate? Location);
+    private sealed record WireReply(AutoSample? Sample, double? Sunrise, WireLearned? Learned, string? Error,
+        WireTimeline? Timeline, GeoCoordinate? Location, double? Elevation);
+    private sealed record WireLearned(AutoSample Sample, LimitStatus Limits, string? State, LearningStatus Learning,
+        double ColorOffset, double WhitepointOffset, bool StateUnavailable, bool DayClosed, bool UsesCachedState, bool StateUnchanged);
     private sealed record WireTimeline(IReadOnlyList<WirePoint> Points, double? NextSunset);
     private readonly record struct WirePoint(double EpochSeconds, double Elevation, double Color, double Whitepoint);
 
@@ -199,18 +252,27 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
     {
         private const string Library = "RedlightAutomation";
 
+        // The installer stages the Swift runtime DLLs beside the automation library.
+        private const DllImportSearchPath SwiftSearchPaths = DllImportSearchPath.AssemblyDirectory
+            | DllImportSearchPath.UseDllDirectoryForDependencies | DllImportSearchPath.System32;
+
+        [DefaultDllImportSearchPaths(SwiftSearchPaths)]
         [DllImport(Library, EntryPoint = "redlight_automation_abi_version", CallingConvention = CallingConvention.Cdecl)]
         internal static extern uint Version();
 
+        [DefaultDllImportSearchPaths(SwiftSearchPaths)]
         [DllImport(Library, EntryPoint = "redlight_automation_create", CallingConvention = CallingConvention.Cdecl)]
         internal static extern AutomationHandle Create();
 
+        [DefaultDllImportSearchPaths(SwiftSearchPaths)]
         [DllImport(Library, EntryPoint = "redlight_automation_destroy", CallingConvention = CallingConvention.Cdecl)]
         internal static extern void Destroy(IntPtr context);
 
+        [DefaultDllImportSearchPaths(SwiftSearchPaths)]
         [DllImport(Library, EntryPoint = "redlight_automation_call", CallingConvention = CallingConvention.Cdecl)]
         internal static extern IntPtr Call(AutomationHandle context, [In] byte[] bytes, int length, out int responseLength);
 
+        [DefaultDllImportSearchPaths(SwiftSearchPaths)]
         [DllImport(Library, EntryPoint = "redlight_automation_free", CallingConvention = CallingConvention.Cdecl)]
         internal static extern void Free(IntPtr response);
 

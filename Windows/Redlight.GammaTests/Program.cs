@@ -46,11 +46,13 @@ using (var gamma = new NativeGammaOutput(fake.Open))
     Check(fake.Ramp.SequenceEqual(GammaRamp.Compose(original, .72f, .8125f, false)), "no repeated composition");
     Check(fake.Writes == 2, "expected writes");
     Check(gamma.TryApply(Source, retarget, out _) && fake.Writes == 2, "avoid identical setter");
+    fake.Ramp = original.ToArray();
+    Check(gamma.TryApply(Source, retarget, out _) && fake.Writes == 3, "reapply after an OS baseline reset");
     Check(gamma.TryApply(Source, retarget with { Enabled = false }, out _), "pause");
-    Check(original.SequenceEqual(fake.Ramp) && fake.Writes == 3, "restore calibration on pause");
+    Check(original.SequenceEqual(fake.Ramp) && fake.Writes == 4, "restore calibration on pause");
     Check(gamma.TryApply(Source, requested, out _), "resume");
 }
-Check(original.SequenceEqual(fake.Ramp) && fake.Writes == 5, "restore calibration on exit");
+Check(original.SequenceEqual(fake.Ramp) && fake.Writes == 6, "restore calibration on exit");
 
 fake = new(original) { Eligible = false };
 using (var gamma = new NativeGammaOutput(fake.Open))
@@ -75,17 +77,15 @@ fake = new(original);
 using (var gamma = new NativeGammaOutput(fake.Open))
 {
     Check(gamma.TryApply(Source, requested, out _), "apply before mode change");
-    var previousRamp = fake.Ramp.ToArray();
     fake.Context = 2;
     Check(!gamma.TryApply(Source, requested, out _) && gamma.HasPendingRestore(Source),
         "avoid stacking when a changed context retains the previous ramp");
     Check(!gamma.Restore(Source, out _) && fake.Writes == 1, "never restore across changed mode");
     fake.Ramp = original.ToArray();
-    Check(!gamma.TryApply(Source, requested, out _) && !gamma.HasPendingRestore(Source), "allow overlay in new context");
-    fake.Context = 1;
-    fake.Ramp = previousRamp;
-    Check(gamma.Restore(Source, out _) && fake.Writes == 2 && fake.Ramp.SequenceEqual(original),
-        "restore when previous context returns");
+    Check(gamma.TryApply(Source, requested, out _) && gamma.HasPendingRestore(Source),
+        "retire an old context and apply against freshly read calibration");
+    Check(gamma.Restore(Source, out _) && fake.Writes == 3 && fake.Ramp.SequenceEqual(original),
+        "restore newly acquired calibration");
 }
 
 fake = new(new ushort[GammaRamp.Words]);
@@ -99,6 +99,9 @@ using (var gamma = new NativeGammaOutput(fake.Open))
 {
     Check(!gamma.TryApply(Source, requested, out _) && !gamma.HasPendingRestore(Source), "setter success is insufficient");
     Check(!gamma.TryApply(Source, requested, out _) && fake.Writes == 1, "do not retry driver rejection each frame");
+    fake.ReportSuccessWithoutWriting = false;
+    Check(gamma.TryApply(Source, requested with { Color = 89 }, out _) && fake.Writes == 2,
+        "a driver rejection does not block a different ramp");
 }
 
 fake = new(original);
@@ -148,6 +151,17 @@ using (var gamma = new NativeGammaOutput(fake.Open))
     fake.ReportSuccessWithoutWriting = false;
     Check(gamma.Restore(Source, out _) && !gamma.HasPendingRestore(Source) && fake.Ramp.SequenceEqual(original),
         "retry failed restoration");
+}
+
+fake = new(original);
+bool unlocked = true;
+using (var gamma = new NativeGammaOutput(source => unlocked ? fake.Open(source) : null, openForRestore: fake.Open))
+{
+    Check(gamma.TryApply(Source, requested, out _), "apply before a session lock");
+    unlocked = false;
+    Check(!gamma.TryApply(Source, requested, out _) && fake.Writes == 1, "no new tint while locked");
+    Check(gamma.Restore(Source, out _) && fake.Writes == 2 && fake.Ramp.SequenceEqual(original),
+        "an exactly owned ramp can be restored through the restore-only endpoint");
 }
 
 var left = new FakeGamma(original);
@@ -254,10 +268,10 @@ static void CheckJournal()
 {
     const string source = @"\\.\DISPLAY1";
     string context = new('B', 64);
-    string session = new('A', 64);
+    string boot = new('A', 64);
     byte[] key = RandomNumberGenerator.GetBytes(32);
     string directory = Path.Combine(Path.GetTempPath(), "redlight-gamma-" + Guid.NewGuid().ToString("N"));
-    var journal = new GammaOwnershipJournal(directory, () => session, Seal, Unseal);
+    var journal = new GammaOwnershipJournal(directory, () => boot, Seal, Unseal);
     string file = Path.Combine(directory, "sdr-gamma-ownership.bin");
     var baseline = GammaRamp.Compose(null, 1, 1, false);
     var last = GammaRamp.Compose(baseline, .78f, .85f, false);
@@ -295,14 +309,28 @@ static void CheckJournal()
         }
 
         Seed(lease);
-        session = new('C', 64);
-        var differentSession = new FakeGamma(candidate);
-        using (var restarted = new NativeGammaOutput(differentSession.Open, journal: journal))
+        boot = new('C', 64);
+        var previousBoot = new FakeGamma(candidate);
+        using (var restarted = new NativeGammaOutput(previousBoot.Open, journal: journal))
         {
-            Check(restarted.Recover().Count == 0 && differentSession.Writes == 0, "different login is not recovery ownership");
+            Check(restarted.Recover().Count == 0 && previousBoot.Writes == 0, "a different boot invalidates recovery ownership");
         }
-        session = new('A', 64);
-        Check(journal.Read()?.Count == 1, "other login did not erase pending recovery");
+        boot = new('A', 64);
+
+        // The installed v1 format stamps the login and has no calibration-context field.
+        var legacy = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Version = 1,
+            Session = new string('D', 64),
+            Items = new Dictionary<string, object> { [source] = new { Context = context, Baseline = baseline, Owned = candidate, Previous = last } }
+        });
+        File.WriteAllBytes(file, Seal(legacy));
+        var differentLogin = new FakeGamma(candidate);
+        using (var restarted = new NativeGammaOutput(differentLogin.Open, journal: journal))
+        {
+            Check(restarted.Recover().Count == 0 && differentLogin.Writes == 1 &&
+                differentLogin.Ramp.SequenceEqual(baseline), "a legacy journal can restore an exactly owned ramp after login");
+        }
 
         Seed(lease);
         byte[] protectedSnapshot = File.ReadAllBytes(file);
@@ -321,7 +349,19 @@ static void CheckJournal()
             Check(!restarted.TryApply(source, effect, out _) && tampered.Writes == 0, "oversized journal rejected");
         }
 
-        Seed(null);
+        using (var guard = journal.Acquire())
+        {
+            Check(guard is not null && journal.Quarantine(), "quarantine a corrupt snapshot under its guard");
+            Check(journal.Read()?.Count == 0 && File.Exists(file + ".unreadable"),
+                "quarantine preserves the old file and unblocks recovery");
+        }
+
+        int prepares = 0;
+        var countingJournal = new GammaOwnershipJournal(directory, () => boot, bytes =>
+        {
+            prepares++;
+            return Seal(bytes);
+        }, Unseal);
         File.WriteAllText(Path.Combine(directory, "sdr-gamma-ownership.tmp"), "partial snapshot");
         var tracked = new FakeGamma(baseline);
         int nonRestoreWrites = 0;
@@ -336,15 +376,16 @@ static void CheckJournal()
                 "sync exact candidate and last-owned samples before native write");
             nonRestoreWrites++;
         };
-        using (var writer = new NativeGammaOutput(tracked.Open, journal: journal))
+        using (var writer = new NativeGammaOutput(tracked.Open, journal: countingJournal))
         {
             Check(writer.TryApply(source, effect, out _), "journaled write despite abandoned temporary snapshot");
             Check(writer.TryApply(source, effect with { Color = 69 }, out _), "journaled retarget");
-            Check(journal.Read()?[source].Previous is null && nonRestoreWrites == 2, "promote verified candidate");
+            Check(journal.Read()?[source].Previous is not null && nonRestoreWrites == 2 && prepares == 2,
+                "one durable prepare per ramp covers both sides of a crash");
         }
 
         Seed(null);
-        var inaccessible = new GammaOwnershipJournal(directory, () => session, _ => null, Unseal);
+        var inaccessible = new GammaOwnershipJournal(directory, () => boot, _ => null, Unseal);
         tracked = new FakeGamma(baseline);
         using (var writer = new NativeGammaOutput(tracked.Open, journal: inaccessible))
         {

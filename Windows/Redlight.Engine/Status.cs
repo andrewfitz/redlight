@@ -14,7 +14,7 @@ public sealed partial class ProductEngine
         IReadOnlyList<DisplayStatus> Displays, DisplayStatus? KelvinDisplay, BandStatus? KelvinRange, bool Enabled);
 
     private sealed record AppSnapshot(StoredRule[] Source, ForegroundApp? Foreground, StoredRule? Rule,
-        AppStatus? Current, IReadOnlyList<AppStatus> Rules);
+        AppStatus? Current, IReadOnlyList<AppStatus> Rules, bool Truncated);
 
     private DisplaySnapshot SnapshotDisplays()
     {
@@ -53,8 +53,34 @@ public sealed partial class ProductEngine
         var activeRule = ActiveRule;
         var current = foreground == null ? null : activeRule?.ToStatus(foreground.Name)
             ?? new AppStatus(foreground.BundleID, foreground.Name, EmptyRule);
-        var rules = settings.Rules.Select(rule => rule.ToStatus(activeRule == rule ? foreground?.Name : null)).ToArray();
-        return appSnapshot = new(settings.Rules, foreground, activeRule, current, Array.AsReadOnly(rules));
+        var page = BuildAppRulesPage(0, activeRule);
+        return appSnapshot = new(settings.Rules, foreground, activeRule, current, page.Rules,
+            page.NextOffset.HasValue);
+    }
+
+    public (IReadOnlyList<AppStatus> Rules, int? NextOffset) GetAppRulesPage(int offset)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        lock (gate)
+            return BuildAppRulesPage(offset, ActiveRule);
+    }
+
+    private (IReadOnlyList<AppStatus> Rules, int? NextOffset) BuildAppRulesPage(int offset, StoredRule? activeRule)
+    {
+        var rules = new List<AppStatus>();
+        var remaining = AppRuleReplyBudget;
+        while (offset < settings.Rules.Length)
+        {
+            var rule = settings.Rules[offset];
+            var status = rule.ToStatus(activeRule == rule ? foreground?.Name : null);
+            var bytes = RuleReplyBytes(status);
+            if (bytes > remaining)
+                return (rules.AsReadOnly(), offset);
+            rules.Add(status);
+            remaining -= bytes;
+            offset++;
+        }
+        return (rules.AsReadOnly(), null);
     }
 
     private IReadOnlyList<PresetStatus> SnapshotPresets()

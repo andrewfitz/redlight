@@ -14,6 +14,7 @@ public sealed partial class ProductEngine : IDisposable
     private Settings settings;
     private DisplayDescriptor[] displays = [];
     private ForegroundApp? foreground;
+    private (ForegroundApp? Foreground, StoredRule[]? Rules, StoredRule? Rule) ruleLookup;
     private PeekLease? peek;
     private PeekLease? shortcutPeek;
     private LimitPreview? limitPreview;
@@ -21,6 +22,13 @@ public sealed partial class ProductEngine : IDisposable
     private LoginStatus? login;
     private string? outputError;
     private string? settingsError;
+    private Settings? pendingSettings;
+    private long pendingSettingsSince;
+    private long settingsChangedAt;
+    private long? lastSettingsFailure;
+    private static readonly TimeSpan SettingsDebounce = TimeSpan.FromMilliseconds(350);
+    private static readonly TimeSpan SettingsMaximumDelay = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan SettingsRetryDelay = TimeSpan.FromSeconds(1);
     private bool disposed;
     private DateTimeOffset? sunrise;
     private GeoCoordinate? effectiveLocation;
@@ -28,12 +36,18 @@ public sealed partial class ProductEngine : IDisposable
     private DateTimeOffset nextAutoRefresh;
     private AutoSample? sample;
     private string? autoError;
+    private readonly string? automationUnavailable;
     private DisplayEffect[] lastApplied = [];
     private bool forceApply;
     private DisplayEffect[] targetEffects = [];
-    private Fade? fade;
+    private readonly Fade?[] fades = new Fade?[4];
+    private bool Fading => Array.Exists(fades, static fade => fade is not null);
+    private int outputFailures;
+    private long outputFailedAt;
+    private TimeSpan OutputRetryDelay => TimeSpan.FromMilliseconds(100 << Math.Min(outputFailures - 1, 5));
+    private bool quitting;
     private (Levels Levels, bool Hidden, DisplayDescriptor[] Displays,
-        Dictionary<string, DisplayPreference> Preferences)? effectInputs;
+        Dictionary<string, DisplayPreference> Preferences, bool SaturationSupported)? effectInputs;
     private static readonly DisplayPreference DefaultPreference = new();
 
     private static readonly TimeSpan LimitPreviewDuration = TimeSpan.FromSeconds(2);
@@ -41,16 +55,20 @@ public sealed partial class ProductEngine : IDisposable
     private sealed record SaturationPreview(long Timestamp, int Value);
     private sealed record PeekLease(long Timestamp, bool WasPaused);
     private sealed record Fade(long Timestamp, TimeSpan Duration, DisplayEffect[] From, bool GlobalLevels);
-    private readonly record struct Levels(int Color, int Whitepoint, int Saturation);
+    [Flags]
+    private enum LevelChannels { None = 0, Color = 1, Whitepoint = 2, Saturation = 4, All = 7 }
+
+    private readonly record struct Levels(double Color, double Whitepoint, double Saturation);
 
     public ProductEngine(string settingsDirectory, IDisplayOutput output, IAutoCalculator? auto = null,
-        TimeProvider? clock = null, ISystemSettings? system = null, string version = "2.0.0")
+        TimeProvider? clock = null, ISystemSettings? system = null, string version = "2.0.0", string? automationUnavailable = null)
     {
         this.output = output;
         this.auto = auto;
         this.clock = clock ?? TimeProvider.System;
         this.system = system;
         this.version = version;
+        this.automationUnavailable = automationUnavailable;
         store = new(settingsDirectory);
         (settings, settingsError) = store.Load();
         RefreshCore();
@@ -90,6 +108,7 @@ public sealed partial class ProductEngine : IDisposable
                 .ToArray();
             displays = next;
             forceApply = true;
+            outputFailures = 0;
             RefreshCore(.7);
         }
     }
@@ -100,6 +119,7 @@ public sealed partial class ProductEngine : IDisposable
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             forceApply = true;
+            outputFailures = 0;
             RefreshCore();
         }
     }
@@ -112,9 +132,10 @@ public sealed partial class ProductEngine : IDisposable
             if (foreground == app)
                 return;
             saturationPreview = null;
+            var wasPauseRule = ActiveRule?.Kind == "pause";
             foreground = app;
             InvalidateAuto();
-            RefreshCore(.4);
+            RefreshCore(wasPauseRule != (ActiveRule?.Kind == "pause") ? .7 : .4);
         }
     }
 
@@ -127,17 +148,37 @@ public sealed partial class ProductEngine : IDisposable
         }
     }
 
-    public void SetAutomaticLocation(double? latitude, double? longitude)
+    public void SetAutomaticLocation(double? latitude, double? longitude, int? acquiredOffset = null)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            if (!settings.DeviceLocationEnabled || !ValidLocation(latitude, longitude)
-                || settings.LastLatitude == latitude && settings.LastLongitude == longitude)
+            var offset = AutoZone().StandardOffsetSeconds;
+            if (!settings.DeviceLocationEnabled || settings.Latitude.HasValue || !ValidLocation(latitude, longitude)
+                || acquiredOffset.HasValue && acquiredOffset != offset)
                 return;
-            TrySave(settings with { LastLatitude = latitude, LastLongitude = longitude });
+            if (settings.LastLocationOffsetSeconds == offset && settings.LastLatitude == latitude && settings.LastLongitude == longitude)
+            {
+                deviceFixAcquiredAt = clock.GetTimestamp();
+                return;
+            }
+            if (!TryCommitSettings(settings with { LastLatitude = latitude, LastLongitude = longitude, LastLocationOffsetSeconds = offset }))
+                return;
             InvalidateAuto(resetSunrise: true);
             RefreshCore(2, globalLevels: true);
+            deviceFixAcquiredAt = clock.GetTimestamp();
+        }
+    }
+
+    public void BeginQuit()
+    {
+        lock (gate)
+        {
+            if (disposed || quitting)
+                return;
+            quitting = true;
+            outputFailures = 0;
+            RefreshCore(.7);
         }
     }
 
@@ -147,7 +188,7 @@ public sealed partial class ProductEngine : IDisposable
         {
             if (disposed)
                 return;
-            TrySave(settings, flushLearning: true);
+            FlushSettings();
             disposed = true;
             output.Dispose();
         }
@@ -157,9 +198,35 @@ public sealed partial class ProductEngine : IDisposable
     private bool Enabled => displays.Any(display => Preference(display.Key).Enabled);
     private bool Peeking => peek != null || shortcutPeek != null;
     private bool Paused => settings.PausedUntil > Now;
-    private StoredRule? ActiveRule => foreground == null ? null : FindRule(foreground.BundleID)
-        ?? FindRule(foreground.ExecutablePath ?? foreground.BundleID)
-        ?? FindRule(ExecutableName(foreground.ExecutablePath ?? foreground.BundleID));
+    private bool SupportsSaturation => output.Capabilities is { Saturation: true } or { DesktopWideColorTransform: true };
+    private StoredRule? ActiveRule
+    {
+        get
+        {
+            if (ruleLookup.Foreground != foreground || ruleLookup.Rules != settings.Rules)
+                ruleLookup = (foreground, settings.Rules, ResolveForegroundRule());
+            return ruleLookup.Rule;
+        }
+    }
+
+    private StoredRule? ResolveForegroundRule()
+    {
+        if (foreground is null)
+            return null;
+        var executable = foreground.ExecutablePath ?? foreground.BundleID;
+        return FindRule(foreground.BundleID) ?? FindRule(executable)
+            ?? FindVersionedRule(executable) ?? FindRule(ExecutableName(executable));
+    }
+
+    private StoredRule? FindVersionedRule(string executable)
+    {
+        var stable = ApplicationIdentity.StablePath(executable);
+        if (stable == executable)
+            return null;
+        return FindRule(stable) ?? Array.Find(settings.Rules, rule =>
+            ApplicationIdentity.StablePath(rule.BundleID).Equals(stable, StringComparison.OrdinalIgnoreCase));
+    }
+
     private StoredRule? FindRule(string id)
     {
         foreach (var rule in settings.Rules)
@@ -176,29 +243,70 @@ public sealed partial class ProductEngine : IDisposable
 
     private Dictionary<string, DisplayPreference> CopyDisplays() => new(settings.Displays, StringComparer.OrdinalIgnoreCase);
 
-    private bool TrySave(Settings candidate, bool flushLearning = false)
+    public void FlushSettings()
     {
-        if (candidate == settings && !(flushLearning && learnedStateDirty))
+        lock (gate)
+        {
+            if (!disposed)
+                FlushPendingSettings(includeLearning: true);
+        }
+    }
+
+    private bool TryCommitSettings(Settings candidate)
+    {
+        if (candidate == settings)
             return true;
+        if (store.WriteBlockReason is not null)
+            return false;
+
+        var timestamp = clock.GetTimestamp();
+        if (pendingSettings is null)
+            pendingSettingsSince = timestamp;
+        settingsChangedAt = timestamp;
+        pendingSettings = settings = candidate;
+        return true;
+    }
+
+    private TimeSpan? SettingsRefreshDelay(long timestamp)
+    {
+        if (pendingSettings is null)
+            return null;
+        if (lastSettingsFailure is { } failedAt)
+            return SettingsRetryDelay - clock.GetElapsedTime(failedAt, timestamp);
+
+        var trailing = SettingsDebounce - clock.GetElapsedTime(settingsChangedAt, timestamp);
+        var maximum = SettingsMaximumDelay - clock.GetElapsedTime(pendingSettingsSince, timestamp);
+        return trailing < maximum ? trailing : maximum;
+    }
+
+    private bool FlushPendingSettings(bool includeLearning = false)
+    {
+        var candidate = includeLearning && (learnedStateDirty || pendingSettings is not null) ? settings : pendingSettings;
+        if (candidate is null || store.WriteBlockReason is not null)
+            return candidate is null;
         try
         {
             store.Save(candidate);
-            settings = candidate;
-            learnedStateDirty = false;
-            nextLearningSave = default;
+            pendingSettings = null;
+            lastSettingsFailure = null;
             settingsError = null;
+            if (candidate == settings)
+                learnedStateDirty = false;
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
         {
+            lastSettingsFailure = clock.GetTimestamp();
             settingsError = "Redlight could not save the settings. " + error.Message;
             return false;
         }
     }
 
-    private void RefreshCore(double transitionSeconds = 0, bool globalLevels = false)
+    private void RefreshCore(double transitionSeconds = 0, bool globalLevels = false, LevelChannels immediate = LevelChannels.None, bool snapChanges = false)
     {
         var timestamp = clock.GetTimestamp();
+        if (SettingsRefreshDelay(timestamp) is { } saveIn && saveIn <= TimeSpan.Zero)
+            FlushPendingSettings();
         var now = Now;
         if (limitPreview is { } preview &&
             (clock.GetElapsedTime(preview.Timestamp, timestamp) >= LimitPreviewDuration || !settings.Adaptive))
@@ -220,24 +328,41 @@ public sealed partial class ProductEngine : IDisposable
         {
             if (deadline <= now)
             {
-                TrySave(settings with { PausedUntil = null });
+                TryCommitSettings(settings with { PausedUntil = null });
                 transitionSeconds = Math.Max(transitionSeconds, .7);
             }
             else if (!settings.PauseUsesDeadline && deadline - now > TimeSpan.FromMinutes(settings.PauseMinutes))
             {
-                TrySave(settings with { PausedUntil = now.AddMinutes(settings.PauseMinutes) });
+                TryCommitSettings(settings with { PausedUntil = now.AddMinutes(settings.PauseMinutes) });
             }
         }
 
+        var wasRising = sample?.Rising;
         RefreshAuto(now);
+        if (!quitting && settings.Adaptive &&
+            (animateLearningDay || wasRising is bool rising && sample?.Rising is bool newRising && rising != newRising))
+        {
+            transitionSeconds = Math.Max(transitionSeconds, 2);
+            globalLevels = true;
+        }
         var activeRule = ActiveRule;
-        var (_, levels) = GetLevels(activeRule);
+        var saturationSupported = SupportsSaturation;
+        var (_, levels) = GetLevels(activeRule, saturationSupported);
         if (limitPreview is { } limit)
             levels = limit.Channel == LearningChannel.Color
                 ? levels with { Color = limit.Value }
                 : levels with { Whitepoint = limit.Value };
-        var hideTint = Paused || Peeking || activeRule?.Kind == "pause";
-        var inputs = (levels, hideTint, displays, settings.Displays);
+        var hideTint = quitting || Paused || Peeking || activeRule?.Kind == "pause";
+        if (hideTint && !quitting)
+            immediate = LevelChannels.None;
+        if (!saturationSupported)
+            immediate |= LevelChannels.Saturation;
+        for (var channel = 0; channel < fades.Length; channel++)
+        {
+            if ((immediate & (LevelChannels)(1 << channel)) != 0)
+                fades[channel] = null;
+        }
+        var inputs = (levels, hideTint, displays, settings.Displays, saturationSupported);
         if (effectInputs != inputs)
         {
             effectInputs = inputs;
@@ -247,25 +372,42 @@ public sealed partial class ProductEngine : IDisposable
                 var key = displays[index].Key;
                 var preference = Preference(key);
                 desired[index] = hideTint || !preference.Enabled
-                    ? new(key, false, 100, 100, 100, preference.Inverted)
+                    ? new(key, false, 100, 100, 100, !quitting && preference.Inverted)
                     : new(key, true, preference.ColorOverride ?? levels.Color,
                         preference.WhitepointOverride ?? levels.Whitepoint,
-                        preference.SaturationOverride ?? levels.Saturation, preference.Inverted);
+                        saturationSupported ? preference.SaturationOverride ?? levels.Saturation : 100, preference.Inverted);
             }
             if (!targetEffects.SequenceEqual(desired))
             {
-                var current = Render(timestamp);
-                targetEffects = desired;
-                fade = transitionSeconds > 0
-                    ? new(timestamp, TimeSpan.FromSeconds(transitionSeconds), AlignEffects(current, desired), globalLevels)
-                    : fade is { } previous
-                        ? new(timestamp, previous.Duration - clock.GetElapsedTime(previous.Timestamp, timestamp),
-                            AlignEffects(current, desired), previous.GlobalLevels)
+                var current = AlignEffects(lastApplied, desired);
+                var previousTarget = AlignEffects(targetEffects, desired);
+                var inventoryChanged = !targetEffects.Select(effect => effect.Key)
+                    .SequenceEqual(desired.Select(effect => effect.Key), StringComparer.OrdinalIgnoreCase);
+                for (var channel = 0; channel < fades.Length; channel++)
+                {
+                    if (!inventoryChanged && desired.Select(effect => Level(effect, channel))
+                        .SequenceEqual(previousTarget.Select(effect => Level(effect, channel))))
+                        continue;
+                    if ((snapChanges && transitionSeconds == 0) ||
+                        (immediate & (LevelChannels)(1 << channel)) != 0 ||
+                        desired.Select(effect => Level(effect, channel))
+                            .SequenceEqual(current.Select(effect => Level(effect, channel))))
+                    {
+                        fades[channel] = null;
+                        continue;
+                    }
+                    var duration = transitionSeconds > 0 ? TimeSpan.FromSeconds(transitionSeconds) :
+                        fades[channel] is { } previous
+                            ? previous.Duration - clock.GetElapsedTime(previous.Timestamp, timestamp) : TimeSpan.Zero;
+                    fades[channel] = duration > TimeSpan.Zero
+                        ? new(timestamp, duration, current, transitionSeconds > 0 ? globalLevels : fades[channel]!.GlobalLevels)
                         : null;
+                }
+                targetEffects = desired;
             }
         }
         var rendered = Render(timestamp);
-        if (saturationPreview is { } drag && !hideTint && activeRule?.Saturation is null)
+        if (saturationSupported && saturationPreview is { } drag && !hideTint && activeRule?.Saturation is null)
         {
             // Preview only this channel. A color or white-point fade continues underneath.
             var previewed = new DisplayEffect[rendered.Length];
@@ -278,6 +420,8 @@ public sealed partial class ProductEngine : IDisposable
             }
             rendered = previewed;
         }
+        if (outputFailures > 0 && clock.GetElapsedTime(outputFailedAt, timestamp) < OutputRetryDelay)
+            return;
         if (!forceApply && outputError == null && lastApplied.SequenceEqual(rendered))
             return;
         try
@@ -286,40 +430,61 @@ public sealed partial class ProductEngine : IDisposable
             lastApplied = rendered;
             forceApply = false;
             outputError = null;
+            outputFailures = 0;
         }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             outputError = error.Message;
+            outputFailedAt = clock.GetTimestamp();
+            outputFailures = Math.Min(outputFailures + 1, 6);
         }
     }
 
     private DisplayEffect[] Render(long timestamp)
     {
-        if (fade is not { } transition)
-            return targetEffects;
-        var elapsed = clock.GetElapsedTime(transition.Timestamp, timestamp);
-        if (elapsed >= transition.Duration)
+        Span<double> progress = stackalloc double[fades.Length];
+        for (var channel = 0; channel < fades.Length; channel++)
         {
-            fade = null;
-            return targetEffects;
+            if (fades[channel] is not { } transition)
+                continue;
+            var elapsed = clock.GetElapsedTime(transition.Timestamp, timestamp);
+            if (elapsed >= transition.Duration)
+                fades[channel] = null;
+            else
+            {
+                var time = elapsed / transition.Duration;
+                progress[channel] = 1 - time * time * (3 - 2 * time);
+            }
         }
-        var time = elapsed / transition.Duration;
-        var amount = time * time * (3 - 2 * time);
+        if (!Fading)
+            return targetEffects;
         var rendered = new DisplayEffect[targetEffects.Length];
         for (var index = 0; index < rendered.Length; index++)
         {
             var target = targetEffects[index];
-            var start = transition.From[index];
             rendered[index] = target with
             {
-                Enabled = start.Enabled || target.Enabled,
-                Color = Whole(start.Color + (target.Color - start.Color) * amount),
-                Whitepoint = Whole(start.Whitepoint + (target.Whitepoint - start.Whitepoint) * amount),
-                Saturation = Whole(start.Saturation + (target.Saturation - start.Saturation) * amount)
+                Enabled = target.Enabled || fades[0]?.From[index].Enabled == true
+                    || fades[1]?.From[index].Enabled == true || fades[2]?.From[index].Enabled == true
+                    || fades[3]?.From[index].Enabled == true,
+                Color = Interpolate(fades[0], index, 0, target.Color, progress[0]),
+                Whitepoint = Interpolate(fades[1], index, 1, target.Whitepoint, progress[1]),
+                Saturation = Interpolate(fades[2], index, 2, target.Saturation, progress[2])
             };
         }
         return rendered;
     }
+
+    private static double Interpolate(Fade? fade, int index, int channel, double target, double remaining) =>
+        fade is null ? target : target + (Level(fade.From[index], channel) - target) * remaining;
+
+    private static double Level(DisplayEffect effect, int channel) => channel switch
+    {
+        0 => effect.Color,
+        1 => effect.Whitepoint,
+        2 => effect.Saturation,
+        _ => effect.Enabled ? 1 : 0
+    };
 
     private static DisplayEffect[] AlignEffects(DisplayEffect[] current, DisplayEffect[] desired)
     {
@@ -335,29 +500,30 @@ public sealed partial class ProductEngine : IDisposable
 
     private (Levels Set, Levels Target) GetLevels() => GetLevels(ActiveRule);
 
-    private (Levels Set, Levels Target) GetLevels(StoredRule? activeRule)
+    private (Levels Set, Levels Target) GetLevels(StoredRule? activeRule, bool? supportsSaturation = null)
     {
         var set = new Levels(settings.Color, settings.Whitepoint, settings.Saturation);
         if (settings.Adaptive && sample is { Elevation: not null } calculated)
         {
-            var learned = settings.LearningEnabled && auto is ILearnedAutoCalculator;
+            var learned = settings.LearningEnabled && LearningAvailable;
             set = set with
             {
-                Color = learned ? Whole(calculated.Color) : ApplyAuto(
+                Color = learned ? Math.Clamp(calculated.Color, 0, 100) : ApplyAutoContinuous(
                     AutoBaseline(calculated, settings, LearningChannel.Color), settings.ColorOffset, settings.Limits.Color),
-                Whitepoint = learned ? Whole(calculated.Whitepoint) : ApplyAuto(
+                Whitepoint = learned ? Math.Clamp(calculated.Whitepoint, 0, 100) : ApplyAutoContinuous(
                     AutoBaseline(calculated, settings, LearningChannel.Whitepoint), settings.WhitepointOffset, settings.Limits.Whitepoint)
             };
         }
-        var target = set with { Saturation = settings.SaturationEnabled ? set.Saturation : 100 };
+        var saturationSupported = supportsSaturation ?? SupportsSaturation;
+        var target = set with { Saturation = saturationSupported && settings.SaturationEnabled ? set.Saturation : 100 };
         if (activeRule is { } rule)
         {
             target = rule.Kind switch
             {
-                "hold" => new(rule.Color, rule.Whitepoint, rule.Saturation ?? target.Saturation),
+                "hold" => new(rule.Color, rule.Whitepoint, (saturationSupported ? rule.Saturation : null) ?? target.Saturation),
                 "shift" => new(Shift(target.Color, rule.Color, settings.Limits.Color),
                     Shift(target.Whitepoint, rule.Whitepoint, settings.Limits.Whitepoint),
-                    Whole(target.Saturation + (rule.Saturation ?? 0))),
+                    Math.Clamp(target.Saturation + (saturationSupported ? rule.Saturation ?? 0 : 0), 0, 100)),
                 _ => target
             };
         }
@@ -367,13 +533,13 @@ public sealed partial class ProductEngine : IDisposable
     private bool LeaseExpired(PeekLease? lease, long timestamp) =>
         lease is { } active && clock.GetElapsedTime(active.Timestamp, timestamp) >= TimeSpan.FromSeconds(4);
 
-    private int Shift(int baseline, int offset, BandStatus band)
+    private double Shift(double baseline, double offset, BandStatus band)
     {
         if (!settings.Adaptive)
-            return Whole(baseline + offset);
+            return Math.Clamp(baseline + offset, 0, 100);
         if (band.Min == band.Max)
             return baseline;
-        return Whole(Math.Clamp(baseline + offset, Math.Min(band.Min, baseline), Math.Max(band.Max, baseline)));
+        return Math.Clamp(baseline + offset, Math.Min(band.Min, baseline), Math.Max(band.Max, baseline));
     }
 
     private ProductStatus SnapshotCore()
@@ -394,17 +560,17 @@ public sealed partial class ProductEngine : IDisposable
             && settings.PendingWhitepoint == null && (learningStatus?.WhitepointAnchors ?? 0) == 0;
         return new()
         {
-            On = enabled && !paused,
+            On = enabled && !paused && !quitting,
             Enabled = enabled,
             Displays = displayStatus.Displays,
-            Color = new(set.Color, target.Color),
-            Whitepoint = new(set.Whitepoint, target.Whitepoint),
+            Color = new(Whole(set.Color), Whole(target.Color)),
+            Whitepoint = new(Whole(set.Whitepoint), Whole(target.Whitepoint)),
             ColorIsDefault = colorAutoIsDefault && (settings.Adaptive || settings.Color == 100),
             WhitepointIsDefault = whitepointAutoIsDefault && (settings.Adaptive || settings.Whitepoint == 100),
             ColorAutoSettingsAreDefault = colorAutoIsDefault,
             WhitepointAutoSettingsAreDefault = whitepointAutoIsDefault,
-            Saturation = new(set.Saturation, target.Saturation),
-            ColorKelvin = scale is null ? null : new(scale[set.Color], scale[target.Color]),
+            Saturation = new(Whole(set.Saturation), Whole(target.Saturation)),
+            ColorKelvin = scale is null ? null : new(scale[Whole(set.Color)], scale[Whole(target.Color)]),
             Kelvins = scale,
             KelvinSource = descriptor?.KelvinSource,
             KelvinDisplayKey = scale == null ? null : descriptor?.Key,
@@ -413,31 +579,37 @@ public sealed partial class ProductEngine : IDisposable
             ActivePreset = settings.ActivePreset,
             Presets = SnapshotPresets(),
             Adaptive = settings.Adaptive,
-            Elevation = settings.Adaptive ? sample?.Elevation : null,
+            Elevation = settings.Adaptive ? sample?.Elevation : manualElevation,
+            AutoError = automationUnavailable ?? (learningStateUnavailable
+                ? "The saved learning model cannot be read by this version of Redlight." : autoError),
             StatusLine = statusLine,
             Limits = settings.Limits,
             Appearance = system?.Appearance ?? settings.Appearance,
             Login = system?.Login ?? login ?? new(settings.Login, false),
             Version = version,
-            Fading = fade is not null,
+            Fading = Fading,
             PausedUntil = paused ? settings.PausedUntil : null,
             PauseMinutes = settings.PauseMinutes,
             Peeking = Peeking,
             EffectiveLocation = effectiveLocation,
             LocationSource = settings.Latitude.HasValue ? "manual" :
-                settings.DeviceLocationEnabled && settings.LastLatitude.HasValue ? "auto" : "timeZone",
+                HasDeviceFix(settings) ? "auto" : "timeZone",
             DeviceLocationEnabled = settings.DeviceLocationEnabled,
+            DeviceLocationCached = !settings.Latitude.HasValue && HasDeviceFix(settings)
+                && (deviceFixAcquiredAt is not long acquired || clock.GetElapsedTime(acquired) >= TimeSpan.FromHours(1)),
             Latitude = settings.Latitude,
             Longitude = settings.Longitude,
             Bedtime = settings.Bedtime,
             EffectiveBedtime = settings.Adaptive ? sample?.EffectiveBedtime : null,
             Wake = settings.Wake,
+            EffectiveWake = settings.Adaptive ? sample?.EffectiveWake : null,
             Learning = LearningStatus(),
             ActiveApp = activeApp,
             CurrentApp = appStatus.Current,
             ForegroundAppId = foreground?.BundleID,
             ForegroundProcessId = foreground?.ProcessId,
             AppRules = appStatus.Rules,
+            AppRulesTruncated = appStatus.Truncated ? true : null,
             Capabilities = output.Capabilities,
             OutputError = outputError,
             SettingsError = settingsError,
@@ -473,7 +645,8 @@ public sealed partial class ProductEngine : IDisposable
 
     internal static int Whole(double percent) => (int)Math.Round(Math.Clamp(percent, 0, 100), MidpointRounding.AwayFromZero);
     private static double Banded(double value, BandStatus band) => Math.Clamp(value, band.Min, band.Max);
-    private static int ApplyAuto(double baseline, double offset, BandStatus band) => Whole(Banded(baseline + offset, band));
+    private static int ApplyAuto(double baseline, double offset, BandStatus band) => Whole(ApplyAutoContinuous(baseline, offset, band));
+    private static double ApplyAutoContinuous(double baseline, double offset, BandStatus band) => Banded(baseline + offset, band);
     internal static bool ValidIdentity(string? value) => !string.IsNullOrWhiteSpace(value)
         && value.Length <= 1024 && !value.Any(char.IsControl);
     private static bool ValidLocation(double? latitude, double? longitude) =>

@@ -7,7 +7,7 @@ using static Redlight.Output.DisplayConfiguration;
 
 namespace Redlight.Output;
 
-internal sealed unsafe class GammaWindowsEndpoint(nint dc, string context, string monitorPath) : IGammaEndpoint
+internal sealed unsafe class GammaWindowsEndpoint(nint dc, string context, string monitorPath, string calibrationContext) : IGammaEndpoint
 {
     private const uint ActivePaths = 0x10 | 0x40;
     private const uint VirtualMode = 0x8;
@@ -16,29 +16,40 @@ internal sealed unsafe class GammaWindowsEndpoint(nint dc, string context, strin
 
     public string Context { get; } = context;
     public string MonitorPath { get; } = monitorPath;
+    public string CalibrationContext { get; } = calibrationContext;
 
+    private static readonly Lazy<Guid?> Boot = new(ReadBootIdentifier);
     private static readonly Lazy<string?> Session = new(ReadSessionIdentity);
+
+    internal static string? BootIdentity() => Boot.Value is Guid boot
+        ? Convert.ToHexString(SHA256.HashData(boot.ToByteArray())) : null;
 
     internal static string? SessionIdentity() => Session.Value;
 
-    private static string? ReadSessionIdentity()
+    private static Guid? ReadBootIdentifier()
     {
         if (!OperatingSystem.IsWindows())
             return null;
 
-        // The boot GUID prevents reusing an authentication LUID from an earlier boot.
         byte* bootInfo = stackalloc byte[32];
-        if (NtQuerySystemInformation(90, bootInfo, 32, out uint length) != 0 || length < 16 ||
-            new Guid(new ReadOnlySpan<byte>(bootInfo, 16)) == Guid.Empty)
+        if (NtQuerySystemInformation(90, bootInfo, 32, out uint length) != 0 || length < 16)
+            return null;
+        var boot = new Guid(new ReadOnlySpan<byte>(bootInfo, 16));
+        return boot == Guid.Empty ? null : boot;
+    }
+
+    private static string? ReadSessionIdentity()
+    {
+        if (Boot.Value is not Guid boot)
             return null;
 
         byte* statistics = stackalloc byte[64];
-        if (!GetTokenInformation((nint)(-4), 10, statistics, 64, out length) || length < 16 ||
+        if (!GetTokenInformation((nint)(-4), 10, statistics, 64, out uint length) || length < 16 ||
             !ProcessIdToSessionId(GetCurrentProcessId(), out uint session))
             return null;
 
         Span<byte> identity = stackalloc byte[28];
-        new ReadOnlySpan<byte>(bootInfo, 16).CopyTo(identity);
+        boot.TryWriteBytes(identity);
         new ReadOnlySpan<byte>(statistics + 8, 8).CopyTo(identity[16..]); // TOKEN_STATISTICS.AuthenticationId
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(identity[24..], session);
         return Convert.ToHexString(SHA256.HashData(identity));
@@ -65,9 +76,15 @@ internal sealed unsafe class GammaWindowsEndpoint(nint dc, string context, strin
         }
     }
 
-    internal static IGammaEndpoint? Open(string source)
+    internal static IGammaEndpoint? Open(string source) => Open(source, restoreOnly: false);
+
+    // WTS lock notifications can arrive after the input desktop changes. Only
+    // restoration of an exactly owned ramp may use the active console in that state.
+    internal static IGammaEndpoint? OpenForRestore(string source) => Open(source, restoreOnly: true);
+
+    private static IGammaEndpoint? Open(string source, bool restoreOnly)
     {
-        if (!OperatingSystem.IsWindows() || !IsInteractiveConsole())
+        if (!OperatingSystem.IsWindows() || !IsLocalConsole() || (!restoreOnly && !IsDefaultInputDesktop()))
             return null;
 
         var active = QueryActive(ActivePaths);
@@ -76,7 +93,7 @@ internal sealed unsafe class GammaWindowsEndpoint(nint dc, string context, strin
 
     internal static IReadOnlyList<string>? ActiveSources()
     {
-        if (!OperatingSystem.IsWindows() || !IsInteractiveConsole() || QueryActive(ActivePaths) is not { } config)
+        if (!OperatingSystem.IsWindows() || !IsLocalConsole() || !IsDefaultInputDesktop() || QueryActive(ActivePaths) is not { } config)
             return null;
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -164,9 +181,12 @@ internal sealed unsafe class GammaWindowsEndpoint(nint dc, string context, strin
             monitorPath, target.ConnectorInstance, target.Manufacturer, target.Product,
             to.Technology, to.Rotation, to.Scaling, to.RefreshNumerator, to.RefreshDenominator, to.Scanline,
             sourceMode, targetMode, color.Value.Encoding, color.Value.Bits, profile);
-        return new GammaWindowsEndpoint(dc, Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(key))),
-            monitorPath);
+        var calibration = new CalibrationKey(key.Adapter, monitorPath, key.Connector, key.Manufacturer, key.Product, profile);
+        return new GammaWindowsEndpoint(dc, HashContext(key), monitorPath, HashContext(calibration));
     }
+
+    private static string HashContext<T>(T value) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
 
     private static bool FindMode(ReadOnlySpan<Mode> modes, uint index, uint type, Luid adapter, uint id,
         out ModeKey key)
@@ -211,13 +231,13 @@ internal sealed unsafe class GammaWindowsEndpoint(nint dc, string context, strin
     internal static bool IsConfirmedSdr(uint mode, uint flags) =>
         mode == 0 && (flags & AdvancedColorActive) == 0;
 
-    private static bool IsInteractiveConsole()
-    {
-        if (GetSystemMetrics(RemoteSession) != 0 ||
-            !ProcessIdToSessionId(GetCurrentProcessId(), out uint session) ||
-            session != WTSGetActiveConsoleSessionId())
-            return false;
+    private static bool IsLocalConsole() =>
+        GetSystemMetrics(RemoteSession) == 0 &&
+        ProcessIdToSessionId(GetCurrentProcessId(), out uint session) &&
+        session == WTSGetActiveConsoleSessionId();
 
+    private static bool IsDefaultInputDesktop()
+    {
         nint threadDesktop = GetThreadDesktop(GetCurrentThreadId());
         int receivesInput = 0;
         if (threadDesktop == 0 || !GetUserObjectInformation(threadDesktop, 6, &receivesInput, sizeof(int), out _) ||
@@ -300,6 +320,8 @@ internal sealed unsafe class GammaWindowsEndpoint(nint dc, string context, strin
     }
 
     private sealed record Profile(string Path, long Length, DateTime Modified);
+    private sealed record CalibrationKey(string Adapter, string Monitor, uint Connector, ushort Manufacturer,
+        ushort Product, Profile Calibration);
     private sealed record ContextKey(Luid SourceAdapter, uint Source, Luid TargetAdapter, uint Target, string Adapter,
         string Monitor, uint Connector, ushort Manufacturer, ushort Product, uint Technology, uint Rotation,
         uint Scaling, uint RefreshNumerator, uint RefreshDenominator, uint Scanline, ModeKey SourceMode,

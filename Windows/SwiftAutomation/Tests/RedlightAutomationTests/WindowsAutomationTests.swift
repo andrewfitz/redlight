@@ -14,7 +14,8 @@ private final class Session {
               state: String? = nil, kind: String = "sample", channel: String = "both",
               value: Double? = nil, otherValue: Double? = nil, slider: Bool = false,
               attended: Bool = false, away: Bool = false, colorOffset: Double = 0,
-              whitepointOffset: Double = 0, timeline: Bool? = nil, active: Bool = true) throws -> [String: Any] {
+              whitepointOffset: Double = 0, timeline: Bool? = nil, active: Bool = true,
+              fixedOffsetSeconds: Int? = nil, closeDayIfDue: Bool = false, reuseState: Bool? = nil) throws -> [String: Any] {
         let date = try #require(ISO8601DateFormatter().date(from: time))
         var input: [String: Any] = [
             "epochSeconds": date.timeIntervalSince1970, "timeZone": zone, "presets": [], "limits": limits,
@@ -23,15 +24,17 @@ private final class Session {
         input["longitude"] = coordinate?.1
         input["bedtime"] = bedtime
         input["wake"] = wake
+        input["fixedOffsetSeconds"] = fixedOffsetSeconds
         var action: [String: Any] = [
             "kind": kind, "channel": channel, "slider": slider, "attended": attended, "away": away,
-            "active": active, "colorOffset": colorOffset, "whitepointOffset": whitepointOffset,
+            "active": active, "closeDayIfDue": closeDayIfDue, "colorOffset": colorOffset, "whitepointOffset": whitepointOffset,
         ]
         action["value"] = value
         action["otherValue"] = otherValue
         var request: [String: Any] = ["operation": operation, "input": input, "action": action]
         request["state"] = state
         request["timeline"] = timeline
+        request["reuseState"] = reuseState
         let payload = try JSONSerialization.data(withJSONObject: request)
         var size: Int32 = 0
         let raw = try #require(payload.withUnsafeBytes { bytes in
@@ -297,4 +300,62 @@ private func storedModel(_ state: String) throws -> HabitModel {
     #expect(!hand.color.hasLearnedFlag(.upper))
     #expect(hand.color.flags.upperBound == 0.8)
     #expect(hand.color.votes(at: SolarCurve.Anchor.day.rawValue) == HabitModel.Channel.standing)
+}
+
+@Test func launchOrWakeClosesAnElapsedLearningDayBeforeAttendedTicks() throws {
+    let earlier = Session()
+    let initial = try object(earlier.call("learn", time: "2025-06-21T01:30:00Z", kind: "tick"), "learned")
+    let state = try #require(initial["state"] as? String)
+    let day = try #require(storedModel(state).dayStart)
+
+    let relaunched = Session()
+    let result = try object(relaunched.call("learn", time: "2025-06-21T10:00:00Z", state: state,
+                                            kind: "tick", attended: true, closeDayIfDue: true), "learned")
+    let closed = try #require(result["state"] as? String)
+    #expect(try storedModel(closed).dayStart?.timeIntervalSince(day) == 86_400)
+}
+
+@Test func newerAndDamagedLearningStateStayUntouched() throws {
+    let session = Session()
+    let time = "2025-06-21T01:30:00Z"
+    let newer = try JSONSerialization.data(withJSONObject: [
+        "model": Data(#"{"version":2}"#.utf8).base64EncodedString(), "enabled": true, "backups": [],
+    ]).base64EncodedString()
+    for state in [newer, "not a learning save"] {
+        for kind in ["tick", "nudge", "reset"] {
+            let result = try object(session.call("learn", time: time, state: state, kind: kind, value: 35), "learned")
+            #expect(result["state"] as? String == state)
+            #expect(result["stateUnavailable"] as? Bool == true)
+            #expect(try object(result, "learning")["enabled"] as? Bool == false)
+        }
+    }
+}
+
+@Test func disablingDSTChangesWallTimeButKeepsTheIanaFallbackCoordinate() throws {
+    let session = Session()
+    let time = "2025-06-21T03:30:00Z"
+    let dst = try object(session.call("calculate", time: time, coordinate: nil, bedtime: "22:30"), "sample")
+    let fixed = try object(session.call("calculate", time: time, coordinate: nil, bedtime: "22:30",
+                                        fixedOffsetSeconds: -6 * 3600), "sample")
+    #expect(dst["elevation"] as? Double == fixed["elevation"] as? Double)
+    #expect(dst["color"] as? Double == 0)
+    #expect((fixed["color"] as? Double ?? 0) > 0)
+    let atBedtime = try object(session.call("calculate", time: "2025-06-21T04:30:00Z", coordinate: nil,
+                                            bedtime: "22:30", fixedOffsetSeconds: -6 * 3600), "sample")
+    #expect(atBedtime["color"] as? Double == 0)
+}
+
+@Test func aReusedLearningStateOmitsAnUnchangedPayloadButReturnsEdits() throws {
+    let session = Session()
+    let time = "2025-06-21T01:30:00Z"
+    let before = try object(session.call("learn", time: time), "learned")
+    #expect(before["usesCachedState"] as? Bool == true)
+    #expect(before["state"] is String)
+    let same = try object(session.call("learn", time: time, reuseState: true), "learned")
+    #expect(same["stateUnchanged"] as? Bool == true)
+    #expect(same["state"] == nil)
+    let edit = try object(session.call("learn", time: time, kind: "nudge", channel: "color",
+                                       value: 35, reuseState: true), "learned")
+    #expect(edit["state"] is String)
+    #expect(edit["stateUnchanged"] == nil)
 }

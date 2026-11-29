@@ -60,11 +60,14 @@ internal static unsafe partial class DisplayConfiguration
         _ => null,
     };
 
-    internal static IReadOnlyDictionary<string, List<Output>> ActiveOutputs()
+    internal static IReadOnlyDictionary<string, List<Output>> ActiveOutputs() =>
+        TryActiveOutputs() ?? new Dictionary<string, List<Output>>(StringComparer.OrdinalIgnoreCase);
+
+    internal static IReadOnlyDictionary<string, List<Output>>? TryActiveOutputs()
     {
-        var outputs = new Dictionary<string, List<Output>>(StringComparer.OrdinalIgnoreCase);
         if (QueryActive(OnlyActivePaths, 128, 512) is not { } configuration)
-            return outputs;
+            return null;
+        var outputs = new Dictionary<string, List<Output>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var path in configuration.Paths)
         {
@@ -103,6 +106,17 @@ internal static unsafe partial class DisplayConfiguration
                 path.Source.Adapter, path.Source.Id, path.Target.Adapter, path.Target.Id));
         }
         return outputs;
+    }
+
+    internal static ColorMode SourceColorMode(IReadOnlyList<Output>? targets)
+    {
+        if (targets is not { Count: > 0 })
+            return ColorMode.Unknown;
+
+        ColorMode mode = targets[0].Mode;
+        return targets.All(target => target.Mode == mode) ? mode :
+            targets.Any(target => target.Mode is ColorMode.AdvancedColor or ColorMode.Hdr)
+                ? ColorMode.AdvancedColor : ColorMode.Unknown;
     }
 
     internal static HdrProfileTarget? FindProfileTarget(string monitorPath) => FindProfileTarget(monitorPath, false);

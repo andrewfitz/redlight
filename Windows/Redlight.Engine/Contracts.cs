@@ -10,7 +10,7 @@ public sealed record DisplayDescriptor(string Key, string Name, bool Primary = f
     public string? KelvinSource { get; init; }
 }
 
-public sealed record DisplayEffect(string Key, bool Enabled, int Color, int Whitepoint, int Saturation, bool Inverted);
+public sealed record DisplayEffect(string Key, bool Enabled, double Color, double Whitepoint, double Saturation, bool Inverted);
 public sealed record OutputCapabilities(bool Saturation = true, bool PerDisplayInvert = true, bool PerDisplayFilter = true, bool DesktopWideColorTransform = false);
 
 public interface IDisplayOutput : IDisposable
@@ -41,7 +41,7 @@ public sealed record SolarSampleStatus(DateTimeOffset At, double Elevation, int 
 public sealed record LevelStatus(int Set, int Target);
 public sealed record BandStatus(double Min, double Max);
 public sealed record LimitStatus(BandStatus Color, BandStatus Whitepoint);
-public sealed record LoginStatus(bool Enabled, bool RequiresApproval);
+public sealed record LoginStatus(bool Enabled, bool RequiresApproval, bool PathMismatch = false);
 public sealed record KelvinStatus(double? Set, double? Target);
 public sealed record LearnedShape(IReadOnlyList<double> Learned, IReadOnlyList<double> Plain, IReadOnlyList<bool> Known);
 public sealed record LearningStatus(bool Enabled, int Anchors, IReadOnlyList<string> Summary,
@@ -86,6 +86,7 @@ public record ProductStatus
     public double? Longitude { get; init; }
     public string? Bedtime { get; init; }
     public bool? EffectiveBedtime { get; init; }
+    public bool? EffectiveWake { get; init; }
     public string? Wake { get; init; }
     public LearningStatus? Learning { get; init; }
     public AppStatus? ActiveApp { get; init; }
@@ -93,14 +94,17 @@ public record ProductStatus
     public string? ForegroundAppId { get; init; }
     public uint? ForegroundProcessId { get; init; }
     public IReadOnlyList<AppStatus> AppRules { get; init; } = [];
+    public bool? AppRulesTruncated { get; init; }
     public OutputCapabilities Capabilities { get; init; } = new();
     public string? OutputError { get; init; }
+    public string? AutoError { get; init; }
     public string? SettingsError { get; init; }
     public bool CanUpdate { get; init; }
     public DateTimeOffset? NextSunrise { get; init; }
     public DateTimeOffset? NextSunset { get; init; }
     public IReadOnlyList<SolarSampleStatus> SolarTimeline { get; init; } = [];
     public bool DeviceLocationEnabled { get; init; }
+    public bool DeviceLocationCached { get; init; }
 }
 
 public sealed record CommandError(string Code, string Message);
@@ -121,9 +125,11 @@ public sealed record AutoInput(DateTimeOffset Now, double? Latitude, double? Lon
 public sealed record AutoSample(double Color, double Whitepoint, double? Elevation, string StatusLine,
     string LocationSource, int FromAnchor = 0, int ToAnchor = 0, double Fraction = 0)
 {
+    public bool? Rising { get; init; }
     public double? BandedColor { get; init; }
     public double? BandedWhitepoint { get; init; }
     public bool? EffectiveBedtime { get; init; }
+    public bool? EffectiveWake { get; init; }
 }
 
 public sealed record SolarTimelinePrediction(IReadOnlyList<SolarSampleStatus> Points, DateTimeOffset? NextSunset);
@@ -135,12 +141,23 @@ public interface ISolarTimelinePredictor
 
 public sealed record GeoCoordinate(double Latitude, double Longitude);
 
+public interface IAutoTimeZoneSource
+{
+    (string Id, int StandardOffsetSeconds, bool FixedOffset) LocalTimeZone();
+}
+
 public interface IAutoCalculator
 {
     AutoSample Calculate(AutoInput input);
     DateTimeOffset? NextSunrise(AutoInput input);
     (DateTimeOffset? Sunrise, GeoCoordinate? Location) ResolveSunrise(AutoInput input) =>
         (NextSunrise(input), input.Latitude is double lat && input.Longitude is double lon ? new(lat, lon) : null);
+
+    (DateTimeOffset? Sunrise, GeoCoordinate? Location, double? Elevation) ResolveEnvironment(AutoInput input)
+    {
+        var (sunrise, location) = ResolveSunrise(input);
+        return (sunrise, location, null);
+    }
 }
 
 public interface ISystemSettings

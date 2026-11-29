@@ -13,11 +13,13 @@ public sealed record LearningAction(
     bool Away = false,
     bool Active = true,
     double ColorOffset = 0,
-    double WhitepointOffset = 0);
+    double WhitepointOffset = 0,
+    bool CloseDayIfDue = false,
+    bool? UpperLimit = null);
 
 public sealed record LearnedAutoResult(
     AutoSample Sample, LimitStatus Limits, string State, LearningStatus Learning,
-    double ColorOffset, double WhitepointOffset);
+    double ColorOffset, double WhitepointOffset, bool StateUnavailable = false, bool DayClosed = false);
 
 public interface ILearnedAutoCalculator : IAutoCalculator
 {

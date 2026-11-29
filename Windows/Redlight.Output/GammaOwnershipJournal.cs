@@ -5,16 +5,17 @@ namespace Redlight.Output;
 
 internal sealed record GammaLease(string Context, ushort[] Baseline, ushort[] Owned, ushort[]? Previous)
 {
+    internal string? CalibrationContext { get; init; }
     internal bool Dormant { get; init; }
     internal bool Recovery { get; init; }
 }
 
-internal sealed class GammaOwnershipJournal(string directory, Func<string?> session,
+internal sealed class GammaOwnershipJournal(string directory, Func<string?> boot,
     Func<byte[], byte[]?> protect, Func<byte[], byte[]?> unprotect)
 {
     private const int MaxSources = 32;
     private const int MaxBytes = 512 * 1024;
-    private const int Version = 1;
+    private const int Version = 2;
     private const string JournalName = "sdr-gamma-ownership";
     private string JournalPath => Path.Combine(directory, JournalName + ".bin");
     private string TempPath => Path.Combine(directory, JournalName + ".tmp");
@@ -23,7 +24,7 @@ internal sealed class GammaOwnershipJournal(string directory, Func<string?> sess
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Redlight", "State"));
 
     internal static GammaOwnershipJournal ForDirectory(string directory) =>
-        new(directory, GammaWindowsEndpoint.SessionIdentity, Protect, Unprotect);
+        new(directory, GammaWindowsEndpoint.BootIdentity, Protect, Unprotect);
 
     // The file guard serializes concurrent instances across profiles and sessions of this user.
     internal IDisposable? Acquire()
@@ -45,7 +46,7 @@ internal sealed class GammaOwnershipJournal(string directory, Func<string?> sess
 
     internal IReadOnlyDictionary<string, GammaLease>? Read()
     {
-        string? identity = session();
+        string? identity = boot();
         if (identity is null)
             return null;
 
@@ -61,7 +62,7 @@ internal sealed class GammaOwnershipJournal(string directory, Func<string?> sess
                 return null;
 
             var stored = JsonSerializer.Deserialize<Snapshot>(data);
-            if (stored is null || stored.Version != Version || !ValidContext(stored.Session) ||
+            if (stored is null || stored.Version is not (1 or Version) || !ValidContext(stored.Session) ||
                 stored.Items is null || stored.Items.Count > MaxSources)
                 return null;
 
@@ -69,16 +70,21 @@ internal sealed class GammaOwnershipJournal(string directory, Func<string?> sess
             foreach ((string source, Entry entry) in stored.Items)
             {
                 if (!ValidSource(source) || entry is null || !ValidContext(entry.Context) ||
+                    (entry.CalibrationContext is not null && !ValidContext(entry.CalibrationContext)) ||
                     !ValidRamps(entry.Baseline, entry.Owned, entry.Previous) ||
                     !entries.TryAdd(source, new(entry.Context, entry.Baseline, entry.Owned, entry.Previous)
                     {
+                        CalibrationContext = entry.CalibrationContext,
                         Recovery = true
                     }))
                     return null;
             }
 
-            return string.Equals(identity, stored.Session, StringComparison.Ordinal) ? entries
-                : new Dictionary<string, GammaLease>(StringComparer.OrdinalIgnoreCase);
+            // Version 1 identifies a login, so it cannot distinguish another
+            // login from another boot. Recover its authenticated entries only
+            // after the usual exact ramp and context checks.
+            return stored.Version == 1 || string.Equals(identity, stored.Session, StringComparison.Ordinal)
+                ? entries : new Dictionary<string, GammaLease>(StringComparer.OrdinalIgnoreCase);
         }
         catch (FileNotFoundException)
         {
@@ -92,9 +98,10 @@ internal sealed class GammaOwnershipJournal(string directory, Func<string?> sess
 
     internal bool Write(IReadOnlyDictionary<string, GammaLease> entries)
     {
-        string? identity = session();
+        string? identity = boot();
         if (!ValidContext(identity) || entries.Count > MaxSources ||
             entries.Any(item => !ValidSource(item.Key) || !ValidContext(item.Value.Context) ||
+                (item.Value.CalibrationContext is not null && !ValidContext(item.Value.CalibrationContext)) ||
                 !ValidRamps(item.Value.Baseline, item.Value.Owned, item.Value.Previous)))
             return false;
 
@@ -102,7 +109,8 @@ internal sealed class GammaOwnershipJournal(string directory, Func<string?> sess
         {
             var stored = new Snapshot(Version, identity!, entries.ToDictionary(
                 item => item.Key,
-                item => new Entry(item.Value.Context, item.Value.Baseline, item.Value.Owned, item.Value.Previous)));
+                item => new Entry(item.Value.Context, item.Value.Baseline, item.Value.Owned, item.Value.Previous,
+                    item.Value.CalibrationContext)));
             var data = JsonSerializer.SerializeToUtf8Bytes(stored);
             if (protect(data) is not { Length: > 0 and <= MaxBytes } bytes)
                 return false;
@@ -119,6 +127,24 @@ internal sealed class GammaOwnershipJournal(string directory, Func<string?> sess
                 return MoveFileEx(TempPath, JournalPath, 0x1 | 0x8); // Replace existing, write through.
 
             File.Move(TempPath, JournalPath, overwrite: true);
+            return true;
+        }
+        catch (Exception error) when (StorageError(error))
+        {
+            return false;
+        }
+    }
+
+    // The caller holds the journal guard and has verified the explicit reset.
+    internal bool Quarantine()
+    {
+        try
+        {
+            File.Move(JournalPath, JournalPath + ".unreadable", overwrite: true);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
             return true;
         }
         catch (Exception error) when (StorageError(error))
@@ -171,7 +197,8 @@ internal sealed class GammaOwnershipJournal(string directory, Func<string?> sess
     }
 
     private sealed record Snapshot(int Version, string Session, Dictionary<string, Entry> Items);
-    private sealed record Entry(string Context, ushort[] Baseline, ushort[] Owned, ushort[]? Previous);
+    private sealed record Entry(string Context, ushort[] Baseline, ushort[] Owned, ushort[]? Previous,
+        string? CalibrationContext);
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct Blob(int Length, nint Data);

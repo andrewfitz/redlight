@@ -38,6 +38,7 @@ private struct AutomationRequest: Decodable {
     struct Input: Decodable {
         let epochSeconds: Double
         let timeZone: String?
+        let fixedOffsetSeconds: Int?
         let latitude: Double?
         let longitude: Double?
         let bedtime: String?
@@ -53,6 +54,7 @@ private struct AutomationRequest: Decodable {
     let state: String?
     let action: Action?
     let timeline: Bool?
+    let reuseState: Bool?
 }
 
 private enum AutomationChannel: String, CaseIterable {
@@ -83,6 +85,8 @@ private struct Action: Decodable {
     let active: Bool
     let colorOffset: Double
     let whitepointOffset: Double
+    let closeDayIfDue: Bool?
+    let upperLimit: Bool?
 
     func offset(for channel: AutomationChannel) -> Double {
         (channel == .color ? colorOffset : whitepointOffset) / 100
@@ -105,6 +109,8 @@ private struct AutomationSample: Encodable {
     let bandedColor: Double?
     let bandedWhitepoint: Double?
     let effectiveBedtime: Bool?
+    let effectiveWake: Bool?
+    let rising: Bool?
 }
 
 private struct TimelinePrediction: Encodable {
@@ -149,16 +155,21 @@ private struct LearningStatus: Encodable {
 private struct LearnedResponse: Encodable {
     let sample: AutomationSample
     let limits: Limits
-    let state: String
+    let state: String?
     let learning: LearningStatus
     let colorOffset: Double
     let whitepointOffset: Double
+    var stateUnavailable: Bool? = nil
+    var dayClosed: Bool? = nil
+    var usesCachedState: Bool? = nil
+    var stateUnchanged: Bool? = nil
 }
 
 private struct AutomationResponse: Encodable {
     var sample: AutomationSample?
     var sunrise: Double?
     var location: Coordinate?
+    var elevation: Double?
     var learned: LearnedResponse?
     var timeline: TimelinePrediction?
     var error: String?
@@ -195,7 +206,8 @@ private struct SolarMoment {
 
     init(_ input: AutomationRequest.Input, at overrideDate: Date? = nil, coordinate fixed: Coordinate? = nil) {
         let date = overrideDate ?? Date(timeIntervalSince1970: input.epochSeconds)
-        let timeZone = input.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
+        let locationZone = input.timeZone.flatMap(TimeZone.init(identifier:)) ?? .current
+        let timeZone = input.fixedOffsetSeconds.flatMap(TimeZone.init(secondsFromGMT:)) ?? locationZone
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
 
@@ -208,7 +220,7 @@ private struct SolarMoment {
             coordinate = Coordinate(latitude: latitude, longitude: longitude)
             source = "manual"
         } else {
-            let approximate = ApproximateLocation.from(timeZone, at: date)
+            let approximate = ApproximateLocation.from(locationZone, at: date)
             coordinate = Coordinate(latitude: approximate.latitude, longitude: approximate.longitude)
             source = "timeZone"
         }
@@ -227,11 +239,10 @@ private struct SolarMoment {
     }
 
     // Same night selection and admission rules as DisplayManager.effectiveBedtime.
-    var effectiveBedtime: Bool {
-        guard let bedtime else { return false }
-        return BedtimeRamp.schedule(bedtime: bedtime, wake: wake,
+    var nightSchedule: BedtimeRamp.Schedule {
+        BedtimeRamp.schedule(bedtime: bedtime, wake: wake,
             solarMidnight: SolarCalculator.nextSolarMidnight(after: date, longitude: coordinate.longitude),
-            calendar: calendar).bedtime != nil
+            calendar: calendar)
     }
 
     func target(color: ClosedRange<Double>, whitepoint: ClosedRange<Double>) -> AdaptiveMapping.Target {
@@ -265,13 +276,15 @@ private struct SolarMoment {
         if learned { status += " · learned" }
         if adjusted { status += " · adjusted" }
         status += source == "manual" ? " · manual" : " · time zone"
+        let schedule = bedtime != nil || wake != nil ? nightSchedule : nil
         return AutomationSample(color: color * 100, whitepoint: whitepoint * 100,
                                 elevation: solar.elevation, statusLine: status, locationSource: source,
                                 fromAnchor: phase.from.rawValue, toAnchor: phase.to.rawValue,
                                 fraction: phase.fraction,
                                 bandedColor: includeBanded ? target.intensity * 100 : nil,
                                 bandedWhitepoint: includeBanded ? WhitepointScale.shown(target.whitepoint) * 100 : nil,
-                                effectiveBedtime: bedtime == nil ? nil : effectiveBedtime)
+                                effectiveBedtime: bedtime.map { _ in schedule?.bedtime != nil },
+                                effectiveWake: wake.map { _ in schedule?.wake != nil }, rising: solar.rising)
     }
 
     var sunrise: Double? {
@@ -308,11 +321,15 @@ private final class AutomationSession {
 
     func respond(_ request: AutomationRequest) throws -> AutomationResponse {
         let moment = SolarMoment(request.input)
+        let state = request.reuseState == true ? cachedState : request.state
+        if request.reuseState == true && state == nil {
+            return AutomationResponse(error: "Missing cached learning state.")
+        }
         switch request.operation {
         case .calculate:
             if request.timeline == true {
                 guard let action = request.action else { return AutomationResponse(error: "Missing timeline settings.") }
-                return AutomationResponse(timeline: timeline(request, at: moment, action: action))
+                return AutomationResponse(timeline: timeline(request, at: moment, action: action, state: state))
             }
             let target = moment.target(color: 0...1, whitepoint: 0...1)
             let banded = moment.target(color: request.input.limits[.color], whitepoint: request.input.limits[.whitepoint])
@@ -320,15 +337,15 @@ private final class AutomationSession {
                 color: target.intensity, whitepoint: WhitepointScale.shown(target.whitepoint),
                 target: banded, includeBanded: true))
         case .sunrise:
-            return AutomationResponse(sunrise: moment.sunrise, location: moment.coordinate)
+            return AutomationResponse(sunrise: moment.sunrise, location: moment.coordinate, elevation: moment.solar.elevation)
         case .learn:
             guard let action = request.action else { return AutomationResponse(error: "Missing learning action.") }
             return AutomationResponse(learned: try learn(
-                moment: moment, limits: request.input.limits, state: request.state, action: action))
+                moment: moment, limits: request.input.limits, state: state, action: action, omitUnchangedState: request.reuseState == true))
         }
     }
 
-    private func timeline(_ request: AutomationRequest, at moment: SolarMoment, action: Action) -> TimelinePrediction {
+    private func timeline(_ request: AutomationRequest, at moment: SolarMoment, action: Action, state: String?) -> TimelinePrediction {
         let day = moment.calendar.dateInterval(of: .day, for: moment.date)
             ?? DateInterval(start: moment.calendar.startOfDay(for: moment.date), duration: 86_400)
         let key = TimelineKey(day: day, zone: moment.calendar.timeZone, coordinate: moment.coordinate,
@@ -346,9 +363,9 @@ private final class AutomationSession {
         }
         // This is a read of the stored model. It must not advance a learning day,
         // close the current gesture, or overwrite the session's live timing.
-        let stored = action.active ? learningState(request.state) : nil
+        let stored = action.active ? learningState(state) : nil
         let model = stored?.enabled == true
-            ? (request.state == cachedState ? cachedModel : stored.flatMap { HabitModel.decode($0.model) }) : nil
+            ? (state == cachedState ? cachedModel : stored.flatMap { HabitModel.decode($0.model) }) : nil
         let colorBand = model?.color.handBand ?? request.input.limits[.color]
         let whitepointBand = model?.whitepoint.handBand ?? request.input.limits[.whitepoint]
         let points = moments.map { sample in
@@ -367,9 +384,20 @@ private final class AutomationSession {
         return TimelinePrediction(points: points, nextSunset: sunset.map { moment.date.addingTimeInterval($0.seconds).timeIntervalSince1970 })
     }
 
-    private func learn(moment: SolarMoment, limits: Limits, state: String?, action: Action) throws -> LearnedResponse {
+    private func learn(moment: SolarMoment, limits: Limits, state: String?, action: Action,
+                       omitUnchangedState: Bool) throws -> LearnedResponse {
         let stored = learningState(state)
         let existing = state == cachedState ? cachedModel : stored.flatMap { HabitModel.decode($0.model) }
+        if let state, existing == nil {
+            let target = moment.target(color: limits[.color], whitepoint: limits[.whitepoint])
+            let color = clamp(target.intensity + action.offset(for: .color), to: limits[.color])
+            let whitepoint = clamp(WhitepointScale.shown(target.whitepoint) + action.offset(for: .whitepoint), to: limits[.whitepoint])
+            return LearnedResponse(
+                sample: moment.sample(color: color, whitepoint: whitepoint, target: target),
+                limits: limits, state: state, learning: LearningStatus(colorShape: nil, whitepointShape: nil,
+                    enabled: false, anchors: 0, summary: [], colorAnchors: 0, whitepointAnchors: 0, backups: 0),
+                colorOffset: action.colorOffset, whitepointOffset: action.whitepointOffset, stateUnavailable: true)
+        }
         if state != cachedState {
             lastTick = nil
             lastNudgeWasSlider.removeAll()
@@ -397,7 +425,8 @@ private final class AutomationSession {
                     ? requested.upperBound : value.flags.upperBound
                 let band = min(lower, upper)...max(lower, upper)
                 let explicit = action.kind == .setLimits && action.channel.channels.contains(channel)
-                let learnedEnds = explicit ? [HabitModel.End.lower, .upper].filter(value.hasLearnedFlag) : []
+                let requestedEnds: [HabitModel.End] = action.upperLimit.map { [$0 ? .upper : .lower] } ?? [.lower, .upper]
+                let learnedEnds = explicit ? requestedEnds.filter(value.hasLearnedFlag) : []
                 if band != value.flags || !learnedEnds.isEmpty {
                     value.setHandBand(band, setAt: learnedEnds.first) { moment.anchors($0, for: channel) }
                     if learnedEnds.count == 2 {
@@ -435,6 +464,7 @@ private final class AutomationSession {
             model[channel] = learned
         }
 
+        var dayClosed = false
         switch action.kind {
         case .enable:
             if !enabled {
@@ -509,8 +539,15 @@ private final class AutomationSession {
                 if channel == .color { model.heldColor = nil } else { model.heldWhitepoint = nil }
             }
         case .tick:
-            if enabled && action.active {
-                tick(model: &model, moment: moment, attended: action.attended, away: action.away)
+            if !action.active || action.closeDayIfDue == true {
+                lastTick = nil
+                lastNudgeWasSlider.removeAll()
+                model.color.dropGesture()
+                model.whitepoint.dropGesture()
+            }
+            if enabled && (action.active || action.closeDayIfDue == true) {
+                dayClosed = tick(model: &model, moment: moment, attended: action.active && action.attended,
+                     away: action.away || action.closeDayIfDue == true)
             } else {
                 lastTick = nil
             }
@@ -557,16 +594,18 @@ private final class AutomationSession {
         cachedState = newState
         cachedStateEnvelope = newEnvelope
         cachedModel = model
+        let stateUnchanged = omitUnchangedState && newState == state
         return LearnedResponse(
             sample: sample, limits: Limits(color: PercentBand(colorBand), whitepoint: PercentBand(whitepointBand)),
-            state: newState, learning: LearningStatus(
+            state: stateUnchanged ? nil : newState, learning: LearningStatus(
                 colorShape: LearnedShape(color, visible: colorAnchors + whitepointAnchors > 0),
                 whitepointShape: LearnedShape(whitepoint, visible: colorAnchors + whitepointAnchors > 0),
                 enabled: enabled, anchors: colorAnchors + whitepointAnchors,
                 summary: enabled ? model.sentences() : [], colorAnchors: colorAnchors,
                 whitepointAnchors: whitepointAnchors, backups: backups.count),
             colorOffset: clamp(enabled ? color.flat : colorOffset, to: -1...1) * 100,
-            whitepointOffset: clamp(enabled ? whitepoint.flat : whitepointOffset, to: -1...1) * 100)
+            whitepointOffset: clamp(enabled ? whitepoint.flat : whitepointOffset, to: -1...1) * 100,
+            dayClosed: dayClosed ? true : nil, usesCachedState: true, stateUnchanged: stateUnchanged ? true : nil)
     }
 
     private func learningState(_ state: String?) -> LearningState? {
@@ -581,7 +620,8 @@ private final class AutomationSession {
         backups = Array(backups.suffix(5))
     }
 
-    private func tick(model: inout HabitModel, moment: SolarMoment, attended: Bool, away: Bool) {
+    private func tick(model: inout HabitModel, moment: SolarMoment, attended: Bool, away: Bool) -> Bool {
+        var closed = false
         let date = moment.date
         if let start = model.dayStart, date >= start {
             let end = HabitDay.end(of: start, calendar: moment.calendar)
@@ -590,6 +630,7 @@ private final class AutomationSession {
                                            longitude: moment.coordinate.longitude)
                 model.color.close(offer: offer)
                 model.whitepoint.close(offer: offer)
+                closed = true
                 model.dayStart = HabitDay.start(containing: date, calendar: moment.calendar)
                 lastTick = nil
             }
@@ -602,7 +643,7 @@ private final class AutomationSession {
 
         guard attended else {
             lastTick = nil
-            return
+            return closed
         }
         let seconds = lastTick.map { clamp(date.timeIntervalSince($0), to: 0...60) } ?? 0
         if let lastTick, date < lastTick {
@@ -610,7 +651,7 @@ private final class AutomationSession {
             model.whitepoint.clockWasSet(at: date.timeIntervalSinceReferenceDate)
         }
         lastTick = date
-        guard seconds > 0 else { return }
+        guard seconds > 0 else { return closed }
         for channel in AutomationChannel.allCases {
             var learned = model[channel]
             guard !learned.isFixed else { continue }
@@ -618,6 +659,7 @@ private final class AutomationSession {
                            curve: moment.curve(learned.handBand, for: channel))
             model[channel] = learned
         }
+        return closed
     }
 }
 

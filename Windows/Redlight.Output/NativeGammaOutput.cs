@@ -56,22 +56,23 @@ internal interface IGammaEndpoint : IDisposable
     string Context { get; }
     bool Eligible => true;
     string? MonitorPath => null;
+    string? CalibrationContext => null;
     ushort[]? Read();
     bool Write(ushort[] ramp);
 }
 
 internal sealed class NativeGammaOutput(Func<string, IGammaEndpoint?> open,
-    Func<IDisposable?>? acquire = null, GammaOwnershipJournal? journal = null) : IDisposable
+    Func<IDisposable?>? acquire = null, GammaOwnershipJournal? journal = null, Func<string, IGammaEndpoint?>? openForRestore = null) : IDisposable
 {
     internal const string OptInVariable = "REDLIGHT_WINDOWS_SDR_GAMMA";
     private readonly Dictionary<string, GammaLease> leases = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, string> rejected = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string Context, DisplayEffect Effect)> rejected = new(StringComparer.OrdinalIgnoreCase);
 
     private IDisposable? exclusive;
     private IDisposable? journalGuard;
 
     internal NativeGammaOutput() : this(GammaWindowsEndpoint.Open, GammaWindowsEndpoint.AcquireExclusive,
-        GammaOwnershipJournal.ForCurrentUser()) { }
+        GammaOwnershipJournal.ForCurrentUser(), GammaWindowsEndpoint.OpenForRestore) { }
 
     internal IReadOnlyList<string> Recover()
     {
@@ -89,6 +90,8 @@ internal sealed class NativeGammaOutput(Func<string, IGammaEndpoint?> open,
             ReleaseIfIdle();
         }
     }
+
+    internal IEnumerable<string> RetainedSources => leases.Keys;
 
     internal bool HasRetainedLease(string source) => leases.ContainsKey(source);
 
@@ -165,11 +168,13 @@ internal sealed class NativeGammaOutput(Func<string, IGammaEndpoint?> open,
         {
             if (!Equals(lease.Context, endpoint.Context))
             {
-                CheckChangedContext(source, endpoint, lease, out detail);
-                return false;
+                if (!CheckChangedContext(source, endpoint, lease, out detail))
+                    return false;
+                lease = null;
             }
-            leases[source] = lease = lease with { Dormant = false };
-            if (lease.Recovery)
+            else
+                leases[source] = lease = lease with { Dormant = false };
+            if (lease?.Recovery == true)
             {
                 if (TryRestore(source, out detail))
                     detail = "Recovered the previous SDR gamma baseline.";
@@ -183,7 +188,7 @@ internal sealed class NativeGammaOutput(Func<string, IGammaEndpoint?> open,
             return false;
         }
 
-        if (rejected.TryGetValue(source, out var previous) && Equals(previous, endpoint.Context))
+        if (rejected.TryGetValue(source, out var previous) && previous == (endpoint.Context, effect))
         {
             if (TryRestore(source, out detail))
                 detail = "The gamma context declined a previous change.";
@@ -205,9 +210,9 @@ internal sealed class NativeGammaOutput(Func<string, IGammaEndpoint?> open,
             return false;
         }
 
-        if (lease is not null && !Same(current, lease.Owned))
+        if (lease is not null && !Same(current, lease.Owned) && !Same(current, lease.Baseline))
         {
-            rejected[source] = endpoint.Context;
+            rejected[source] = (endpoint.Context, effect);
             ForgetLease(source, lease, "The active ramp changed outside Redlight.", out detail);
             return false;
         }
@@ -219,7 +224,7 @@ internal sealed class NativeGammaOutput(Func<string, IGammaEndpoint?> open,
         }
 
         var baseline = lease?.Baseline ?? current;
-        float color = Math.Clamp(effect.Color, 0, 100) / 100f;
+        float color = (float)(Math.Clamp(effect.Color, 0, 100) / 100);
         float whitepoint = (float)(0.25 + 0.75 * (Math.Clamp(effect.Whitepoint, 0, 100) / 100.0));
         var requested = GammaRamp.Compose(baseline, color, whitepoint, effect.Inverted);
         if (Same(current, requested))
@@ -228,54 +233,53 @@ internal sealed class NativeGammaOutput(Func<string, IGammaEndpoint?> open,
             return true;
         }
 
-        // Reopen before writing to catch changes while composing or acquiring the baseline.
-        using var confirmed = open(source);
-        if (confirmed is null || !Equals(endpoint.Context, confirmed.Context) || !Same(confirmed.Read(), current))
-        {
-            detail = "The gamma context or baseline changed before writing.";
-            return false;
-        }
-
-        var candidate = new GammaLease(endpoint.Context, baseline, requested, lease?.Owned);
+        var candidate = new GammaLease(endpoint.Context, baseline, requested,
+            Same(current, baseline) ? null : current) { CalibrationContext = endpoint.CalibrationContext };
         if (!Commit(source, candidate))
         {
             detail = "The SDR gamma recovery journal could not be saved.";
             return false;
         }
 
-        // The durable commit may take long enough for another app or a mode change to intervene.
-        using var beforeWrite = journal is null ? null : open(source);
-        if (journal is not null &&
-            (beforeWrite is null || !Equals(endpoint.Context, beforeWrite.Context) || !Same(beforeWrite.Read(), current)))
+        // Check again after the durable commit. Recovery can distinguish a crash on
+        // either side of the write by checking the exact previous and requested samples.
+        using var confirmed = open(source);
+        if (confirmed is null || !Equals(endpoint.Context, confirmed.Context) || !Same(confirmed.Read(), current))
         {
             if (!Commit(source, lease))
                 leases[source] = candidate with { Recovery = true };
-            detail = "The gamma context or baseline changed while saving recovery data.";
+            detail = "The gamma context or baseline changed before writing.";
             return false;
         }
 
-        bool accepted = (beforeWrite ?? confirmed).Write(requested);
+        bool accepted = confirmed.Write(requested);
         using var afterWrite = open(source);
         if (afterWrite is not null && Equals(candidate.Context, afterWrite.Context) &&
             accepted && Same(afterWrite.Read(), requested))
         {
-            // If promotion fails, the prepared snapshot still contains the verified ramp.
-            Commit(source, candidate with { Previous = null });
+            leases[source] = candidate with { Previous = null };
+            rejected.Remove(source);
             detail = "Gamma write and digital readback match.";
             return true;
         }
 
-        rejected[source] = endpoint.Context;
+        rejected[source] = (endpoint.Context, effect);
+        leases[source] = candidate with { Recovery = true };
         var restore = TryRestore(source, out var restoreDetail);
         detail = restore ? "The driver did not verify the requested gamma ramp." : restoreDetail;
         return false;
     }
 
+    internal bool IsRejected(string source, DisplayEffect effect) =>
+        rejected.TryGetValue(source, out var entry) && entry.Effect == effect;
+
+    internal void ClearRejections() => rejected.Clear();
+    internal void ClearRejection(string source) => rejected.Remove(source);
+
     internal bool Restore(string source, out string detail)
     {
+        ClearRejection(source);
         bool restored = TryRestore(source, out detail);
-        if (restored)
-            rejected.Remove(source);
         ReleaseIfIdle();
         return restored;
     }
@@ -286,7 +290,7 @@ internal sealed class NativeGammaOutput(Func<string, IGammaEndpoint?> open,
         if (!leases.TryGetValue(source, out var lease))
             return true;
 
-        using var endpoint = open(source);
+        using var endpoint = (openForRestore ?? open)(source);
         if (endpoint is null)
         {
             detail = "The previous gamma context is unavailable for restoration.";
@@ -295,7 +299,7 @@ internal sealed class NativeGammaOutput(Func<string, IGammaEndpoint?> open,
 
         if (!Equals(lease.Context, endpoint.Context))
         {
-            return CheckChangedContext(source, endpoint, lease, out detail);
+            return CheckChangedContext(source, endpoint, lease, out detail) || !endpoint.Eligible;
         }
 
         leases[source] = lease = lease with { Dormant = false };
@@ -316,7 +320,7 @@ internal sealed class NativeGammaOutput(Func<string, IGammaEndpoint?> open,
             return ForgetLease(source, lease, "The active ramp changed outside Redlight.", out detail);
         }
 
-        using var confirmed = open(source);
+        using var confirmed = (openForRestore ?? open)(source);
         if (confirmed is null || !Equals(lease.Context, confirmed.Context) || !Same(confirmed.Read(), current))
         {
             detail = "The gamma context or active ramp changed before restoration.";
@@ -324,7 +328,7 @@ internal sealed class NativeGammaOutput(Func<string, IGammaEndpoint?> open,
         }
 
         confirmed.Write(lease.Baseline);
-        using var afterRestore = open(source);
+        using var afterRestore = (openForRestore ?? open)(source);
         if (afterRestore is not null && Equals(lease.Context, afterRestore.Context) &&
             Same(afterRestore.Read(), lease.Baseline))
         {
@@ -371,13 +375,13 @@ internal sealed class NativeGammaOutput(Func<string, IGammaEndpoint?> open,
         // A mode or profile change can leave old samples active on an eligible SDR path.
         // Never restore across contexts, or stack a second effect over possibly owned samples.
         var current = endpoint.Eligible ? endpoint.Read() : null;
-        bool matchesTrackedEffect = Same(current, lease.Owned) ||
-            (Same(current, lease.Previous) && !Same(current, lease.Baseline));
-        bool dormant = !endpoint.Eligible || (current is not null && !matchesTrackedEffect);
-        leases[source] = lease with { Dormant = dormant };
-        detail = dormant ? "The previous gamma context changed." :
-            "The previous gamma context changed and its ramp may still be active.";
-        return dormant;
+        if (current is not null && !Same(current, lease.Owned) && !Same(current, lease.Previous))
+            return ForgetLease(source, lease, "The previous gamma context was retired.", out detail);
+
+        leases[source] = lease with { Dormant = !endpoint.Eligible };
+        detail = endpoint.Eligible ? "The previous gamma context changed and its ramp may still be active." :
+            "The previous gamma context is currently ineligible.";
+        return false;
     }
 
     private static bool Same(ushort[]? first, ushort[]? second) =>

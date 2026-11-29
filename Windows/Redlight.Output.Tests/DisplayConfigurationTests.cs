@@ -26,6 +26,10 @@ internal static class DisplayConfigurationTests
         Check(ResolveProfileTarget(outputs, "hdr-monitor", requireHdr: true) is null);
         Check(ResolveProfileTarget(outputs, "hdr-monitor", requireHdr: false) == ProfileTarget(hdr));
 
+        Check(SourceColorMode(null) == ColorMode.Unknown);
+        Check(SourceColorMode([sdr, sdr with { TargetId = 3 }]) == ColorMode.Sdr);
+        Check(SourceColorMode([hdr, sdr]) == ColorMode.AdvancedColor);
+
         outputs["DISPLAY1"] = [hdr, sdr];
         Check(ResolveProfileTarget(outputs, "hdr-monitor", requireHdr: false) is null);
         outputs["DISPLAY1"] = [hdr with { InternalPanel = null }];

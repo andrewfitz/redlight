@@ -11,13 +11,17 @@ try
     DisplayPanelInventory(Path.Combine(root, "panel-inventory"));
     StableStatus(Path.Combine(root, "stable-status"));
     RulesAndPause(Path.Combine(root, "rules"));
+    VersionedAppRule(Path.Combine(root, "versioned-rule"));
+    SaturationUnavailable(Path.Combine(root, "saturation-unavailable"));
     PopupRuleSliders(Path.Combine(root, "rule-sliders"));
     SaturationDragPreview(Path.Combine(root, "saturation-preview"));
     AutoAndSunrise(Path.Combine(root, "auto"));
+    DeviceLocationTravel(Path.Combine(root, "device-location"));
     LearnedAutomation(Path.Combine(root, "learning"));
-    DwellPersistence(Path.Combine(root, "dwell"));
     RefreshScheduleTests.Run(Path.Combine(root, "refresh"));
+    DwellPersistence(Path.Combine(root, "dwell"));
     LegacyAndFutureSchema(Path.Combine(root, "versions"));
+    SettingsRecoveryTests.Run(Path.Combine(root, "settings-recovery"));
     Console.WriteLine("Redlight.Engine checks passed.");
 }
 finally
@@ -382,6 +386,66 @@ static void RulesAndPause(string path)
         "App rule removal must be case-insensitive.");
 }
 
+static void DeviceLocationTravel(string path)
+{
+    var clock = new ManualClock();
+    var auto = new TestAuto();
+    var output = new TestOutput();
+    using (var engine = new ProductEngine(path, output, auto, clock))
+    {
+        Send(engine, """{"command":"adaptive","value":true}""");
+        Check(engine.DeviceLocationRefreshOffset() == -21600, "Auto must request a device fix in the current zone.");
+        Send(engine, """{"command":"location","value":"device","latitude":41.88,"longitude":-87.63}""");
+    }
+
+    using var reopened = new ProductEngine(path, output, auto, clock);
+    Check(reopened.Snapshot().LocationSource == "auto", "A same-zone device fix did not survive restart.");
+    auto.Zone = ("W. Europe Standard Time", 3600, false);
+    Check(reopened.Snapshot().LocationSource == "timeZone" && reopened.Snapshot().EffectiveLocation == null,
+        "A device fix from the former zone must stop being used immediately.");
+    reopened.SetAutomaticLocation(41.88, -87.63, -21600);
+    Check(reopened.Snapshot().LocationSource == "timeZone", "An in-flight device fix from the former zone must be ignored.");
+    reopened.SetAutomaticLocation(52.52, 13.4, 3600);
+    Check(reopened.Snapshot().EffectiveLocation == new GeoCoordinate(52.52, 13.4), "A device fix for the new zone must take effect.");
+    Send(reopened, """{"command":"location","value":"timezone"}""");
+    Check(reopened.DeviceLocationRefreshOffset() == null, "Time-zone-only mode must disable device refresh.");
+}
+
+static void VersionedAppRule(string path)
+{
+    using var engine = new ProductEngine(path, new TestOutput(), clock: new ManualClock());
+    engine.SetDisplays(Displays());
+    Send(engine, """{"command":"master","value":true}""");
+    Send(engine, """
+        {"command":"appsSet","bundleID":"C:\\Users\\a\\Discord\\app-1.0.2\\Discord.exe","kind":"pause"}
+        """);
+    var updated = @"C:\Users\a\Discord\app-1.0.3\Discord.exe";
+    engine.SetForegroundApp(new(ApplicationIdentity.StablePath(updated), "Discord") { ExecutablePath = updated });
+    Check(engine.Snapshot(refresh: false).ActiveApp?.Name == "Discord",
+        "An existing full-path rule should follow updates in its versioned install folder.");
+
+    var distinct = @"C:\Users\a\Other\app-1.0.3\Discord.exe";
+    engine.SetForegroundApp(new(ApplicationIdentity.StablePath(distinct), "Other Discord") { ExecutablePath = distinct });
+    Check(engine.Snapshot(refresh: false).ActiveApp is null, "A rule for another install root should not match.");
+}
+
+static void SaturationUnavailable(string path)
+{
+    var output = new TestOutput();
+    using var engine = new ProductEngine(path, output, clock: new ManualClock());
+    engine.SetDisplays(Displays());
+    Send(engine, """{"command":"master","value":true}""");
+    Send(engine, """{"command":"appsSet","bundleID":"test.exe","kind":"hold","color":60,"whitepoint":70,"saturation":20}""");
+    output.Capabilities = new(Saturation: false);
+    engine.SetForegroundApp(new("test.exe", "Test"));
+    Check(output.Effects.All(effect => effect.Saturation == 100),
+        "Stored app rules must use neutral saturation on unsupported outputs.");
+    Reject(engine, """{"command":"saturationEnabled","value":true}""");
+    Reject(engine, """{"command":"saturation","value":20}""");
+    Reject(engine, """{"command":"saturationStep","value":-5}""");
+    Reject(engine, """{"command":"appsSet","bundleID":"other.exe","kind":"hold","color":60,"whitepoint":70,"saturation":20}""");
+}
+
 static void AutoAndSunrise(string path)
 {
     var clock = new ManualClock();
@@ -409,8 +473,8 @@ static void AutoAndSunrise(string path)
     engine.Refresh();
     var midpoint = output.Effects.First();
     var manual = Send(engine, """{"command":"adaptive","value":false}""");
-    Check(!manual.Fading && midpoint.Color > 42 && midpoint.Color < 100 && manual.Color.Set == midpoint.Color &&
-        manual.Whitepoint.Set == midpoint.Whitepoint, "Manual must freeze the visible mid-fade Auto levels.");
+    Check(!manual.Fading && midpoint.Color > 42 && midpoint.Color < 100 && manual.Color.Set == Math.Round(midpoint.Color, MidpointRounding.AwayFromZero) &&
+        manual.Whitepoint.Set == Math.Round(midpoint.Whitepoint, MidpointRounding.AwayFromZero), "Manual must freeze the visible mid-fade Auto levels.");
     Send(engine, """{"command":"adaptive","value":true}""");
     var dimmed = Send(engine, """{"command":"whitepoint","value":57}""");
     Check(dimmed.Whitepoint.Set == 57 && dimmed.SolarTimeline.All(point => point.Whitepoint == 57),
@@ -432,7 +496,7 @@ static void AutoAndSunrise(string path)
         "Could not begin preview before testing release.");
     var limits = Send(engine, """{"v":9,"command":{"limits":{"_0":"color","min":40,"max":60}}}""");
     Check(limits.Limits.Color == new BandStatus(40, 60) && limits.Color.Set == 48 && !limits.ColorIsDefault &&
-        output.Effects.First().Color == 48, "Releasing the preview did not immediately apply the new Auto band.");
+        Math.Abs(output.Effects.First().Color - 48.4) < 1e-9, "Releasing the preview did not immediately apply the new Auto band.");
     Check(Send(engine, """{"command":"color","value":20}""").Color.Set == 40,
         "CLI Auto adjustment should clamp to its band.");
     Check(Send(engine, """{"command":"color","value":20,"slider":true}""").Color.Set == 20,
@@ -442,7 +506,9 @@ static void AutoAndSunrise(string path)
     Check(Send(engine, """{"command":"color","value":55}""").Limits.Color == new BandStatus(55, 55),
         "A manual nudge must move both endpoints of a pin.");
     var pause = Send(engine, """{"v":9,"command":{"pauseFor":{"_0":{"untilSunrise":{}}}}}""");
-    Check(pause.PausedUntil == automatic.NextSunrise, "Sunrise pause did not honor the calculator deadline.");
+    Check(pause.PausedUntil == automatic.NextSunrise && pause.PauseMinutes ==
+        (int)Math.Ceiling((automatic.NextSunrise!.Value - clock.GetUtcNow()).TotalMinutes),
+        "Sunrise pause did not report the duration until the calculator deadline.");
     var schedule = Send(engine, """{"v":9,"command":{"bedtime":{"_0":{"at":{"hour":22,"minute":15}}}}}""");
     Check(schedule.Bedtime == "22:15", "Bedtime wire decode failed.");
     Check(Send(engine, """{"command":"location","value":"timezone"}""").LocationSource == "timeZone",
@@ -489,9 +555,12 @@ static void DwellPersistence(string path)
         Send(engine, """{"command":"master","value":"on"}""");
         engine.SetPresence(true, false);
         Send(engine, """{"command":"adaptive","value":"on"}""");
+        clock.Advance(TimeSpan.FromMilliseconds(350));
+        engine.Refresh();
+        var afterInitialSave = File.ReadAllText(file);
         clock.Advance(TimeSpan.FromSeconds(5));
         engine.Refresh();
-        Check(!File.ReadAllText(file).Contains("dwell:", StringComparison.Ordinal),
+        Check(File.ReadAllText(file) == afterInitialSave,
             "Attended ticks should not write their dwell samples to disk every five seconds.");
         clock.Advance(TimeSpan.FromMinutes(10));
         engine.Refresh();
@@ -532,6 +601,7 @@ static void LegacyAndFutureSchema(string path)
 
 internal sealed class TestOutput : IDisplayOutput
 {
+    public OutputCapabilities Capabilities { get; set; } = new();
     public bool Disposed { get; private set; }
     public IReadOnlyList<DisplayEffect> Effects { get; private set; } = [];
     public void Apply(IReadOnlyList<DisplayEffect> displays) => Effects = displays.ToArray();
@@ -554,8 +624,10 @@ internal sealed class ManualClock : TimeProvider
     public void SetWallClock(DateTimeOffset date) => now = date;
 }
 
-internal sealed class TestAuto : IAutoCalculator
+internal sealed class TestAuto : IAutoCalculator, IAutoTimeZoneSource
 {
+    internal (string Id, int StandardOffsetSeconds, bool FixedOffset) Zone { get; set; } = ("Central Standard Time", -21600, false);
+    public (string Id, int StandardOffsetSeconds, bool FixedOffset) LocalTimeZone() => Zone;
     public AutoSample Calculate(AutoInput input) => new(42, 25, 15, "Following the sun", "timeZone");
     public DateTimeOffset? NextSunrise(AutoInput input) => input.Now.AddHours(2);
 }

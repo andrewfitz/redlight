@@ -89,6 +89,21 @@ internal static class NativeMethods
     [DllImport("user32.dll", SetLastError = true)]
     internal static extern bool GetWindowDisplayAffinity(nint window, out uint affinity);
 
+    [DllImport("user32.dll")]
+    internal static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    internal static extern bool IsWindowVisible(nint window);
+
+    [DllImport("user32.dll")]
+    internal static extern bool IsIconic(nint window);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern bool GetWindowRect(nint window, out Rect bounds);
+
+    [DllImport("dwmapi.dll")]
+    internal static extern int DwmGetWindowAttribute(nint window, uint attribute, out uint value, uint size);
+
     [DllImport("Magnification.dll", SetLastError = true)]
     internal static extern bool MagInitialize();
 

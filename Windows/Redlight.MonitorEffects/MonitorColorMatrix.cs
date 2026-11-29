@@ -12,9 +12,9 @@ public static class MonitorColorMatrix
             throw new ArgumentException("A Windows color effect has 25 coefficients.", nameof(matrix));
 
         matrix.Clear();
-        float color = effect.Enabled ? Math.Clamp(effect.Color, 0, 100) / 100f : 1;
-        float whitepoint = effect.Enabled ? .25f + .75f * Math.Clamp(effect.Whitepoint, 0, 100) / 100f : 1;
-        float saturation = effect.Enabled ? Math.Clamp(effect.Saturation, 0, 100) / 100f : 1;
+        float color = effect.Enabled ? (float)(Math.Clamp(effect.Color, 0, 100) / 100) : 1;
+        float whitepoint = effect.Enabled ? .25f + .75f * (float)(Math.Clamp(effect.Whitepoint, 0, 100) / 100) : 1;
+        float saturation = effect.Enabled ? (float)(Math.Clamp(effect.Saturation, 0, 100) / 100) : 1;
         ReadOnlySpan<float> luma = [.2126f, .7152f, .0722f];
         Span<float> gains = [whitepoint, color * whitepoint, Math.Max(0, 2 * color - 1) * whitepoint];
         float direction = effect.Inverted ? -1 : 1;
