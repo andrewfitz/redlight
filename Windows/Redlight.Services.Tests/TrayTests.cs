@@ -16,6 +16,8 @@ internal static class TrayTests
         foreach (int size in new[] { 16, 20, 24, 32, 48 })
         {
             var off = TrayGlyph.Draw(TrayLevel.Off, size, 0xffffff);
+            var eyes = TrayGlyph.Draw(TrayLevel.Off, size, 0xffffff, peekMix: 1);
+            Check(!off.SequenceEqual(eyes), "Peeking replaces the sun with eyes.");
             foreach (var level in new[] { TrayLevel.Clear, TrayLevel.Inverted })
                 Check(off.SequenceEqual(TrayGlyph.Draw(level, size, 0xffffff)), "Whole suns must share a silhouette.");
 
@@ -44,7 +46,10 @@ internal static class TrayTests
             Check(!TrayNotification.IsActivation(true, 0, 0x10000 | message), "Raw clicks and context menus must not toggle a V4 icon.");
         Check(!TrayNotification.IsActivation(true, 0, 0x20400), "Events for another icon must be ignored.");
         Check(!TrayNotification.IsActivation(false, 2, 0x202), "Legacy events for another icon must be ignored.");
-        Check(!TrayNotification.IsActivation(false, 1, 0x205), "Legacy right-button release must not show a menu.");
+        Check(!TrayNotification.IsActivation(false, 1, 0x205), "Legacy right-button release must not toggle.");
+        Check(TrayNotification.IsContextMenu(false, 1, 0x205), "Legacy right-button release opens the menu.");
+        Check(TrayNotification.IsContextMenu(true, 0, 0x1007b), "V4 WM_CONTEXTMENU opens the menu.");
+        Check(!TrayNotification.IsContextMenu(true, 0, 0x2007b), "Context menus for another icon are ignored.");
     }
 
     private static void Check(bool condition, string message)

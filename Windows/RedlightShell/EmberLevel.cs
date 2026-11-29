@@ -73,23 +73,22 @@ internal sealed class EmberLevel : StackPanel
         this.previewLimit = previewLimit;
         Spacing = 4;
 
-        var header = new Grid { Height = 16, ColumnSpacing = 8 };
+        var header = new Grid { MinHeight = 24, ColumnSpacing = 8 };
         header.ColumnDefinitions.Add(new ColumnDefinition());
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         EmberControls.Column(header, EmberControls.PopoverLabel(title, palette.Muted, 12), 0);
         reset = EmberControls.Button(palette, "↺", $"Reset-{channel}", $"Reset {title}");
-        reset.Width = 18;
-        reset.MinWidth = 18;
-        reset.Height = 18;
-        reset.MinHeight = 0;
+        reset.MinWidth = 24;
+        reset.MinHeight = 24;
+        ToolTipService.SetToolTip(reset, $"Reset {title}");
         reset.FontSize = 11;
         reset.Padding = new Thickness(0);
         reset.Click += (_, _) => resetLevel(channel);
         if (channel == "saturation")
         {
             Toggle = new EmberToggle(palette, "SaturationEnabled", "Saturation filter", height: 16);
-            Toggle.Input.MinHeight = 16;
+
             EmberControls.Column(header, Toggle, 1);
             globalSaturation = EmberControls.PopoverLabel("Global", palette.Muted, 11);
             globalSaturation.Visibility = Visibility.Collapsed;
@@ -105,13 +104,13 @@ internal sealed class EmberLevel : StackPanel
         band = new Border
         {
             HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(8),
-            Background = palette.Band,
+            Background = palette.Band, BorderBrush = palette.Text,
         };
         art.Children.Add(band);
         fill = new Border
         {
             HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(8),
-            Background = paint, BorderBrush = palette.Line,
+            Background = paint, BorderBrush = palette.Text,
         };
         handle = new Border
         {
@@ -154,7 +153,7 @@ internal sealed class EmberLevel : StackPanel
         };
         track.Children.Add(slider);
         pointerSurface = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
-            Margin = new Thickness(0, -4, 0, -4) };
+            Margin = new Thickness(0, -4, 0, -4), ManipulationMode = ManipulationModes.None };
         track.Children.Add(pointerSurface);
         pointerSurface.PointerEntered += (_, _) => { hovered = true; Repaint(); };
         pointerSurface.PointerExited += (_, _) => { hovered = false; Repaint(); };
@@ -237,7 +236,7 @@ internal sealed class EmberLevel : StackPanel
         }
         lowFlag.Host.IsEnabled = enabled;
         highFlag.Host.IsEnabled = enabled;
-        track.Opacity = enabled ? 1 : 0.65;
+        track.Opacity = enabled || palette.HighContrast ? 1 : 0.65;
         updating = false;
         Repaint();
     }
@@ -245,8 +244,12 @@ internal sealed class EmberLevel : StackPanel
     public void Repaint()
     {
         var value = limitPreviewValue ?? slider.Value;
-        readout.Text = valueFormatter?.Invoke(value) ?? alternateReadout ?? $"{value:0}%";
-        AutomationProperties.SetItemStatus(slider, readout.Text);
+        readout.Text = valueFormatter?.Invoke(slider.Value) ?? alternateReadout ?? $"{slider.Value:0}%";
+        var spoken = readout.Text.EndsWith('%') ? $"{readout.Text.TrimEnd('%')} percent" :
+            readout.Text.EndsWith(" K", StringComparison.Ordinal) ? $"{readout.Text[..^2]} kelvin" : readout.Text;
+        AutomationProperties.SetItemStatus(slider, spoken.StartsWith('≈')
+            ? $"Approximately {spoken[1..]}" : spoken.StartsWith("< ", StringComparison.Ordinal)
+                ? $"Less than {spoken[2..]}" : spoken);
         readout.Foreground = colorEnabled ? palette.Text : palette.Muted;
         var pressed = pointerId.HasValue;
         var over = hovered && slider.IsEnabled;
@@ -277,12 +280,17 @@ internal sealed class EmberLevel : StackPanel
         var tint = palette.HighContrast ? palette.Accent.Color : colorEnabled
             ? channel == "whitepoint" ? palette.WhitepointFill(value) : palette.Accent.Color
             : palette.QuietSlider.Color;
-        paint.Color = tint;
-        mark.Color = (keyFocus || pressed) && !palette.HighContrast ? EmberPalette.BestInk(tint)
+        paint.Color = palette.HighContrast && !slider.IsEnabled ? palette.Disabled.Color : tint;
+        track.BorderThickness = new Thickness(palette.HighContrast ? 1 : 0);
+        track.BorderBrush = slider.IsEnabled ? palette.Text : palette.Disabled;
+        band.BorderThickness = new Thickness(palette.HighContrast ? 1 : 0);
+        band.BorderBrush = track.BorderBrush;
+        mark.Color = palette.HighContrast && !slider.IsEnabled ? palette.Background.Color :
+            (keyFocus || pressed) && !palette.HighContrast ? EmberPalette.BestInk(tint)
             : palette.Grabber(tint, quiet: !colorEnabled);
-        fill.BorderThickness = new Thickness(!palette.IsDark && !palette.HighContrast &&
+        fill.BorderThickness = new Thickness(!palette.HighContrast &&
             Math.Min(EmberPalette.Contrast(tint, palette.Surface.Color),
-                EmberPalette.Contrast(tint, palette.Band.Color)) < 1.45 ? 1 : 0);
+                EmberPalette.Contrast(tint, palette.Band.Color)) < 3 ? 1 : 0);
     }
 
     private void RepaintFlags()
@@ -301,7 +309,7 @@ internal sealed class EmberLevel : StackPanel
             var lowText = valueFormatter?.Invoke(drawnLow);
             var highText = valueFormatter?.Invoke(drawnHigh);
             var next = new FlagPaint(width, low, high, drawnLow, drawnHigh, showUpper,
-                valueFormatter is not null, lowText, highText);
+                valueFormatter is not null, lowText, highText, draggedFlag, palette.HighContrast, slider.IsEnabled);
             // Mutating the polygon points invalidates its geometry even when the tip has not moved.
             if (lastFlagPaint == next)
                 return;
@@ -311,8 +319,12 @@ internal sealed class EmberLevel : StackPanel
             highFlag.Body.Visibility = pinned && !showUpper ? Visibility.Collapsed : Visibility.Visible;
             lowFlag.Text.Text = (pinned ? "Fixed " : "") + (lowText ?? $"{drawnLow:0}%");
             highFlag.Text.Text = (pinned ? "Fixed " : "") + (highText ?? $"{drawnHigh:0}%");
-            lowFlag.Body.Width = FlagWidth(lowFlag, low);
-            highFlag.Body.Width = FlagWidth(highFlag, high);
+            var maxFlagWidth = pinned ? width : (width - 6) / 2;
+            SizeFlag(lowFlag, maxFlagWidth);
+            SizeFlag(highFlag, maxFlagWidth);
+            PaintFlag(lowFlag);
+            PaintFlag(highFlag);
+            flags.Height = Math.Max(lowFlag.Body.Height, highFlag.Body.Height);
             var left = Position(drawnLow, lowFlag.Body.Width);
             var right = Position(drawnHigh, highFlag.Body.Width);
             var gap = Math.Max(6, 46 - (lowFlag.Body.Width + highFlag.Body.Width) / 2);
@@ -373,12 +385,20 @@ internal sealed class EmberLevel : StackPanel
 
     private string FormatValue(double value) => valueFormatter?.Invoke(value) ?? $"{value:0}%";
 
-    private double FlagWidth(Flag flag, double value)
+    private static void SizeFlag(Flag flag, double maxWidth)
     {
-        if (valueFormatter is null && low != high)
-            return value < 10 ? 30 : value < 100 ? 37 : 45;
-        flag.Text.Measure(new global::Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
-        return Math.Clamp(Math.Ceiling(flag.Text.DesiredSize.Width) + 12, 30, 100);
+        flag.Text.Measure(new global::Windows.Foundation.Size(maxWidth - 12, double.PositiveInfinity));
+        flag.Body.Width = Math.Clamp(Math.Ceiling(flag.Text.DesiredSize.Width) + 12, 30, maxWidth);
+        flag.Body.Height = Math.Max(24, Math.Ceiling(flag.Text.DesiredSize.Height) + 9);
+    }
+
+    private void PaintFlag(Flag flag)
+    {
+        var active = draggedFlag == flag.Host;
+        flag.Plate.Background = active ? palette.ActionFill : palette.Strong;
+        flag.Tip.Fill = flag.Plate.Background;
+        flag.Text.Foreground = active ? palette.ActionInk : flag.Host.IsEnabled ? palette.Muted : palette.Disabled;
+        flag.Text.FontWeight = active ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Medium;
     }
 
     private double LimitX(double value) => LimitX(value, flags.ActualWidth);
@@ -436,10 +456,12 @@ internal sealed class EmberLevel : StackPanel
         var name = $"{title} {bound} limit";
         var text = EmberControls.PopoverLabel("", palette.Muted, 11);
         text.HorizontalAlignment = HorizontalAlignment.Center;
-        var body = new Grid { Width = 37, Height = 22 };
+        text.TextAlignment = TextAlignment.Center;
+        text.TextWrapping = TextWrapping.Wrap;
+        var body = new Grid { Width = 37, Height = 24 };
         var plate = new Border
         {
-            Margin = new Thickness(0, 6, 0, 0), Background = palette.Strong,
+            Margin = new Thickness(0, 6, 0, 0), Padding = new Thickness(6, 0, 6, 0), Background = palette.Strong,
             CornerRadius = new CornerRadius(7), Child = text, IsHitTestVisible = false,
         };
         var tip = new Polygon
@@ -464,6 +486,7 @@ internal sealed class EmberLevel : StackPanel
                 SetLocalLimit(target, value);
                 limitChanging(channel, target, value);
             },
+            ManipulationMode = ManipulationModes.None,
             IsTabStop = true, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch, Padding = new Thickness(0),
             Content = new Border { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) },
@@ -530,7 +553,7 @@ internal sealed class EmberLevel : StackPanel
             limitChanging(channel, target, next);
             if (target != upper) (target ? highFlag : lowFlag).Host.Focus(FocusState.Keyboard);
         };
-        return new Flag(body, text, tip, peerHost);
+        return new Flag(body, text, plate, tip, peerHost);
     }
 
     private void MoveFlag(double x)
@@ -561,8 +584,16 @@ internal sealed class EmberLevel : StackPanel
         }
         else
         {
-            if (low != originalLow) limitChanging(channel, false, low);
-            if (high != originalHigh) limitChanging(channel, true, high);
+            if (low != originalLow)
+            {
+                lowFlag.Host.RaiseValueChanged(originalLow, low);
+                limitChanging(channel, false, low);
+            }
+            if (high != originalHigh)
+            {
+                highFlag.Host.RaiseValueChanged(originalHigh, high);
+                limitChanging(channel, true, high);
+            }
         }
         Preview(null);
     }
@@ -602,11 +633,13 @@ internal sealed class EmberLevel : StackPanel
 
     private void SetLocalLimit(bool upper, double value)
     {
+        var previous = upper ? high : low;
         if (upper)
             high = value;
         else
             low = value;
         Repaint();
+        (upper ? highFlag : lowFlag).Host.RaiseValueChanged(previous, value);
     }
 
     private double ClampLimit(bool upper, double value) =>
@@ -615,9 +648,10 @@ internal sealed class EmberLevel : StackPanel
     private static double Percent(double value) => EmberSliderMath.Percent(value);
 
     private readonly record struct FlagPaint(double Width, double Low, double High, double DrawnLow, double DrawnHigh,
-        bool ShowUpper, bool UsesFormatter, string? LowText, string? HighText);
+        bool ShowUpper, bool UsesFormatter, string? LowText, string? HighText, EmberLimitThumb? Dragged,
+        bool HighContrast, bool Enabled);
 
-    private sealed record Flag(Grid Body, TextBlock Text, Polygon Tip, EmberLimitThumb Host);
+    private sealed record Flag(Grid Body, TextBlock Text, Border Plate, Polygon Tip, EmberLimitThumb Host);
 
     private static Slider PercentSlider(string label, string id)
     {

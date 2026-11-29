@@ -14,10 +14,16 @@ public interface IProductClient
 
 public sealed class RedlightClient : IProductClient
 {
+    private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ExchangeTimeout = TimeSpan.FromSeconds(10);
+
     public const string HostExecutable = "Redlight.Host.exe";
     public static string InstanceScope => ProductProfile.InstanceScope;
     public static string ShellExitEventName => @"Local\" + InstanceScope + ".ShellExit";
     private static string HostPath => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, HostExecutable));
+
+    [SupportedOSPlatform("windows")]
+    public static bool CommandEndpointExists() => !WindowsPipeAccess.IsMissing(ProductProfile.PipeName);
 
     [SupportedOSPlatform("windows")]
     public static bool IsHostProcess(uint processId) => WindowsPipeAccess.HasImagePath(processId, HostPath);
@@ -33,7 +39,7 @@ public sealed class RedlightClient : IProductClient
         SendCoreAsync(command, true, commandWhenStarting, cancellationToken);
 
     private static async Task<JsonElement> SendCoreAsync(object command, bool startIfMissing,
-        object? commandWhenStarting, CancellationToken cancellationToken)
+        object? commandWhenStarting, CancellationToken cancellationToken, bool mayRetryAfterQuit = true)
     {
         ArgumentNullException.ThrowIfNull(command);
         cancellationToken.ThrowIfCancellationRequested();
@@ -44,7 +50,7 @@ public sealed class RedlightClient : IProductClient
         var payload = Encode(command);
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(6));
+        timeout.CancelAfter(StartupTimeout);
         using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
             PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
 
@@ -53,13 +59,20 @@ public sealed class RedlightClient : IProductClient
             if (WindowsPipeAccess.IsMissing(pipeName))
             {
                 if (!startIfMissing)
-                    throw new HostUnavailableException();
-                if (OtherProfileOwnsDesktop())
-                    throw new HostDesktopInUseException();
-                if (commandWhenStarting is not null)
-                    payload = Encode(commandWhenStarting);
-                using var launched = StartHost();
-                await ConnectAfterLaunchAsync(pipe, launched, timeout.Token).ConfigureAwait(false);
+                {
+                    if (!IsOwned(ProductProfile.ProfileOwnerMutex) && WindowsPipeAccess.IsMissing(pipeName))
+                        throw new HostUnavailableException();
+                    await ConnectWhileOwnedAsync(pipe, pipeName, timeout.Token).ConfigureAwait(false);
+                }
+                else
+                {
+                    if (OtherProfileOwnsDesktop())
+                        throw new HostDesktopInUseException();
+                    if (commandWhenStarting is not null)
+                        payload = Encode(commandWhenStarting);
+                    using var launched = StartHost();
+                    await ConnectAfterLaunchAsync(pipe, launched, timeout.Token).ConfigureAwait(false);
+                }
             }
             else
             {
@@ -67,10 +80,12 @@ public sealed class RedlightClient : IProductClient
             }
             if (!WindowsPipeAccess.IsOwnedByCurrentUser(pipe))
                 throw new UnauthorizedAccessException("The Redlight command endpoint belongs to a different Windows user.");
-            if (!WindowsPipeAccess.IsExpectedServer(pipe, HostPath))
+            using var hostProcess = WindowsPipeAccess.OpenExpectedServer(pipe, HostPath);
+            if (hostProcess is null)
                 throw new UnauthorizedAccessException("A different executable owns the Redlight command endpoint. Quit the other Redlight copy.");
 
-            // A failure after writing may leave the command applied. Never retry a mutation.
+            timeout.CancelAfter(ExchangeTimeout);
+            // A transport failure after writing may leave the command applied.
             await PipeProtocol.WriteAsync(pipe, payload, timeout.Token).ConfigureAwait(false);
             var reply = await PipeProtocol.ReadAsync(pipe, timeout.Token).ConfigureAwait(false);
             try { await pipe.WriteAsync(new byte[] { 0 }, timeout.Token).ConfigureAwait(false); }
@@ -86,6 +101,16 @@ public sealed class RedlightClient : IProductClient
             if (!root.TryGetProperty("ok", out var ok) || ok.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 throw new InvalidDataException("Redlight returned an invalid command reply.");
 
+            // This specific rejection comes before the host dispatches the command.
+            if (startIfMissing && mayRetryAfterQuit && IsQuittingReply(root, ok))
+            {
+                pipe.Dispose();
+                timeout.CancelAfter(StartupTimeout);
+                await WindowsPipeAccess.WaitForExitAsync(hostProcess, timeout.Token).ConfigureAwait(false);
+                return await SendCoreAsync(command, startIfMissing, commandWhenStarting, cancellationToken,
+                    mayRetryAfterQuit: false).ConfigureAwait(false);
+            }
+
             return root.Clone();
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -93,6 +118,12 @@ public sealed class RedlightClient : IProductClient
             throw new TimeoutException("Redlight's command host did not respond in time.");
         }
     }
+
+    private static bool IsQuittingReply(JsonElement root, JsonElement ok) =>
+        !ok.GetBoolean() && root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
+        error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String &&
+        code.GetString() == "unreachable" && error.TryGetProperty("message", out var message) &&
+        message.ValueKind == JsonValueKind.String && message.GetString() == "Redlight is quitting.";
 
     private static byte[] Encode(object command)
     {
@@ -110,7 +141,7 @@ public sealed class RedlightClient : IProductClient
         try
         {
             if (await Task.WhenAny(connecting, childExited).ConfigureAwait(false) == childExited &&
-                childExited.IsCompletedSuccessfully)
+                childExited.IsCompletedSuccessfully && !connecting.IsCompletedSuccessfully)
             {
                 int exitCode = launched.ExitCode;
                 var startupError = StartupError(exitCode);
@@ -132,18 +163,38 @@ public sealed class RedlightClient : IProductClient
         }
     }
 
+    [SupportedOSPlatform("windows")]
+    private static async Task ConnectWhileOwnedAsync(NamedPipeClientStream pipe, string pipeName, CancellationToken token)
+    {
+        while (WindowsPipeAccess.IsMissing(pipeName))
+        {
+            if (!IsOwned(ProductProfile.ProfileOwnerMutex) && WindowsPipeAccess.IsMissing(pipeName))
+                throw new HostUnavailableException();
+            await Task.Delay(50, token).ConfigureAwait(false);
+        }
+        await pipe.ConnectAsync(token).ConfigureAwait(false);
+    }
+
+    [SupportedOSPlatform("windows")]
     private static IOException? StartupError(int exitCode)
     {
         if (exitCode == ProductProfile.DesktopAlreadyOwnedExitCode || OtherProfileOwnsDesktop())
             return new HostDesktopInUseException();
         if (exitCode == 0)
             return null;
+        if (exitCode == ProductProfile.UnsupportedWindowsExitCode)
+            return new IOException("Redlight requires Windows 11 version 24H2 or later.");
+        if (exitCode == ProductProfile.NonInteractiveExitCode)
+            return new IOException("Redlight requires an interactive Windows desktop.");
+        if (exitCode == ProductProfile.ElevatedExitCode)
+            return new IOException("Start Redlight from a terminal without administrator privileges.");
         var log = Path.Combine(ProductProfile.SettingsDirectory, "host-error.log");
         return new IOException($"Redlight's command host exited during startup. Check {log} for details.");
     }
 
+    [SupportedOSPlatform("windows")]
     private static bool OtherProfileOwnsDesktop() =>
-        IsOwned(ProductProfile.DesktopOwnerMutex) && !IsOwned(ProductProfile.ProfileOwnerMutex);
+        DesktopWriterLock.IsOwned() && !IsOwned(ProductProfile.ProfileOwnerMutex);
 
     private static bool IsOwned(string name)
     {
@@ -173,7 +224,7 @@ public sealed class RedlightClient : IProductClient
 
         try
         {
-            return DetachedProcess.Start(path);
+            return DetachedProcess.Start(path, breakAwayFromJob: true);
         }
         catch (Win32Exception error)
         {
@@ -190,5 +241,5 @@ public sealed class HostUnavailableException : IOException
 public sealed class HostDesktopInUseException : IOException
 {
     public HostDesktopInUseException() : base(
-        "Another Redlight profile already owns this desktop. Open its tray icon and choose Settings > Quit or run redlight quit from that profile, then try again.") { }
+        "Another Redlight profile already owns this desktop. Quit Redlight from the owning Windows account and profile, then try again.") { }
 }

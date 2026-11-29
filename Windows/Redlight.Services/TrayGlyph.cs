@@ -37,7 +37,7 @@ public static class TrayGlyph
     private const int HeaderSize = 40;
     private const int Samples = 8;
 
-    internal static byte[] Draw(TrayLevel level, int size, uint foreground)
+    internal static byte[] Draw(TrayLevel level, int size, uint foreground, double peekMix = 0, double gaze = 0)
     {
         // An RT_ICON image contains a 32-bit bottom-up BGRA DIB and a 1-bit AND mask.
         int maskStride = (size + 31) / 32 * 4;
@@ -66,15 +66,26 @@ public static class TrayGlyph
                 double dx = x - 9;
                 double dy = y - 9;
 
-                if (y >= sunBottom)
+                if (peekMix > 0)
+                {
+                    double eyeX = x - (x < 9 ? 5.2 : 12.8);
+                    double eyeY = y - 9;
+                    double eye = eyeX * eyeX / 9 + eyeY * eyeY / 20.25;
+                    double pupilX = eyeX - gaze * 0.7;
+                    double pupilY = eyeY + 0.6;
+                    if (eye <= 1 && pupilX * pupilX + pupilY * pupilY > 2.89)
+                        alpha += peekMix;
+                }
+
+                if (peekMix < 1 && y >= sunBottom)
                 {
                     if (dx * dx + dy * dy <= sunRadius * sunRadius)
-                        alpha++;
+                        alpha += 1 - peekMix;
                 }
-                else if ((y < 4 || (y - 4) % 3 >= 1.5)
+                else if (peekMix < 1 && (y < 4 || (y - 4) % 3 >= 1.5)
                     && dx * dx / (seaReach * seaReach) + dy * dy / (7.5 * 7.5) <= 1)
                 {
-                    alpha += 0.4;
+                    alpha += (1 - peekMix) * 0.4;
                 }
             }
 

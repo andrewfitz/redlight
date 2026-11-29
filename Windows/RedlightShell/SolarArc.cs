@@ -34,6 +34,7 @@ internal sealed class SolarArc : StackPanel
     private readonly LinearGradientBrush areaGradient = HorizontalGradient();
     private DateTimeOffset? sunrise;
     private DateTimeOffset? sunset;
+    private Crossing[] solarCrossings = [];
     private DateTimeOffset? bedtime;
     private double? currentElevation;
     private bool connected;
@@ -74,7 +75,7 @@ internal sealed class SolarArc : StackPanel
         if (hasSamples != hadSamples || hasSamples && !JsonMarshal.GetRawUtf8Value(array)
             .SequenceEqual(JsonMarshal.GetRawUtf8Value(sampleSource)))
         {
-            samples = hasSamples
+            var nextSamples = hasSamples
                 ? array.EnumerateArray()
                     .Select(item => (Time: RedlightWindow.Timestamp(item, "at"),
                         Elevation: RedlightWindow.Number(item, "elevation"), Color: RedlightWindow.Number(item, "color"),
@@ -85,10 +86,18 @@ internal sealed class SolarArc : StackPanel
                     .OrderBy(item => item.Time)
                     .ToArray()
                 : [];
+            bool newSolarPath = !SameSolarPath(samples, nextSamples);
+            samples = nextSamples;
+            if (newSolarPath)
+            {
+                var daylight = DaylightCrossings(ApparentHorizon).ToArray();
+                sunrise = daylight.FirstOrDefault(crossing => crossing.Rising)?.Time;
+                sunset = daylight.LastOrDefault(crossing => !crossing.Rising)?.Time;
+                solarCrossings = daylight.Concat(DaylightCrossings(-6))
+                    .Concat(DaylightCrossings(-12)).Concat(DaylightCrossings(-18)).ToArray();
+            }
         }
         sampleSource = hasSamples ? array : default;
-        sunrise = DaylightCrossings(ApparentHorizon).FirstOrDefault(crossing => crossing.Rising)?.Time;
-        sunset = DaylightCrossings(ApparentHorizon).LastOrDefault(crossing => !crossing.Rising)?.Time;
         rise.Text = sunrise is { } rising ? ClockText(rising) : "";
         set.Text = sunset is { } setting ? ClockText(setting) : "";
         rise.Visibility = sunrise is null ? Visibility.Collapsed : Visibility.Visible;
@@ -279,8 +288,7 @@ internal sealed class SolarArc : StackPanel
     {
         var now = DateTimeOffset.Now;
         var parts = new List<string> { "Solar arc." };
-        var candidates = DaylightCrossings(ApparentHorizon).Concat(DaylightCrossings(-6))
-            .Concat(DaylightCrossings(-12)).Concat(DaylightCrossings(-18));
+        IEnumerable<Crossing> candidates = solarCrossings;
         if (RedlightWindow.Timestamp(status, "nextSunrise") is { } nextDawn)
             candidates = candidates.Append(new Crossing(nextDawn, true, ApparentHorizon));
         if (RedlightWindow.Timestamp(status, "nextSunset") is { } nextDusk)

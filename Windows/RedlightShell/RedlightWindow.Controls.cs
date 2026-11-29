@@ -1,8 +1,10 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
+using VirtualKey = global::Windows.System.VirtualKey;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
@@ -15,6 +17,7 @@ internal sealed partial class RedlightWindow
 {
     private readonly List<DisplayRow> displayRows = [];
     private readonly List<PresetButton> presetButtons = [];
+    private bool paintingPresets;
 
     private (Button, Border, Border) BuildSettingsLink()
     {
@@ -62,6 +65,7 @@ internal sealed partial class RedlightWindow
     private StackPanel BuildLocationNotice()
     {
         var title = EmberControls.PopoverLabel("Auto needs your location", palette.Text, 22, true);
+        title.TextWrapping = TextWrapping.Wrap;
         EmberControls.Heading(title, AutomationHeadingLevel.Level2);
         var detail = EmberControls.PopoverLabel("It stays on this PC. Holding the current setting until then.", palette.Muted, 12);
         detail.TextWrapping = TextWrapping.Wrap;
@@ -123,7 +127,7 @@ internal sealed partial class RedlightWindow
             if (items.Length == 0)
             {
                 var note = EmberControls.PopoverLabel(connected ? "No displays detected" : "Displays unavailable", palette.Muted);
-                note.Height = 30;
+                note.MinHeight = 30;
                 displays.Children.Add(note);
             }
             foreach (var identity in identities)
@@ -142,7 +146,7 @@ internal sealed partial class RedlightWindow
             row.Invert.IsChecked = inverted;
             row.Invert.Background = inverted ? palette.ActionFill : palette.Band;
             row.Invert.Foreground = inverted ? palette.ActionInk : palette.Muted;
-            ToolTipService.SetToolTip(row.Invert, supported ? $"Invert colors on {row.Identity.Name}" :
+            ToolTipService.SetToolTip(row.InvertHost, supported ? $"Invert colors on {row.Identity.Name}" :
                 "Inversion is unavailable with the current display output");
             row.Toggle.Input.IsChecked = enabled;
             row.Toggle.Input.IsEnabled = canFilter;
@@ -154,7 +158,7 @@ internal sealed partial class RedlightWindow
     {
         var row = Row(6, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto);
         row.ColumnDefinitions[0].Width = new GridLength(17);
-        row.Height = 30;
+        row.MinHeight = 30;
         var glyph = EmberControls.Symbol("\uE7F4", palette.Text, 14);
         EmberControls.Column(row, glyph, 0);
 
@@ -165,14 +169,7 @@ internal sealed partial class RedlightWindow
         detail.HorizontalAlignment = HorizontalAlignment.Stretch;
         detail.HorizontalContentAlignment = HorizontalAlignment.Left;
         var name = EmberControls.PopoverLabel(display.Name, palette.Text);
-        name.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        var nameWidth = name.DesiredSize.Width;
-        name.TextTrimming = TextTrimming.CharacterEllipsis;
-        detail.SizeChanged += (_, args) =>
-        {
-            if (nameWidth > 0)
-                name.FontSize = 13 * Math.Clamp(args.NewSize.Width / nameWidth, 0.92, 1);
-        };
+        name.TextWrapping = TextWrapping.Wrap;
         detail.Content = name;
         ToolTipService.SetToolTip(detail, display.Name);
         detail.Click += (_, _) => OpenSettings(displayKey: display.Key, returnFocus: detail);
@@ -183,13 +180,13 @@ internal sealed partial class RedlightWindow
         invert.FontSize = 11.5;
         invert.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
         invert.Padding = new Thickness(7, 0, 7, 0);
-        invert.MinHeight = 0;
-        invert.Height = 20;
+        invert.MinHeight = 24;
+        invert.MinWidth = 24;
         invert.CornerRadius = new CornerRadius(10);
         foreach (var state in new[] { "", "PointerOver", "Pressed", "Disabled" })
         {
-            invert.Resources[$"ToggleButtonBackgroundChecked{state}"] = palette.ActionFill;
-            invert.Resources[$"ToggleButtonForegroundChecked{state}"] = palette.ActionInk;
+            invert.Resources[$"ToggleButtonBackgroundChecked{state}"] = state == "Disabled" ? palette.Band : palette.ActionFill;
+            invert.Resources[$"ToggleButtonForegroundChecked{state}"] = state == "Disabled" ? palette.Disabled : palette.ActionInk;
             invert.Resources[$"ToggleButtonBackground{state}"] = palette.Band;
         }
         bool Saved(string field)
@@ -199,7 +196,13 @@ internal sealed partial class RedlightWindow
                 .Any(item => Text(item, "key") == display.Key && Bool(item, field));
         }
         WireToggle(invert, value => new { command = "invert", selector = display.Key, value }, () => Saved("inverted"));
-        EmberControls.Column(row, invert, 2);
+        var invertHost = new Grid
+        {
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { invert },
+        };
+        EmberControls.Column(row, invertHost, 2);
         var toggle = new EmberToggle(palette, $"DisplayEnabled-{display.Number}", $"Enable Redlight on {display.Name}");
         WireToggle(toggle.Input, value => new { command = "display", selector = display.Key, value }, () => Saved("enabled"));
         EmberControls.Column(row, toggle, 3);
@@ -210,7 +213,7 @@ internal sealed partial class RedlightWindow
             row.Padding = new Thickness(0, 0, 0, 1);
         }
         displays.Children.Add(row);
-        return new(display, name, glyph, invert, toggle);
+        return new(display, name, glyph, invert, invertHost, toggle);
     }
 
     private void ShowPresets()
@@ -236,35 +239,47 @@ internal sealed partial class RedlightWindow
             foreach (var id in ids)
                 presetButtons.Add(BuildPresetButton(id));
         }
-        for (var i = 0; i < items.Length; i++)
+        paintingPresets = true;
+        try
         {
-            var preset = presetButtons[i];
-            var name = Text(items[i], "name") ?? preset.Id;
-            bool selected = !savingPreset && preset.Id == active;
-            var swatch = palette.Swatch(Number(items[i], "color") ?? 100);
-            preset.Swatch.Background = new SolidColorBrush(swatch);
-            preset.Swatch.BorderThickness = new Thickness(!palette.IsDark && !palette.HighContrast &&
-                EmberPalette.Contrast(swatch, palette.Background.Color) < 1.3 ? 1 : 0);
-            preset.Mark.Glyph = savingPreset ? "\uE896" : "\uE73E";
-            preset.Mark.Foreground = new SolidColorBrush(palette.PresetMark(swatch));
-            preset.Mark.Visibility = savingPreset || selected ? Visibility.Visible : Visibility.Collapsed;
-            preset.Label.Text = name;
-            preset.Label.Foreground = selected ? palette.Text : palette.Muted;
-            preset.Label.FontWeight = selected ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Medium;
-            var action = savingPreset ? $"Overwrite {name} preset" : name;
-            AutomationProperties.SetName(preset.Button, selected ? $"{name}, selected preset" : action);
-            ToolTipService.SetToolTip(preset.Button, action);
+            for (var i = 0; i < items.Length; i++)
+                PaintPreset(presetButtons[i], items[i], active, i == 0 && !ids.Contains(active));
         }
+        finally { paintingPresets = false; }
+    }
+
+    private void PaintPreset(PresetButton preset, JsonElement item, string? active, bool first)
+    {
+        var name = Text(item, "name") ?? preset.Id;
+        bool selected = !savingPreset && preset.Id == active;
+        preset.Choice.Overwriting = savingPreset;
+        preset.Choice.IsChecked = selected;
+        preset.Choice.IsTabStop = savingPreset || selected || first;
+        var swatch = palette.Swatch(Number(item, "color") ?? 100);
+        preset.Swatch.Background = new SolidColorBrush(swatch);
+        preset.Swatch.BorderThickness = new Thickness(!palette.IsDark && !palette.HighContrast &&
+            EmberPalette.Contrast(swatch, palette.Background.Color) < 1.3 ? 1 : 0);
+        preset.Mark.Glyph = savingPreset ? "\uE896" : "\uE73E";
+        preset.Mark.Foreground = new SolidColorBrush(palette.PresetMark(swatch));
+        preset.Mark.Visibility = savingPreset || selected ? Visibility.Visible : Visibility.Collapsed;
+        preset.Label.Text = name;
+        preset.Label.Foreground = selected ? palette.Text : palette.Muted;
+        preset.Label.FontWeight = selected ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Medium;
+        var action = savingPreset ? $"Overwrite {name} preset" : name;
+        AutomationProperties.SetName(preset.Choice, selected ? $"{name}, selected preset" : action);
+        ToolTipService.SetToolTip(preset.Host, action);
     }
 
     private PresetButton BuildPresetButton(string id)
     {
-        var button = EmberControls.Button(palette, "", $"Preset-{id}");
-        button.HorizontalAlignment = HorizontalAlignment.Stretch;
-        button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        button.Padding = new Thickness(0);
-        button.MinWidth = 0;
-        button.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        var choice = new PresetChoice(() => _ = ApplyPreset(true, id)) { GroupName = "Presets" };
+        var clear = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        EmberControls.Style(choice, palette, $"Preset-{id}", id, clear);
+        choice.HorizontalAlignment = HorizontalAlignment.Stretch;
+        choice.VerticalAlignment = VerticalAlignment.Stretch;
+        choice.Padding = new Thickness(0);
+        choice.MinWidth = 0;
+        choice.Opacity = 0.01;
         var mark = EmberControls.Symbol("\uE73E", palette.Text, 12);
         var swatch = new Border
         {
@@ -272,27 +287,104 @@ internal sealed partial class RedlightWindow
         };
         var text = EmberControls.PopoverLabel("", palette.Muted, 10.5);
         text.HorizontalAlignment = HorizontalAlignment.Center;
-        text.Height = 13;
-        text.TextTrimming = TextTrimming.CharacterEllipsis;
-        button.Content = new StackPanel { Spacing = 5, Children = { swatch, text } };
-        button.Click += async (_, _) =>
+        text.TextWrapping = TextWrapping.Wrap;
+        text.TextAlignment = TextAlignment.Center;
+        var visual = new StackPanel { Spacing = 5, IsHitTestVisible = false, Children = { swatch, text } };
+        var host = new Grid { Background = clear, Children = { visual, choice } };
+        AutomationProperties.SetAccessibilityView(visual, AccessibilityView.Raw);
+        choice.GotFocus += (_, _) =>
         {
-            bool overwriting = savingPreset;
+            if (choice.FocusState is FocusState.Keyboard or FocusState.Programmatic)
+            {
+                host.BorderBrush = palette.Text;
+                host.BorderThickness = new Thickness(1);
+            }
+        };
+        choice.LostFocus += (_, _) => host.BorderThickness = new Thickness(0);
+
+        async Task ApplyPreset(bool overwriting, string presetId)
+        {
             int session = popupSession;
-            if (!await WritePendingInputs())
-                return;
-            if (await Send(new { command = overwriting ? "savePreset" : "preset", value = id }) && session == popupSession)
+            if (await WritePendingInputs() &&
+                await Send(new { command = overwriting ? "savePreset" : "preset", value = presetId }) &&
+                session == popupSession)
             {
                 savingPreset = false;
                 ShowPresets();
             }
+            else if (session == popupSession)
+            {
+                presetSignature = "";
+                ShowPresets();
+            }
+        }
+
+        choice.Checked += async (_, _) =>
+        {
+            if (!paintingPresets && !savingPreset)
+                await ApplyPreset(false, id);
+        };
+        choice.Click += async (_, _) =>
+        {
+            if (savingPreset)
+                await ApplyPreset(true, id);
+        };
+        choice.PreviewKeyDown += (_, args) =>
+        {
+            int direction = args.Key switch
+            {
+                VirtualKey.Left or VirtualKey.Up => -1,
+                VirtualKey.Right or VirtualKey.Down => 1,
+                _ => 0,
+            };
+            if (savingPreset || direction == 0 || presetButtons.Count < 2)
+                return;
+            args.Handled = true;
+            int index = presetButtons.FindIndex(preset => preset.Choice == choice);
+            var next = presetButtons[(index + direction + presetButtons.Count) % presetButtons.Count];
+            next.Choice.Focus(FocusState.Keyboard);
+            next.Choice.IsChecked = true;
         };
         presets.ColumnDefinitions.Add(new ColumnDefinition());
-        EmberControls.Column(presets, button, presets.ColumnDefinitions.Count - 1);
-        return new(id, button, swatch, mark, text);
+        EmberControls.Column(presets, host, presets.ColumnDefinitions.Count - 1);
+        return new(id, host, choice, swatch, mark, text);
     }
 
     private sealed record DisplayIdentity(string Key, string Name, int Number);
-    private sealed record DisplayRow(DisplayIdentity Identity, TextBlock Name, FontIcon Glyph, ToggleButton Invert, EmberToggle Toggle);
-    private sealed record PresetButton(string Id, Button Button, Border Swatch, FontIcon Mark, TextBlock Label);
+    private sealed record DisplayRow(DisplayIdentity Identity, TextBlock Name, FontIcon Glyph, ToggleButton Invert, Grid InvertHost, EmberToggle Toggle);
+    private sealed record PresetButton(string Id, Grid Host, PresetChoice Choice,
+        Border Swatch, FontIcon Mark, TextBlock Label);
+
+    private sealed class PresetChoice(Action overwrite) : RadioButton
+    {
+        public bool Overwriting { get; set; }
+
+        protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this, overwrite);
+
+        private sealed class Peer(PresetChoice choice, Action overwrite)
+            : RadioButtonAutomationPeer(choice), IInvokeProvider
+        {
+            protected override AutomationControlType GetAutomationControlTypeCore() =>
+                choice.Overwriting ? AutomationControlType.Button : base.GetAutomationControlTypeCore();
+
+            protected override object GetPatternCore(PatternInterface pattern)
+            {
+                if (pattern == PatternInterface.Invoke)
+                    return this;
+                if (choice.Overwriting && pattern == PatternInterface.SelectionItem)
+                    return null!;
+                return base.GetPatternCore(pattern);
+            }
+
+            public void Invoke()
+            {
+                if (!choice.IsEnabled)
+                    return;
+                if (choice.Overwriting)
+                    overwrite();
+                else
+                    choice.IsChecked = true;
+            }
+        }
+    }
 }

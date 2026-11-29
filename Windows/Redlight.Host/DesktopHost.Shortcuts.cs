@@ -54,17 +54,23 @@ internal sealed partial class DesktopHost
             return;
         }
 
+        if (gesture.Gesture == ShortcutGesture.PauseTap)
+        {
+            CompletePauseShortcut(gesture, ExecuteDesktopCommand(new { command = "pause", value = "toggle" }));
+            return;
+        }
+
         if (gesture.Gesture == ShortcutGesture.Perform)
         {
             var reply = ExecuteDesktopCommand(ActionCommand(gesture.Action));
             string? text = reply.Ok && reply.Status is { } status ? gesture.Action switch
             {
                 DesktopAction.Toggle => status.On ? "Redlight On" : "Redlight Off",
-                DesktopAction.ToggleAdaptive => status.Adaptive ? "Adaptive On" : "Adaptive Off",
+                DesktopAction.ToggleAdaptive => status.Adaptive ? "Auto On" : "Auto Off",
                 DesktopAction.ToggleAppearance => status.Appearance == "dark" ? "Dark Mode" : "Light Mode",
                 _ => status.Presets.FirstOrDefault(preset => preset.Id == status.ActivePreset)?.Name
             } : reply.Error?.Message;
-            services.CompleteShortcut(gesture, reply.Ok, text);
+            CompleteShortcut(gesture, reply.Ok, text);
             return;
         }
 
@@ -88,16 +94,24 @@ internal sealed partial class DesktopHost
         if (gesture.Gesture == ShortcutGesture.PeekBegin && !peekReply.Ok)
         {
             string? error = peekReply.Status?.Enabled == false ? "Redlight Is Off" : peekReply.Error?.Message;
-            services.CompleteShortcut(gesture, false, error);
+            CompleteShortcut(gesture, false, error);
         }
         else if (gesture.Gesture == ShortcutGesture.PeekTap)
         {
-            string? text = !peekReply.Ok ? peekReply.Error?.Message : peekReply.Status is { Enabled: true } result
-                ? result.PausedUntil is null ? "Resumed" : $"Paused · {PauseDuration(result.PauseMinutes)}"
-                : null;
-            services.CompleteShortcut(gesture, peekReply.Ok, text);
+            CompletePauseShortcut(gesture, peekReply);
         }
     }
+
+    private void CompletePauseShortcut(ShortcutEvent gesture, CommandReply reply)
+    {
+        string? text = !reply.Ok ? reply.Error?.Message : reply.Status is { Enabled: true } result
+            ? result.PausedUntil is null ? "Resumed" : $"Paused · {PauseDuration(result.PauseMinutes)}"
+            : null;
+        CompleteShortcut(gesture, reply.Ok, text);
+    }
+
+    private void CompleteShortcut(ShortcutEvent gesture, bool canContinue, string? message, double? level = null) =>
+        services.CompleteShortcut(gesture, canContinue, message, level, outputSettings.Current.ExcludeCompositorFromCapture);
 
     private void StepShortcut(ShortcutEvent gesture)
     {
@@ -108,7 +122,7 @@ internal sealed partial class DesktopHost
         var reply = ExecuteDesktopCommand(new { command = "shortcutStep", channel, value = delta });
         if (!reply.Ok || reply.Status is not { } after)
         {
-            services.CompleteShortcut(gesture, false, reply.Error?.Message);
+            CompleteShortcut(gesture, false, reply.Error?.Message);
             return;
         }
 
@@ -125,7 +139,7 @@ internal sealed partial class DesktopHost
         if (appRule && after.CurrentApp is { } target)
             text += $" · {target.Name}: {(kind == "hold" ? "Hold" : "Shift")}";
         else if (!changed && after.Adaptive && band.Min != band.Max && (delta < 0 ? band.Min > 0 : band.Max < 100))
-            text += " · Adaptive limit";
+            text += " · Auto limit";
 
         if (after.PausedUntil is not null)
             text += " · Paused";
@@ -133,7 +147,7 @@ internal sealed partial class DesktopHost
             text += $" · Off for {app.Name}";
         else if (!after.On)
             text += " · Off";
-        services.CompleteShortcut(gesture, changed, text, level / 100.0);
+        CompleteShortcut(gesture, changed, text, level / 100.0);
     }
 
     private static string? RuleName(AppStatus? app)
@@ -145,8 +159,8 @@ internal sealed partial class DesktopHost
     }
 
     private static string PauseDuration(int minutes) => minutes % 60 == 0
-        ? minutes == 60 ? "1 hour" : $"{minutes / 60} hours"
-        : minutes == 1 ? "1 minute" : $"{minutes} minutes";
+        ? $"{minutes / 60} hr"
+        : $"{minutes} min";
 
     private CommandReply ExecuteDesktopCommand(object command) =>
         engine.Execute(JsonSerializer.SerializeToElement(command, PipeProtocol.JsonOptions));

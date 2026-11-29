@@ -34,9 +34,20 @@ void Release(HotkeyBinding binding, int elapsed)
     detector.Watch();
 }
 
-// A queued WM_HOTKEY by itself cannot start a gesture.
+// A queued WM_HOTKEY can arrive after the complete key press.
 detector.Press(1, pause);
-Expect();
+detector.Press(2, warmer);
+detector.Press(3, pause with { Action = DesktopAction.Toggle });
+Expect(ShortcutGesture.PauseTap, ShortcutGesture.Step, ShortcutGesture.Perform);
+if (detector.Active)
+    throw new Exception("Completed chords must not start a repeat or hold timer.");
+
+if (HotkeyBinding.Suggested.Any(binding => binding.ValidationError(checkKeyboardLayout: false) is not null)
+    || new HotkeyBinding(DesktopAction.Toggle, HotkeyModifiers.Shift, 'X').ValidationError(false) is null
+    || new HotkeyBinding(DesktopAction.Toggle, HotkeyModifiers.Control, 'X').ValidationError(false, allowPreviouslySupportedModifiers: true) is not null
+    || new HotkeyBinding(DesktopAction.Toggle, 0, 0x7c).ValidationError(false) is not null
+    || new HotkeyBinding(DesktopAction.Toggle, HotkeyModifiers.Control | HotkeyModifiers.Alt, 0x2e).ValidationError(false) is null)
+    throw new Exception("The shared hotkey validator accepted a reserved chord or rejected a supported chord.");
 
 Press(1, pause);
 Press(1, pause);

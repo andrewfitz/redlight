@@ -25,11 +25,12 @@ internal sealed class EmberAppRules : UserControl
     private readonly EmberPalette palette;
     private readonly Func<object, Task<bool>> send;
     private readonly Func<Task<JsonElement>> loadCandidates;
-    private readonly Button toggle;
+    private readonly EmberDisclosureButton toggle;
     private readonly Grid summary;
     private readonly FontIcon chevron;
     private readonly StackPanel content = new() { Padding = new Thickness(12, 0, 12, 4) };
-    private readonly Dictionary<string, Task<BitmapImage?>> icons = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(string Path, uint Size), Task<BitmapImage?>> icons = new();
+    private readonly Queue<(string Path, uint Size)> iconOrder = new();
     private readonly Dictionary<string, Control> rowControls = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> savedIconPaths = new(StringComparer.OrdinalIgnoreCase);
     private Candidate[] candidates = [];
@@ -48,14 +49,15 @@ internal sealed class EmberAppRules : UserControl
         this.palette = palette;
         this.send = send;
         this.loadCandidates = loadCandidates;
-        toggle = EmberControls.Button(palette, "", "OpenAppRules", "Per-App");
+        toggle = new EmberDisclosureButton(value => _ = SetExpanded(value));
+        EmberControls.Style(toggle, palette, "OpenAppRules", "Per-App");
         toggle.HorizontalAlignment = HorizontalAlignment.Stretch;
         toggle.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         toggle.MinHeight = 34;
         toggle.Padding = new Thickness(12, 6, 12, 6);
         toggle.CornerRadius = new CornerRadius(12);
         ToolTipService.SetToolTip(toggle, "While one of these apps is in front: Pause hides the tint, Hold shows set values, Shift moves what Auto or Manual shows.");
-        toggle.Click += async (_, _) => await Toggle();
+        toggle.Click += async (_, _) => await SetExpanded(!expanded);
 
         var heading = Line(6, GridLength.Auto, Star, GridLength.Auto);
         EmberControls.Column(heading, EmberControls.PopoverLabel("Per-App", palette.Text), 0);
@@ -96,9 +98,9 @@ internal sealed class EmberAppRules : UserControl
         Paint();
     }
 
-    private async Task Toggle()
+    private async Task SetExpanded(bool value)
     {
-        expanded = !expanded;
+        expanded = value;
         var request = ++capture;
         if (!expanded)
         {
@@ -179,13 +181,15 @@ internal sealed class EmberAppRules : UserControl
         }
         var help = saved.Length == 0 ? "None" :
             string.Join(", ", saved.Select(rule => $"{rule.Name}: {Title(rule.Kind)}"));
-        AutomationProperties.SetName(toggle, $"Per-App, {help}, {(expanded ? "expanded" : "collapsed")}");
+        AutomationProperties.SetName(toggle, "Per-App");
+        AutomationProperties.SetHelpText(toggle, help);
+        toggle.SetExpanded(expanded);
         chevron.Glyph = expanded ? "\uE70E" : "\uE70D";
         summary.Children.Clear();
         if (!expanded)
             FillSummary(saved);
 
-        content.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        EmberControls.SetDisclosureVisibility(content, animate: true, expand: expanded);
         content.Children.Clear();
         rowControls.Clear();
         if (!expanded)
@@ -324,11 +328,11 @@ internal sealed class EmberAppRules : UserControl
         var minimum = signed ? -100 : 0;
         var row = Line(6, Star, GridLength.Auto, GridLength.Auto, GridLength.Auto);
         row.Margin = new Thickness(IconSize + 8, 0, 0, 0);
-        row.Height = 24;
+        row.MinHeight = 24;
         EmberControls.Column(row, EmberControls.Label(title, palette.Muted, 12), 0);
         var minus = CreateStep("−", "Decrease", -Step, amount > minimum);
         var value = EmberControls.Label(amount.ToString(signed ? "+0;−0;0" : "0", CultureInfo.InvariantCulture) + "%", palette.Text, 12, true);
-        value.Width = 38;
+        value.MinWidth = 38;
         value.TextAlignment = TextAlignment.Center;
         var plus = CreateStep("+", "Increase", Step, amount < 100);
         EmberControls.Column(row, minus, 1);
@@ -418,7 +422,7 @@ internal sealed class EmberAppRules : UserControl
     {
         AddSeparator();
         var label = EmberControls.Label("Add an app", palette.Muted, 11);
-        label.Height = 24;
+        label.MinHeight = 24;
         EmberControls.Heading(label, AutomationHeadingLevel.Level2);
         content.Children.Add(label);
 
@@ -443,7 +447,7 @@ internal sealed class EmberAppRules : UserControl
         {
             var empty = EmberControls.Label(loading ? "Finding running apps…" :
                 candidatesUnavailable ? "Could not list running apps" : "No other apps are running", palette.Muted, 12);
-            empty.Height = 28;
+            empty.MinHeight = 28;
             rows.Children.Add(empty);
         }
 
@@ -535,22 +539,54 @@ internal sealed class EmberAppRules : UserControl
         AutomationProperties.SetAccessibilityView(icon, AccessibilityView.Raw);
         var source = path ?? id;
         if (System.IO.Path.IsPathFullyQualified(source))
-            icon.Loaded += async (_, _) =>
+        {
+            uint requestedSize = 0;
+            XamlRoot? root = null;
+            async void RefreshIcon()
             {
-                if (!icons.TryGetValue(source, out var load))
-                    icons[source] = load = ReadIcon(source);
-                if (await load is { } image)
+                uint size = (uint)Math.Ceiling(IconSize * (root?.RasterizationScale ?? 1));
+                if (size == requestedSize)
+                    return;
+
+                requestedSize = size;
+                var key = (source, size);
+                if (!icons.TryGetValue(key, out var load))
+                {
+                    if (icons.Count == 128)
+                        icons.Remove(iconOrder.Dequeue());
+                    icons[key] = load = ReadIcon(source, size);
+                    iconOrder.Enqueue(key);
+                }
+
+                if (await load is { } image && icon.IsLoaded && requestedSize == size)
                     icon.Child = new Image { Source = image, Width = IconSize, Height = IconSize };
+            }
+
+            void RootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => RefreshIcon();
+            icon.Loaded += (_, _) =>
+            {
+                root = icon.XamlRoot;
+                if (root is not null)
+                    root.Changed += RootChanged;
+                RefreshIcon();
             };
+            icon.Unloaded += (_, _) =>
+            {
+                if (root is not null)
+                    root.Changed -= RootChanged;
+                root = null;
+                requestedSize = 0;
+            };
+        }
         return icon;
     }
 
-    private static async Task<BitmapImage?> ReadIcon(string path)
+    private static async Task<BitmapImage?> ReadIcon(string path, uint size)
     {
         try
         {
             var file = await StorageFile.GetFileFromPathAsync(path);
-            using var thumbnail = await file.GetThumbnailAsync(ThumbnailMode.SingleItem, 24);
+            using var thumbnail = await file.GetThumbnailAsync(ThumbnailMode.SingleItem, size, ThumbnailOptions.None);
             if (thumbnail is null)
                 return null;
             var image = new BitmapImage();
@@ -567,11 +603,8 @@ internal sealed class EmberAppRules : UserControl
     {
         var button = EmberControls.Button(palette, visual, id, name);
         button.Padding = new Thickness(0);
-        button.MinHeight = 0;
-        button.MinWidth = 0;
-        button.Height = height;
-        if (width > 0)
-            button.Width = width;
+        button.MinHeight = Math.Max(24, height);
+        button.MinWidth = Math.Max(24, width);
         button.CornerRadius = new CornerRadius(7);
         button.IsEnabled = connected;
         rowControls[id] = button;

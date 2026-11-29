@@ -1,6 +1,6 @@
 namespace Redlight.Services;
 
-public enum ShortcutGesture { Perform, Step, PeekBegin, PeekRenew, PeekTap, PeekEnd }
+public enum ShortcutGesture { Perform, Step, PeekBegin, PeekRenew, PeekTap, PeekEnd, PauseTap }
 public readonly record struct ShortcutEvent(DesktopAction Action, ShortcutGesture Gesture, long Sequence);
 
 /// <summary>Runs on the desktop thread. Only successful hotkey registrations can start gestures.</summary>
@@ -29,11 +29,20 @@ internal sealed class ShortcutGestures(Action<ShortcutEvent> emit, Func<long> mi
 
     internal void Press(int id, HotkeyBinding binding)
     {
-        if (held.ContainsKey(id) || !chordDown(binding) || (binding.VirtualKey != 0x1b && escapeDown()))
+        if (held.ContainsKey(id) || (binding.VirtualKey != 0x1b && escapeDown()))
             return;
 
         long now = milliseconds();
         var hold = new Hold(binding, ++sequence, now);
+        bool adjustsValue = binding.Action is DesktopAction.Warmer or DesktopAction.Cooler
+            or DesktopAction.Dimmer or DesktopAction.Brighter;
+        if (!chordDown(binding))
+        {
+            Send(hold, binding.Action == DesktopAction.TogglePause ? ShortcutGesture.PauseTap
+                : adjustsValue ? ShortcutGesture.Step : ShortcutGesture.Perform);
+            return;
+        }
+
         held.Add(id, hold);
         if (binding.Action == DesktopAction.TogglePause)
         {
@@ -41,7 +50,7 @@ internal sealed class ShortcutGestures(Action<ShortcutEvent> emit, Func<long> mi
             hold.NextAt = now + RenewInterval;
             Send(hold, ShortcutGesture.PeekBegin);
         }
-        else if (binding.Action is DesktopAction.Warmer or DesktopAction.Cooler or DesktopAction.Dimmer or DesktopAction.Brighter)
+        else if (adjustsValue)
         {
             repeating = hold;
             var (delay, interval) = keyboardRepeat();

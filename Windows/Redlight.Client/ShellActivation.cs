@@ -33,6 +33,16 @@ public static class ShellActivation
         return (bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
     }
 
+    private static readonly Lazy<uint> PopupVisibilityMessage =
+        new(() => RegisterWindowMessageW("Redlight.Shell.PopupVisibility"));
+
+    public static bool ReportPopupVisibility(nint hwnd, bool visible)
+    {
+        var (host, _) = FindWindow(TrayProperty, RedlightClient.HostExecutable);
+        var message = PopupVisibilityMessage.Value;
+        return host != 0 && message != 0 && PostMessageW(host, message, hwnd, visible ? 1 : 0);
+    }
+
     // This session/profile can have several Redlight processes, but only one panel HWND.
     public static void IdentifyWindow(nint hwnd) => SetPropW(hwnd, WindowProperty, 1);
 
@@ -59,6 +69,7 @@ public static class ShellActivation
             // Windows foreground activation permission can belong to the tray
             // callback or the second launcher rather than to the existing panel.
             AllowSetForegroundWindow(panelProcess);
+            PopupTiming.Log.Milestone("ActivationSignal");
             return signal.Set();
         }
     }
@@ -105,5 +116,9 @@ public static class ShellActivation
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern nint RemovePropW(nint hwnd, string name);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd, out uint process);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern uint RegisterWindowMessageW(string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern bool PostMessageW(nint hwnd, uint message, nint wParam, nint lParam);
     [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(uint process);
 }

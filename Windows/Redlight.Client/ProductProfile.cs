@@ -18,11 +18,14 @@ public static class ProductProfile
 
     public static string PipeName => PipeProtocol.SessionName() + PipeSuffix.Value;
     public static string InstanceScope => PipeName;
-    public static string DesktopOwnerMutex => @"Local\" + PipeProtocol.SessionName() + ".DisplayOwner";
+    internal static string LegacyDesktopOwnerMutex => @"Local\" + PipeProtocol.SessionName() + ".DisplayOwner";
     public static string EmergencyResetMutex => @"Local\" + PipeProtocol.SessionName() + ".EmergencyReset";
     public static string EmergencyStopEvent => @"Local\" + PipeProtocol.SessionName() + ".EmergencyStop";
     public static string ProfileOwnerMutex => @"Local\" + InstanceScope + ".ProfileOwner";
     public const int DesktopAlreadyOwnedExitCode = 3;
+    public const int UnsupportedWindowsExitCode = 4;
+    public const int NonInteractiveExitCode = 5;
+    public const int ElevatedExitCode = 6;
 
     private static string? ReadOverride()
     {

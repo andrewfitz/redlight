@@ -20,13 +20,12 @@ internal sealed partial class DesktopHost : IDisposable
     private bool refreshDisposed;
     private readonly ConcurrentQueue<DesktopAction> actions = new();
     private readonly ConcurrentQueue<DesktopChange> changes = new();
-    private readonly SwiftAutoCalculator automation;
+    private readonly SwiftAutoCalculator? automation;
     private readonly WindowsDisplayOutput output;
     private readonly ProductEngine engine;
     private readonly NativeDesktopServices services;
     private readonly HotkeySettings hotkeys;
     private readonly OutputSettings outputSettings;
-    private readonly TimeSpan initialRefreshDelay;
 
     private ForegroundApp? foreground;
     private nint lastForegroundWindow;
@@ -36,19 +35,23 @@ internal sealed partial class DesktopHost : IDisposable
     private long reconcileForegroundAfter;
     private bool quitting;
     private bool normalQuit;
+    private bool quitReplySent;
+    private long quitDeadline;
     private volatile bool suppressUpdate;
     private readonly BackgroundUpdates updates;
     private bool locked, disconnected, suspended, displaySleeping;
     private bool outputDesktopAvailable = true;
+    private bool outputDisplaySleeping;
     private int displayChanged = 1;
     private int foregroundChanged = 1;
-    private (TrayLevel Level, string StatusLine)? lastTrayStatus;
+    private (TrayLevel Level, string StatusLine, bool Peeking)? lastTrayStatus;
+    private readonly ConcurrentDictionary<string, Lazy<Task<string>>> applicationNames = new(StringComparer.OrdinalIgnoreCase);
 
     public DesktopHost(string directory)
     {
         outputSettings = new(directory);
         outputSettings.Load();
-        automation = new();
+        automation = LoadAutomation(out var automationUnavailable);
         try
         {
             output = new(outputSettings.Current.PreferSdrGamma, outputSettings.Current.AllowDesktopColorTransform,
@@ -56,7 +59,8 @@ internal sealed partial class DesktopHost : IDisposable
             try
             {
                 var version = typeof(DesktopHost).Assembly.GetName().Version?.ToString(3) ?? "development";
-                engine = new(directory, output, automation, system: new WindowsSystemSettings(RequestUpdate), version: version);
+                engine = new(directory, output, automation, system: new WindowsSystemSettings(RequestUpdate),
+                    version: version, automationUnavailable: automationUnavailable);
                 try
                 {
                     services = new(QueueAction, OnDesktopChange, iconPath: Path.Combine(AppContext.BaseDirectory, "Redlight.ico"),
@@ -66,7 +70,6 @@ internal sealed partial class DesktopHost : IDisposable
                     hotkeys = new(directory);
                     if (hotkeys.Load())
                         hotkeys.Register(services);
-                    initialRefreshDelay = Tick();
                     updates = new(directory, ProductProfile.IsDefault);
                 }
                 catch
@@ -84,8 +87,21 @@ internal sealed partial class DesktopHost : IDisposable
         }
         catch
         {
-            automation.Dispose();
+            automation?.Dispose();
             throw;
+        }
+    }
+
+    private static SwiftAutoCalculator? LoadAutomation(out string? unavailable)
+    {
+        unavailable = null;
+        try { return new(); }
+        catch (Exception error) when (error is DllNotFoundException or BadImageFormatException or
+            EntryPointNotFoundException or InvalidOperationException)
+        {
+            unavailable = "Adaptive automation could not start. Reinstall Redlight to restore Auto.";
+            Trace.TraceError(unavailable + " " + error);
+            return null;
         }
     }
 
@@ -98,8 +114,9 @@ internal sealed partial class DesktopHost : IDisposable
         {
             updates.Start();
             var server = new PipeServer(ProductProfile.PipeName, Receive);
-            var listening = server.RunAsync(stop.Token);
+            // Populate display inventory before the first command can enable a display.
             var refreshing = RefreshAsync();
+            var listening = server.RunAsync(stop.Token);
             try
             {
                 var finished = await Task.WhenAny(listening, refreshing, exitRequested.Task).ConfigureAwait(false);
@@ -123,7 +140,9 @@ internal sealed partial class DesktopHost : IDisposable
 
     private async Task RefreshAsync()
     {
-        var delay = initialRefreshDelay;
+        var delay = TimeSpan.Zero;
+        var retryMilliseconds = 250;
+        long retryAt = 0;
         try
         {
             while (!stop.IsCancellationRequested)
@@ -131,8 +150,34 @@ internal sealed partial class DesktopHost : IDisposable
                 await refreshRequested.WaitAsync(delay, stop.Token).ConfigureAwait(false);
                 lock (writer)
                 {
-                    // A pipe quit still owes the client its reply before StopHost.
-                    delay = quitting ? Timeout.InfiniteTimeSpan : Tick();
+                    long remainingRetry = retryAt - Environment.TickCount64;
+                    if (remainingRetry > 0 && !quitting)
+                    {
+                        delay = TimeSpan.FromMilliseconds(remainingRetry);
+                        continue;
+                    }
+                    try
+                    {
+                        delay = !quitting ? Tick() : normalQuit ? RefreshQuit() : Timeout.InfiniteTimeSpan;
+                        retryAt = 0;
+                        retryMilliseconds = 250;
+                    }
+                    catch (Exception error) when (error is not OutOfMemoryException)
+                    {
+                        if (stop.IsCancellationRequested)
+                            return;
+                        Trace.TraceError(error.ToString());
+                        Interlocked.Exchange(ref foregroundChanged, 1);
+                        samplePresenceAfter = 0;
+                        if (quitting && quitReplySent && Environment.TickCount64 >= quitDeadline)
+                        {
+                            StopHost();
+                            return;
+                        }
+                        retryAt = Environment.TickCount64 + retryMilliseconds;
+                        delay = TimeSpan.FromMilliseconds(retryMilliseconds);
+                        retryMilliseconds = Math.Min(retryMilliseconds * 2, 5000);
+                    }
                 }
             }
         }
@@ -152,6 +197,8 @@ internal sealed partial class DesktopHost : IDisposable
 
     private void QueueAction(DesktopAction action)
     {
+        if (action == DesktopAction.TrayToggle)
+            PopupTiming.Log.Milestone("TrayActionQueued");
         actions.Enqueue(action);
         RequestRefresh();
     }
@@ -168,7 +215,11 @@ internal sealed partial class DesktopHost : IDisposable
                 case DesktopChange.SessionDisconnected: disconnected = true; break;
                 case DesktopChange.SessionConnected: disconnected = false; break;
                 case DesktopChange.Suspend: suspended = true; break;
-                case DesktopChange.Resume: suspended = false; break;
+                case DesktopChange.Resume:
+                    suspended = false;
+                    deviceLocationDue = 0;
+                    engine.NotifyWake();
+                    break;
                 case DesktopChange.DisplaySleeping: displaySleeping = true; break;
                 case DesktopChange.DisplayAwake: displaySleeping = false; break;
             }
@@ -180,14 +231,32 @@ internal sealed partial class DesktopHost : IDisposable
         // sleep while its interactive desktop is still visible and responding.
         bool available = !locked && !disconnected && !suspended;
         bool away = !available;
+        bool reapplyOutput = false;
         if (outputDesktopAvailable != available)
         {
             output.SetDesktopAvailable(available);
             outputDesktopAvailable = available;
+            reapplyOutput = available;
+        }
+
+        if (outputDisplaySleeping != displaySleeping)
+        {
+            output.SetDisplaySleeping(displaySleeping);
+            outputDisplaySleeping = displaySleeping;
+            reapplyOutput |= available && !displaySleeping;
         }
 
         if (Interlocked.Exchange(ref displayChanged, 0) != 0)
-            engine.SetDisplays(output.GetDisplays());
+        {
+            try { engine.SetDisplays(output.GetDisplays()); }
+            catch
+            {
+                Interlocked.Exchange(ref displayChanged, 1);
+                throw;
+            }
+        }
+        else if (reapplyOutput)
+            engine.ReapplyOutput();
 
         bool presenceAway = away || displaySleeping;
         long now = Environment.TickCount64;
@@ -199,7 +268,7 @@ internal sealed partial class DesktopHost : IDisposable
             RefreshForeground(away, foregroundEvent);
             // A WinEvent callback can precede the visible HWND change. Recheck once
             // promptly, then keep the fallback cadence independent of render frames.
-            reconcileForegroundAfter = foregroundEvent ? now + 100 : now + 5000;
+            reconcileForegroundAfter = foregroundEvent ? now + 100 : now + 15000;
             if (foregroundRetryAfter != 0)
                 reconcileForegroundAfter = Math.Min(reconcileForegroundAfter, foregroundRetryAfter);
         }
@@ -222,28 +291,66 @@ internal sealed partial class DesktopHost : IDisposable
                 return TimeSpan.Zero;
         }
 
+        RefreshDeviceLocation(available);
         engine.Refresh();
-        var (showsTint, inverted, targetColor, statusLine) = engine.TrayStatus();
-        var trayStatus = (Level: TrayGlyph.Level(showsTint, inverted, targetColor), StatusLine: statusLine);
-        if (lastTrayStatus != trayStatus)
-        {
-            services.UpdateTray(trayStatus.Level, trayStatus.StatusLine);
-            lastTrayStatus = trayStatus;
-        }
-
+        PublishTray();
         long nextSample = away ? samplePresenceAfter : Math.Min(samplePresenceAfter, reconcileForegroundAfter);
         return engine.NextRefreshDelay(TimeSpan.FromMilliseconds(Math.Max(0, nextSample - Environment.TickCount64)));
     }
 
+    private void PublishTray()
+    {
+        var (showsTint, inverted, targetColor, statusLine) = engine.TrayStatus();
+        var trayStatus = (Level: TrayGlyph.Level(showsTint, inverted, targetColor), StatusLine: statusLine,
+            Peeking: engine.IsPeeking);
+        if (lastTrayStatus != trayStatus)
+        {
+            services.UpdateTray(trayStatus.Level, trayStatus.StatusLine, trayStatus.Peeking);
+            lastTrayStatus = trayStatus;
+        }
+    }
+
+    private TimeSpan RefreshQuit()
+    {
+        engine.Refresh();
+        PublishTray();
+        if (quitReplySent && (!engine.IsFading || Environment.TickCount64 >= quitDeadline))
+        {
+            StopHost();
+            return Timeout.InfiniteTimeSpan;
+        }
+        return engine.NextRefreshDelay(TimeSpan.FromMilliseconds(100));
+    }
+
+    private void StartQuit()
+    {
+        quitting = true;
+        normalQuit = true;
+        quitDeadline = Environment.TickCount64 + 2000;
+        try { engine.BeginQuit(); }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            Trace.TraceError(error.ToString());
+        }
+        RequestRefresh();
+    }
+
+    private void OnQuitReply()
+    {
+        lock (writer)
+            quitReplySent = true;
+        RequestRefresh();
+    }
+
     private static long PresenceSampleInterval(bool presenceAway, TimeSpan idle)
     {
-        var delay = TimeSpan.FromSeconds(5);
+        var delay = TimeSpan.FromSeconds(15);
         if (!presenceAway)
         {
             var attendedFor = TimeSpan.FromMinutes(10) - idle;
-            // When already idle, watch for input within the current app.
-            var nextPresenceChange = attendedFor > TimeSpan.Zero ? attendedFor : TimeSpan.FromSeconds(1);
             var awayIn = TimeSpan.FromMinutes(30) - idle;
+            var nextPresenceChange = attendedFor > TimeSpan.Zero ? attendedFor :
+                awayIn > TimeSpan.Zero ? TimeSpan.FromSeconds(5) : TimeSpan.FromSeconds(15);
             if (awayIn > TimeSpan.Zero && awayIn < nextPresenceChange)
                 nextPresenceChange = awayIn;
             if (nextPresenceChange < delay)
@@ -264,6 +371,13 @@ internal sealed partial class DesktopHost : IDisposable
         if (change == DesktopChange.DisplayChanged)
             return;
 
+        if (change == DesktopChange.CloseRequested)
+        {
+            suppressUpdate = true;
+            StopHost();
+            return;
+        }
+
         if (change == DesktopChange.SessionEnding)
         {
             // WM_ENDSESSION must return only after the native output restores the desktop.
@@ -271,7 +385,8 @@ internal sealed partial class DesktopHost : IDisposable
             // this same native message thread.
             suppressUpdate = true;
             StopHost();
-            output.Dispose();
+            try { engine.FlushSettings(); }
+            finally { output.Dispose(); }
             return;
         }
 
@@ -352,18 +467,44 @@ internal sealed partial class DesktopHost : IDisposable
             string.Equals(executable, RedlightClient.HostExecutable, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static ForegroundApp? RuleApplication(ForegroundApplicationInfo application)
+    private ForegroundApp? RuleApplication(ForegroundApplicationInfo application)
     {
         var path = application.ExecutablePath;
-        var id = application.PackageFamilyName ?? path;
-        return string.IsNullOrWhiteSpace(id) ? null :
-            new ForegroundApp(id, ApplicationName(path, id)) { ExecutablePath = path, ProcessId = application.ProcessId };
+        var id = application.PackageFamilyName ?? (path is null ? null : ApplicationIdentity.StablePath(path));
+        if (string.IsNullOrWhiteSpace(id))
+            return null;
+        var name = string.IsNullOrEmpty(path) ? id : ApplicationName(path);
+        return new ForegroundApp(id, name) { ExecutablePath = path, ProcessId = application.ProcessId };
     }
 
-    private static string ApplicationName(string? path, string id)
+    private string ApplicationName(string path)
     {
-        if (string.IsNullOrEmpty(path))
-            return id;
+        var filename = Path.GetFileNameWithoutExtension(path);
+        if (applicationNames.Count >= 256 && !applicationNames.ContainsKey(path))
+            return filename;
+
+        // Version resources can live on a network or sleeping drive. Never read a
+        // version resource while holding the host writer lock.
+        var lookup = applicationNames.GetOrAdd(path, executable => new(() =>
+        {
+            var reading = Task.Run(() => ReadApplicationName(executable));
+            _ = reading.ContinueWith(completed =>
+            {
+                if (completed.IsCompletedSuccessfully && !string.Equals(completed.Result, filename, StringComparison.Ordinal))
+                {
+                    Interlocked.Exchange(ref foregroundChanged, 1);
+                    RequestRefresh();
+                }
+                else if (completed.Exception is { } error)
+                    Trace.TraceError(error.ToString());
+            }, TaskScheduler.Default);
+            return reading;
+        })).Value;
+        return lookup.IsCompletedSuccessfully ? lookup.Result : filename;
+    }
+
+    private static string ReadApplicationName(string path)
+    {
         try
         {
             var description = FileVersionInfo.GetVersionInfo(path).FileDescription?.Trim();
@@ -377,9 +518,9 @@ internal sealed partial class DesktopHost : IDisposable
         return Path.GetFileNameWithoutExtension(path);
     }
 
-    private byte[] AppCandidates() => DesktopStatusResponse.EncodeAppCandidates(
+    private byte[] AppCandidates(string? recent) => DesktopStatusResponse.EncodeAppCandidates(
         DesktopPresence.RunningApplications().Where(app => !IsRedlightApplication(app))
-            .Select(RuleApplication).OfType<ForegroundApp>(), foreground?.BundleID);
+            .Select(RuleApplication).OfType<ForegroundApp>(), recent);
 
     private PipeResponse Receive(ReadOnlyMemory<byte> bytes)
     {
@@ -396,18 +537,42 @@ internal sealed partial class DesktopHost : IDisposable
             if (!request.TryGetProperty("command", out var command) || command.ValueKind != JsonValueKind.Object)
                 return new(PipeServer.Diagnostic("invalidInput", "Invalid command request JSON."));
 
+            var name = CommandName(command);
+            if (name == "appsCandidates")
+            {
+                string? recent;
+                lock (writer)
+                {
+                    if (quitting || stop.IsCancellationRequested)
+                        return new(PipeServer.Diagnostic("unreachable", "Redlight is quitting."));
+                    recent = foreground?.BundleID;
+                }
+                return new(AppCandidates(recent));
+            }
+
             lock (writer)
             {
                 if (quitting || stop.IsCancellationRequested)
                     return new(PipeServer.Diagnostic("unreachable", "Redlight is quitting."));
 
-                var name = CommandName(command);
-                if (name == "appsCandidates")
-                    return new(AppCandidates());
                 if (name == "diagnostics")
                     return new(DesktopStatusResponse.EncodeDiagnostics(engine.Snapshot(refresh: false),
                         output.GetReports(), services.HotkeyFailures.Count > 0, services.TrayError is not null,
                         hotkeys.Error is not null, outputSettings.Error is not null));
+
+                if (name == "appRulesPage")
+                {
+                    if (!command.TryGetProperty("offset", out var start) || start.ValueKind != JsonValueKind.Number ||
+                        !start.TryGetInt32(out var offset) || offset < 0)
+                        return new(PipeServer.Diagnostic("invalidInput", "The app rule page requires a nonnegative offset."));
+                    var page = engine.GetAppRulesPage(offset);
+                    return new(JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        v = PipeProtocol.Version,
+                        ok = true,
+                        status = new { appRules = page.Rules, nextOffset = page.NextOffset }
+                    }, PipeProtocol.JsonOptions));
+                }
 
                 if (name == "appsAdjust")
                     RefreshForeground(locked || disconnected || suspended, changed: false);
@@ -415,7 +580,10 @@ internal sealed partial class DesktopHost : IDisposable
                 {
                     "checkUpdates" => CheckUpdates(),
                     "automaticUpdates" => AutomaticUpdates(command),
-                    "maintenanceQuit" => ExecuteDesktopCommand(new { command = "quit" }),
+                    "checkAutomatically" => CheckAutomatically(command),
+                    "installUpdate" => InstallUpdate(),
+                    "quit" => new(true),
+                    "maintenanceQuit" => new(true),
                     "hotkeys" => new CommandReply(true, engine.Snapshot()),
                     "setHotkeys" => ChangeHotkeys(command),
                     "setHotkey" => ChangeHotkeys(command, single: true),
@@ -426,16 +594,19 @@ internal sealed partial class DesktopHost : IDisposable
                     _ => engine.Execute(request)
                 };
 
-                bool exit = name is ("quit" or "maintenanceQuit") && reply.Ok;
-                byte[] payload = Encode(reply);
-                if (exit)
+                if (name == "quit" && reply.Ok)
+                {
+                    StartQuit();
+                    return new(EncodeQuitReply(), OnQuitReply);
+                }
+                if (name is ("maintenanceQuit" or "installUpdate") && reply.Ok)
                 {
                     quitting = true;
-                    normalQuit = name == "quit";
+                    return new(EncodeQuitReply(), StopHost);
                 }
-                else if (name is not ("status" or "displayList" or "appsList" or "hotkeys"))
+                if (name is not ("status" or "displayList" or "appsList" or "hotkeys"))
                     RequestRefresh();
-                return new(payload, exit ? StopHost : null);
+                return new(Encode(reply));
             }
         }
         catch (Exception error) when (error is JsonException or ArgumentException or KeyNotFoundException)
@@ -457,9 +628,20 @@ internal sealed partial class DesktopHost : IDisposable
         return members.MoveNext() ? members.Current.Name : null;
     }
 
-    private byte[] Encode(CommandReply reply) => DesktopStatusResponse.Encode(reply, hotkeys.Bindings,
-        services.HotkeyFailures, output.GetReports(), outputSettings.Current, services.TrayError, hotkeys.Error,
-        outputSettings.Error, updates.Snapshot);
+    private byte[] EncodeQuitReply()
+    {
+        try { return Encode(new(true, engine.Snapshot(refresh: false))); }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            Trace.TraceError(error.ToString());
+            return Encode(new(true));
+        }
+    }
+
+    private byte[] Encode(CommandReply reply) => reply.Status is null
+        ? JsonSerializer.SerializeToUtf8Bytes(reply, CommandReply.JsonOptions)
+        : DesktopStatusResponse.Encode(reply, hotkeys.Bindings, services.HotkeyFailures, output.GetReports(),
+            outputSettings.Current, services.TrayError, hotkeys.Error, outputSettings.Error, updates.Snapshot);
 
     private CommandReply CheckUpdates()
     {
@@ -474,6 +656,16 @@ internal sealed partial class DesktopHost : IDisposable
         updates.SetAutomatic(command.GetProperty("value").GetBoolean());
         return new(true, engine.Snapshot());
     }
+
+    private CommandReply CheckAutomatically(JsonElement command)
+    {
+        updates.SetCheckAutomatically(command.GetProperty("value").GetBoolean());
+        return new(true, engine.Snapshot());
+    }
+
+    private CommandReply InstallUpdate() => updates.TryInstallNow()
+        ? new(true)
+        : new(false, Error: new("system", "No Redlight update is ready to install."));
 
     private CommandReply ChangeHotkeys(JsonElement command, bool single = false)
     {
@@ -533,7 +725,10 @@ internal sealed partial class DesktopHost : IDisposable
             case DesktopAction.Open: OpenShell("--tray"); return;
             case DesktopAction.TrayToggle: OpenShell("--tray-toggle"); return;
             case DesktopAction.Settings: OpenShell("--settings"); return;
-            case DesktopAction.Quit: normalQuit = true; quitting = true; StopHost(); return;
+            case DesktopAction.Quit:
+                quitReplySent = true;
+                StartQuit();
+                return;
         }
 
         var reply = ExecuteDesktopCommand(ActionCommand(action));
@@ -565,6 +760,7 @@ internal sealed partial class DesktopHost : IDisposable
             return;
 
         var executable = Path.Combine(AppContext.BaseDirectory, ShellExecutable);
+        PopupTiming.Log.Milestone("ShellLaunchRequested");
         using var process = DetachedProcess.Start(executable, argument);
     }
 
@@ -609,7 +805,7 @@ internal sealed partial class DesktopHost : IDisposable
             try { engine.Dispose(); }
             finally
             {
-                automation.Dispose();
+                automation?.Dispose();
                 lock (refreshGate)
                 {
                     refreshDisposed = true;

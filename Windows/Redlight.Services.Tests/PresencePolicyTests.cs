@@ -20,12 +20,17 @@ internal static class PresencePolicyTests
         Check("Windows presentation mode", false, thirtyMinutes, NotificationState.Presentation, false, false);
         Check("Inactive session overrides presentation", true, tenMinutes, NotificationState.Presentation, false, true);
         Check("Shell reports locked or inactive", false, TimeSpan.Zero, NotificationState.NotPresent, false, true);
-        Console.WriteLine("Windows presence policy passed 12 cases.");
+        Check("Windowed media keeping the display awake", false, thirtyMinutes, NotificationState.AcceptsNotifications,
+            false, false, displayRequired: true);
+        Check("Inactive session overrides display request", true, thirtyMinutes, NotificationState.AcceptsNotifications,
+            false, true, displayRequired: true);
+        Console.WriteLine("Windows presence policy passed 14 cases.");
     }
 
-    private static void Check(string scenario, bool away, TimeSpan idle, NotificationState state, bool present, bool clearlyAway)
+    private static void Check(string scenario, bool away, TimeSpan idle, NotificationState state, bool present, bool clearlyAway,
+        bool displayRequired = false)
     {
-        var actual = PresencePolicy.Classify(away, idle, state);
+        var actual = PresencePolicy.Classify(away, idle, state, displayRequired);
         if (actual != (idle, present, clearlyAway))
             throw new InvalidOperationException($"{scenario}: expected ({idle}, {present}, {clearlyAway}), got {actual}.");
     }

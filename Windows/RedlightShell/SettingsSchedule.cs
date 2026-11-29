@@ -31,23 +31,28 @@ internal sealed partial class SettingsPage
         }
 
         var field = Input(title, fieldId, DisplayTime(saved ?? remembered ?? suggested), DisplayTime(suggested));
-        void RememberTime()
+        var edited = false;
+        async Task RememberTime(bool commit = false)
         {
             var normalized = NormalizedTime(field.Text);
-            if (normalized is null)
+            if ((!edited && !commit) || normalized is null || normalized == remembered)
                 return;
-            if (remembered == normalized)
-                return;
+
+            remembered = normalized;
             try
             {
-                ShellPreferences.RememberScheduleDraft(command, normalized);
-                remembered = normalized;
+                await ShellPreferences.RememberScheduleDraft(command, normalized);
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
             {
-                Report("Windows could not remember the schedule time for the next visit.");
+                if (remembered == normalized)
+                    remembered = null;
+                if (IsLoaded)
+                    Report("Windows could not remember the schedule time for the next visit.");
             }
         }
+        field.LostFocus += async (_, _) => await RememberTime();
+        field.Unloaded += async (_, _) => await RememberTime();
         field.Header = null;
         field.Width = 80;
         field.MinWidth = 0;
@@ -58,12 +63,18 @@ internal sealed partial class SettingsPage
         field.BorderBrush = palette.Line;
         field.CornerRadius = new CornerRadius(6);
         field.VerticalAlignment = VerticalAlignment.Center;
+        var timeHelp = $"Enter a time such as {DisplayTime(suggested)}.";
+        ToolTipService.SetToolTip(field, timeHelp);
+        AutomationProperties.SetHelpText(field, timeHelp);
         object? SetTime()
         {
             if (NormalizedTime(field.Text) is { } normalized)
+            {
+                _ = RememberTime(commit: true);
                 return new { command, value = normalized };
+            }
 
-            Report($"Enter a time such as {DisplayTime(suggested)}.");
+            Report(timeHelp);
             field.Focus(FocusState.Programmatic);
             return null;
         }
@@ -76,15 +87,15 @@ internal sealed partial class SettingsPage
         UpdateSet();
         field.TextChanged += (_, _) =>
         {
+            edited = true;
             UpdateSet();
-            RememberTime();
         };
         var toggle = SwitchControl(title, $"{command}-enabled", saved is not null, on =>
         {
             if (on)
                 return SetTime();
 
-            RememberTime();
+            _ = RememberTime(commit: true);
             SaveDraft(DraftKey(fieldId), field.Text, DisplayTime(remembered ?? suggested));
             return new { command, value = "off" };
         }, fieldId);
@@ -92,6 +103,8 @@ internal sealed partial class SettingsPage
         options.Children.Add(set);
         options.Children.Add(toggle);
         AddDividedRow(parent, LabeledRow(title, options));
+        if (saved is not null && command == "wake" && Field(status, "effectiveWake").ValueKind == JsonValueKind.False)
+            parent.Children.Add(Body("Clear by is inactive outside the hours between solar midnight and solar noon."));
         BindEnter(field, SetTime, fieldId);
     }
 
@@ -147,7 +160,7 @@ internal sealed partial class SettingsPage
                 });
                 MakeChip(showConfirm);
                 showConfirm.Margin = new Thickness(0, 0, 0, 6);
-                confirm.Children.Add(Body("Reset what Redlight learned on both sliders? Your limits are kept."));
+                confirm.Children.Add(Body("Reset what Redlight learned on both sliders? Your limits are kept. You can restore the saved learning backup here."));
                 var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
                 var cancel = ActionButton("Cancel", "LearningCancelReset", () =>
                 {
@@ -255,7 +268,9 @@ internal sealed partial class SettingsPage
         {
             "manual" => ("Manual", "Auto follows the coordinates you entered."),
             "timezone" => ("Time zone", "Auto estimates your location from the Windows time zone."),
-            _ => ("Automatic", "Auto uses the last location provided by Windows."),
+            "auto" when Truth(status, "deviceLocationCached") =>
+                ("Last known", "Auto uses the location saved from a previous Windows reading."),
+            _ => ("Automatic", "Auto uses your Windows location."),
         };
         var current = EmberControls.Label(sourceTitle, palette.Text, 12);
         current.HorizontalAlignment = HorizontalAlignment.Right;
@@ -302,8 +317,9 @@ internal sealed partial class SettingsPage
         void ShowValidation(string text)
         {
             SaveDraft(validationKey, text, "");
-            validation.Text = text;
+            var changed = EmberControls.SetLiveText(validation, text);
             validation.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            EmberControls.RaiseLiveRegion(validation, changed && text.Length > 0);
         }
         if (drafts.TryGetValue(validationKey, out var priorError) && priorError is string text)
             ShowValidation(text);
@@ -383,7 +399,9 @@ internal sealed partial class SettingsPage
         windows.Children.Add(Body(Value(status, "locationSource")?.ToLowerInvariant() switch
         {
             "manual" => "Auto uses your saved coordinates.",
-            "auto" => "Auto uses the last location provided by Windows.",
+            "auto" when Truth(status, "deviceLocationCached") =>
+                "Auto uses the location saved from a previous Windows reading.",
+            "auto" => "Auto uses your Windows location.",
             _ => "Auto estimates your location from the Windows time zone.",
         }));
         if (Truth(status, "deviceLocationEnabled"))
@@ -396,11 +414,14 @@ internal sealed partial class SettingsPage
             Report(null);
             try
             {
-                var result = await DeviceLocation.ReadAsync();
-                if (result.Latitude is double lat && result.Longitude is double lon)
-                    await Execute(new { command = "location", value = "device", latitude = lat, longitude = lon }, LocationFields);
-                else
-                    Report(result.Error ?? "Windows could not determine your location.");
+                await RunExternalDialog(async () =>
+                {
+                    var result = await DeviceLocation.ReadAsync();
+                    if (result.Latitude is double lat && result.Longitude is double lon)
+                        await Execute(new { command = "location", value = "device", latitude = lat, longitude = lon }, LocationFields);
+                    else
+                        Report(result.Error ?? "Windows could not determine your location.");
+                });
             }
             finally { device.IsEnabled = true; }
         };

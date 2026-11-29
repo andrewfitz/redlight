@@ -40,6 +40,17 @@ if (EmberSliderMath.DragLimit(35, 75, false, 89) != (75, 89, true) ||
     throw new InvalidOperationException("A single pointer move did not consume the crossing.");
 Console.WriteLine("Ember slider pointer, pin and keyboard checks passed.");
 
+var pending = new OrderedDictionary<string, object>();
+pending.SetPreview("preview", 40, clearing: false);
+pending["limits"] = 41;
+pending.SetPreview("preview", 41, clearing: false);
+if (pending.GetAt(0) is not { Key: "preview", Value: 41 })
+    throw new InvalidOperationException("Updating a pending preview changed its position.");
+pending.SetPreview("preview", "clear", clearing: true);
+if (pending.GetAt(0).Key != "limits" || pending.GetAt(1).Key != "preview")
+    throw new InvalidOperationException("A preview clear must follow the final limits write.");
+Console.WriteLine("Preview write ordering checks passed.");
+
 Equal(AppRuleAmounts.Convert("hold", "shift", 95, 60, true, 40, 75), 15);
 Equal(AppRuleAmounts.Convert("hold", "shift", 10, 60, true, 40, 75), -20);
 Equal(AppRuleAmounts.Convert("hold", "shift", 85, 90, true, 40, 75), -5);

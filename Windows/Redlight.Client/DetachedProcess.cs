@@ -13,7 +13,7 @@ public sealed class DetachedProcess : IDisposable
 
     private DetachedProcess(nint process) => exited = new ProcessExitHandle(process);
 
-    public static DetachedProcess Start(string executable, string? argument = null)
+    public static DetachedProcess Start(string executable, string? argument = null, bool breakAwayFromJob = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
         if (!Path.IsPathFullyQualified(executable) || executable.Contains('"'))
@@ -22,19 +22,30 @@ public sealed class DetachedProcess : IDisposable
             argument.Any(character => !char.IsAsciiLetter(character) && character != '-')))
             throw new ArgumentException("Only a single launch switch is supported.", nameof(argument));
 
-        var commandLine = new StringBuilder().Append('"').Append(executable).Append('"');
-        if (argument is not null)
-            commandLine.Append(' ').Append(argument);
+        var command = "\"" + executable + "\"" + (argument is null ? "" : " " + argument);
         var startup = new StartupInfo { Size = Marshal.SizeOf<StartupInfo>() };
         const uint CreateNoWindow = 0x08000000;
         // A new process must inherit zero handles, including any caller stdout
         // or stderr streams still flagged inheritable by PowerShell or Node.
-        if (!CreateProcessW(executable, commandLine, 0, 0, false, CreateNoWindow, 0,
-                Path.GetDirectoryName(executable), ref startup, out var result))
-            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        const uint CreateBreakawayFromJob = 0x01000000;
+        const int AccessDenied = 5;
+        uint flags = breakAwayFromJob ? CreateNoWindow | CreateBreakawayFromJob : CreateNoWindow;
+        if (!Launch(flags, out var result))
+        {
+            int error = Marshal.GetLastPInvokeError();
+            if (!breakAwayFromJob || error != AccessDenied)
+                throw new Win32Exception(error);
+            // A job that disallows breakaway can still supervise a normally created child.
+            if (!Launch(CreateNoWindow, out result))
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
+        }
 
         CloseHandle(result.Thread);
         return new DetachedProcess(result.Process);
+
+        bool Launch(uint creationFlags, out ProcessInformation information) =>
+            CreateProcessW(executable, new StringBuilder(command), 0, 0, false, creationFlags, 0,
+                Path.GetDirectoryName(executable), ref startup, out information);
     }
 
     public async Task WaitForExitAsync(CancellationToken cancellationToken)

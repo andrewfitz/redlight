@@ -15,7 +15,7 @@ internal static class DeviceLocation
             if (await Geolocator.RequestAccessAsync() != GeolocationAccessStatus.Allowed)
                 return new(null, null, "Windows location access is unavailable. Check Location privacy settings.");
 
-            var locator = new Geolocator { DesiredAccuracyInMeters = 10000 };
+            var locator = new Geolocator { DesiredAccuracyInMeters = 3000 };
             var position = await locator.GetGeopositionAsync(TimeSpan.FromHours(1), TimeSpan.FromSeconds(12));
             var coordinates = position.Coordinate.Point.Position;
 

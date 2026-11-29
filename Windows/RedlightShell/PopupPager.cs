@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Runtime.InteropServices;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -45,7 +44,7 @@ internal sealed class PopupPager : Grid
         Finish();
         if (!systemSettings.AnimationsEnabled || !canSlide() || !IsLoaded || ActualWidth <= 0 || ActualHeight <= 0)
         {
-            swap();
+            TrySwap(swap);
             return;
         }
 
@@ -53,28 +52,27 @@ internal sealed class PopupPager : Grid
         double width = ActualWidth;
         double oldHeight = ActualHeight;
         pendingSwap = swap;
-        var outgoingBitmap = new RenderTargetBitmap();
-        try { await outgoingBitmap.RenderAsync(Body); }
-        catch (COMException)
+        try
         {
+            var outgoingBitmap = new RenderTargetBitmap();
+            await outgoingBitmap.RenderAsync(Body);
+            if (generation != request)
+                return;
+
+            pendingSwap = null;
+            if (!TrySwap(swap) || outgoingBitmap.PixelWidth == 0 || outgoingBitmap.PixelHeight == 0 || !canSlide())
+                return;
+
+            UpdateLayout();
+            if (canSlide() && Math.Abs(width - ActualWidth) <= 0.5 && ActualHeight > 0)
+                Slide(forward, request, width, oldHeight, outgoingBitmap, footer, glideHeight);
+        }
+        catch (Exception error)
+        {
+            RedlightApp.LogFailure(error);
             if (generation == request)
                 Finish();
-            return;
         }
-
-        if (generation != request)
-            return;
-
-        pendingSwap = null;
-        if (!swap() || outgoingBitmap.PixelWidth == 0 || outgoingBitmap.PixelHeight == 0 || !canSlide())
-            return;
-
-        UpdateLayout();
-        if (!canSlide() || Math.Abs(width - ActualWidth) > 0.5 || ActualHeight <= 0)
-            return;
-
-        try { Slide(forward, request, width, oldHeight, outgoingBitmap, footer, glideHeight); }
-        catch (COMException) { Finish(); }
     }
 
     private void Slide(bool forward, int request, double width, double oldHeight, RenderTargetBitmap outgoingBitmap,
@@ -124,29 +122,46 @@ internal sealed class PopupPager : Grid
     {
         bool wasSliding = IsSliding;
         generation++;
-        motionBatch = null;
-        overlay.Children.Clear();
-        if (viewport is not null)
-        {
-            viewport.Clip = previousClip;
-            viewport = null;
-            previousClip = null;
-        }
-        if (incoming is not null)
-        {
-            incoming.StopAnimation("Translation");
-            incoming = null;
-        }
-        if (movingFooter is not null)
-        {
-            movingFooter.StopAnimation("Translation");
-            movingFooter = null;
-        }
         var swap = pendingSwap;
         pendingSwap = null;
-        if (wasSliding)
-            MotionEnded?.Invoke();
-        swap?.Invoke();
+        motionBatch = null;
+        try
+        {
+            overlay.Children.Clear();
+            if (viewport is not null)
+                viewport.Clip = previousClip;
+            incoming?.StopAnimation("Translation");
+            movingFooter?.StopAnimation("Translation");
+        }
+        catch (Exception error) { RedlightApp.LogFailure(error); }
+        finally
+        {
+            viewport = null;
+            previousClip = null;
+            incoming = null;
+            movingFooter = null;
+        }
+        try
+        {
+            if (wasSliding)
+                MotionEnded?.Invoke();
+        }
+        catch (Exception error) { RedlightApp.LogFailure(error); }
+        finally
+        {
+            if (swap is not null)
+                TrySwap(swap);
+        }
+    }
+
+    private static bool TrySwap(Func<bool> swap)
+    {
+        try { return swap(); }
+        catch (Exception error)
+        {
+            RedlightApp.LogFailure(error);
+            return false;
+        }
     }
 
     private static Visual Translate(UIElement element, Compositor compositor, Vector3 from, Vector3 to,

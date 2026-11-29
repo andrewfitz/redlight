@@ -11,6 +11,7 @@ namespace Redlight.Services;
 public sealed partial class NativeDesktopServices : IDisposable
 {
     private const uint RunWork = 0x8002;
+    private const uint StopMessageLoop = 0x8003;
     private const uint Close = 0x0010;
     private const uint Timer = 0x0113;
     private const uint Hotkey = 0x0312;
@@ -51,7 +52,7 @@ public sealed partial class NativeDesktopServices : IDisposable
         this.onChange = onChange ?? throw new ArgumentNullException(nameof(onChange));
         shortcuts = new(onShortcut ?? (gesture =>
         {
-            if (gesture.Gesture is ShortcutGesture.Perform or ShortcutGesture.Step or ShortcutGesture.PeekTap)
+            if (gesture.Gesture is ShortcutGesture.Perform or ShortcutGesture.Step or ShortcutGesture.PeekTap or ShortcutGesture.PauseTap)
                 onAction(gesture.Action);
             shortcuts!.Complete(gesture, true);
         }), () => Environment.TickCount64, ShortcutKeyboard.IsDown,
@@ -103,14 +104,15 @@ public sealed partial class NativeDesktopServices : IDisposable
         return RegisterConfiguredHotkeys();
     });
 
-    public void CompleteShortcut(ShortcutEvent gesture, bool canContinue, string? message = null, double? level = null)
+    public void CompleteShortcut(ShortcutEvent gesture, bool canContinue, string? message = null, double? level = null,
+        bool excludeFromCapture = false)
     {
         Post(() =>
         {
             shortcuts.Complete(gesture, canContinue);
             if (message is null || recording || gesture.Sequence <= cancelledThrough)
                 return;
-            if (hud.Show(message, level))
+            if (hud.Show(message, level, excludeFromCapture))
             {
                 hudAnnounceAt = Environment.TickCount64 + 180;
                 Native.SetTimer(window, HudAnnounceTimer, 180, 0);
@@ -157,11 +159,11 @@ public sealed partial class NativeDesktopServices : IDisposable
         HideHud();
     }
 
-    private void HideHud()
+    private void HideHud(bool fade = false)
     {
         Native.KillTimer(window, HudHideTimer);
         Native.KillTimer(window, HudAnnounceTimer);
-        hud.Hide();
+        hud.Hide(fade);
     }
 
     private void UpdateGestureTimer()
@@ -196,7 +198,7 @@ public sealed partial class NativeDesktopServices : IDisposable
 
         foreach (var binding in bindings)
         {
-            var reason = Validate(binding);
+            var reason = binding.ValidationError(allowPreviouslySupportedModifiers: true);
             if (reason is null && (desired.ContainsKey(binding.Action) || !combinations.Add((binding.Modifiers, binding.VirtualKey))))
                 reason = "This action or key combination is assigned more than once.";
             if (reason is not null)
@@ -233,19 +235,6 @@ public sealed partial class NativeDesktopServices : IDisposable
         }
 
         return failures.AsReadOnly();
-    }
-
-    private static string? Validate(HotkeyBinding binding)
-    {
-        if (!Enum.IsDefined(binding.Action) || binding.Action is DesktopAction.Open or DesktopAction.Settings or DesktopAction.Quit or DesktopAction.TrayToggle)
-            return "This action cannot be assigned a global shortcut.";
-        if ((binding.Modifiers & ~AllModifiers) != 0 ||
-            (binding.Modifiers & (HotkeyModifiers.Control | HotkeyModifiers.Alt | HotkeyModifiers.Windows)) == 0
-                && binding.VirtualKey is not (>= 0x7c and <= 0x82))
-            return "Include Control, Alt, or the Windows key.";
-        if (binding.VirtualKey is < 0x08 or > 0xfe or 0x10 or 0x11 or 0x12 or 0x5b or 0x5c or 0x7b or >= 0xa0 and <= 0xa5)
-            return "Choose a non-modifier key other than F12.";
-        return null;
     }
 
     private void Post(Action callback)
@@ -290,6 +279,7 @@ public sealed partial class NativeDesktopServices : IDisposable
 
             if (enableTray)
             {
+                popupVisibilityMessage = Native.RegisterWindowMessage("Redlight.Shell.PopupVisibility");
                 onTrayWindowCreated?.Invoke(window, TrayNotification.IconId);
                 InstallTray();
             }
@@ -353,9 +343,17 @@ public sealed partial class NativeDesktopServices : IDisposable
                 return 0;
             }
 
+            if (message != 0 && message == popupVisibilityMessage)
+            {
+                UpdatePopupVisibility((nint)wParam, lParam == 1);
+                return 0;
+            }
             switch (message)
             {
                 case Close:
+                    onChange(DesktopChange.CloseRequested);
+                    return 0;
+                case StopMessageLoop when Volatile.Read(ref disposed) != 0:
                     Native.PostQuitMessage(0);
                     return 0;
                 case RunWork:
@@ -375,7 +373,7 @@ public sealed partial class NativeDesktopServices : IDisposable
                     return 0;
                 case Timer when wParam == HudHideTimer:
                     if (Environment.TickCount64 >= hudHideAt)
-                        HideHud();
+                        HideHud(fade: true);
                     return 0;
                 case Timer when wParam == HudAnnounceTimer:
                     if (Environment.TickCount64 >= hudAnnounceAt)
@@ -384,7 +382,12 @@ public sealed partial class NativeDesktopServices : IDisposable
                         hud.Announce();
                     }
                     return 0;
+                case Timer when wParam == TrayAnimationTimer:
+                    AnimateTrayIcon();
+                    return 0;
                 case Timer when wParam == MaintenanceTimer:
+                    if (openPopup != 0 && !Native.IsWindowVisible(openPopup))
+                        UpdatePopupVisibility(openPopup, false);
                     if (enableTray && !trayAdded)
                         InstallTray();
                     if (!wtsRegistered)
@@ -399,6 +402,8 @@ public sealed partial class NativeDesktopServices : IDisposable
                 case TrayCallback:
                     if (trayAdded && TrayNotification.IsActivation(trayV4, wParam, lParam))
                         onAction(DesktopAction.TrayToggle);
+                    else if (trayAdded && TrayNotification.IsContextMenu(trayV4, wParam, lParam))
+                        ShowTrayMenu(wParam);
                     return 0;
                 case Hotkey:
                     uint encoded = (uint)lParam;
@@ -420,6 +425,7 @@ public sealed partial class NativeDesktopServices : IDisposable
                 case 0x001a: // WM_SETTINGCHANGE
                 case 0x02e0: // WM_DPICHANGED
                 case 0x031a: // WM_THEMECHANGED
+                    WindowsAppearance.InvalidateTheme();
                     if (enableTray && UpdateTrayIcon())
                         PublishTray();
                     break;
@@ -502,7 +508,7 @@ public sealed partial class NativeDesktopServices : IDisposable
 
     private void UpdateMaintenanceTimer()
     {
-        bool needed = (enableTray && !trayAdded) || !wtsRegistered || foregroundHook == 0;
+        bool needed = (enableTray && (!trayAdded || openPopup != 0)) || !wtsRegistered || foregroundHook == 0;
         if (needed == maintenanceTimer)
             return;
         if (needed)
@@ -520,7 +526,7 @@ public sealed partial class NativeDesktopServices : IDisposable
             return;
 
         if (window != 0)
-            Native.PostMessage(window, Close, 0, 0);
+            Native.PostMessage(window, StopMessageLoop, 0, 0);
         if (Thread.CurrentThread != thread)
             thread.Join(TimeSpan.FromSeconds(5));
     }

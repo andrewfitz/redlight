@@ -8,7 +8,10 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
+using Windows.UI.ViewManagement;
 using Microsoft.UI.Xaml.Shapes;
+using VirtualKey = global::Windows.System.VirtualKey;
 using Point = global::Windows.Foundation.Point;
 using Size = global::Windows.Foundation.Size;
 using Redlight.Client;
@@ -21,10 +24,11 @@ internal sealed partial class RedlightWindow : Window
     private readonly EmberPalette palette = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim connection = new(1);
+    private readonly SemaphoreSlim inputDrain = new(1);
     private readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer previewRenewal = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly DispatcherTimer writes = new() { Interval = TimeSpan.FromMilliseconds(16) };
-    private readonly Dictionary<string, object> pending = [];
+    private readonly OrderedDictionary<string, object> pending = [];
     private Dictionary<SettingsDraftKey, object> settingsDrafts = [];
     private readonly HashSet<string> inFlight = [];
     private readonly ScrollViewer scroll;
@@ -48,10 +52,11 @@ internal sealed partial class RedlightWindow : Window
     private readonly Button settingsLink;
     private readonly Button pause;
     private readonly PausePill pausePill;
-    private readonly Button pauseOptions;
+    private readonly EmberDisclosureButton pauseOptions;
     private readonly FontIcon pauseChevron;
-    private readonly StackPanel pauseLengths;
+    private readonly Grid pauseLengths;
     private readonly Button pauseUntilSunrise;
+    private readonly Border pauseSunriseHost;
     private readonly Button retry;
     private readonly Button appearance;
     private readonly UIElement moon;
@@ -59,18 +64,25 @@ internal sealed partial class RedlightWindow : Window
     private readonly Button save;
     private readonly StackPanel savePanel;
     private readonly TextBlock saveHint;
+    private readonly Border modeSelection = new() { CornerRadius = new CornerRadius(9), IsHitTestVisible = false };
+    private readonly TranslateTransform modeSelectionOffset = new();
+    private Storyboard? modeSelectionMotion;
     private readonly ModeSegment auto;
     private readonly ModeSegment manualMode;
     private readonly EmberToggle master;
     private readonly EmberLevel color;
     private readonly EmberLevel whitepoint;
     private readonly EmberLevel saturation;
-    private readonly SolarArc arc;
+    private SolarArc? arc;
     private readonly Dictionary<string, (double Low, double High)> editedLimits = [];
     private SettingsPage? settings;
     private Control? controlsReturnFocus;
     private JsonElement status;
     private bool connected;
+    private string? connectionFailure;
+    private bool suppressNextModeSlide;
+    private bool refreshAfterInput;
+    private bool closeAfterHostExit;
     private bool updating;
     private bool savingPreset;
     private LimitPreviewCommand? currentLimitPreview;
@@ -95,7 +107,7 @@ internal sealed partial class RedlightWindow : Window
         var page = pagePager.Body;
         page.Padding = new Thickness(14);
         page.Spacing = 7;
-        pagePager.MaxWidth = 300;
+
         scroll = new ScrollViewer
         {
             Content = pagePager,
@@ -117,16 +129,21 @@ internal sealed partial class RedlightWindow : Window
         var title = EmberControls.PopoverLabel("Redlight", palette.Text, 14, true);
         EmberControls.Heading(title, AutomationHeadingLevel.Level1);
         var header = Row(6, GridLength.Auto, GridLength.Auto, GridLength.Auto);
-        header.Height = 26;
+        header.MinHeight = 26;
         EmberControls.Column(header, title, 0);
 
         var clear = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         pause = HeaderButton("Pause", "Pause Redlight for 30 minutes");
         pause.Background = clear;
         pause.Click += async (_, _) => await Send(new { command = "pause", value = !Paused });
-        pauseOptions = HeaderButton("PauseOptions", "Pause lengths");
+        pauseOptions = new EmberDisclosureButton(expand => SetPauseLengthsExpanded(expand));
+        EmberControls.Style(pauseOptions, palette, "PauseOptions", "Pause lengths", clear);
+        pauseOptions.Height = 26;
+        pauseOptions.MinHeight = 0;
+        pauseOptions.MinWidth = 24;
+        pauseOptions.Padding = new Thickness(0);
         pauseOptions.Background = clear;
-        pauseOptions.Width = 22;
+        pauseOptions.Width = 24;
         pauseOptions.CornerRadius = new CornerRadius(0, 13, 13, 0);
         pauseChevron = EmberControls.Symbol("\uE70D", palette.Tertiary, 10);
         pauseOptions.Content = pauseChevron;
@@ -135,7 +152,7 @@ internal sealed partial class RedlightWindow : Window
         pausePill = new PausePill(palette, pause, pauseOptions, PauseGlyph());
         EmberControls.Column(header, pausePill, 1);
 
-        appearance = HeaderButton("Appearance", "Switch to light appearance");
+        appearance = HeaderButton("Appearance", "Switch Windows to light mode");
         appearance.Width = 26;
         moon = CrescentMoon();
         sun = EmberControls.Symbol("\uE706", palette.Text, 13);
@@ -161,18 +178,26 @@ internal sealed partial class RedlightWindow : Window
         var pauseLabel = EmberControls.PopoverLabel("Pause for", palette.Tertiary, 11.5);
         pauseLabel.VerticalAlignment = VerticalAlignment.Center;
         pauseUntilSunrise = PauseLengthButton("Until sunrise", "Pause until sunrise", 0);
-        pauseLengths = new StackPanel
+        pauseSunriseHost = new Border
         {
-            Orientation = Orientation.Horizontal, Spacing = 5,
-            Children =
-            {
-                pauseLabel,
-                PauseLengthButton("30 m", "Pause for 30 minutes", 30),
-                PauseLengthButton("1 h", "Pause for 1 hour", 60),
-                PauseLengthButton("2 h", "Pause for 2 hours", 120),
-                pauseUntilSunrise,
-            },
+            Background = clear,
+            Child = pauseUntilSunrise,
+            Margin = new Thickness(0, 0, 5, 0),
         };
+        pauseLengths = new Grid { RowSpacing = 4, ColumnSpacing = 5 };
+        for (int column = 0; column < 3; column++)
+            pauseLengths.ColumnDefinitions.Add(new ColumnDefinition());
+        pauseLengths.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        pauseLengths.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        pauseLengths.Children.Add(pauseLabel);
+        EmberControls.Column(pauseLengths, PauseLengthButton("30 m", "Pause for 30 minutes", 30), 1);
+        EmberControls.Column(pauseLengths, PauseLengthButton("1 h", "Pause for 1 hour", 60), 2);
+        var twoHours = PauseLengthButton("2 h", "Pause for 2 hours", 120);
+        Grid.SetRow(twoHours, 1);
+        pauseLengths.Children.Add(twoHours);
+        Grid.SetRow(pauseSunriseHost, 1);
+        Grid.SetColumnSpan(pauseSunriseHost, 2);
+        EmberControls.Column(pauseLengths, pauseSunriseHost, 1);
         pauseOptions.Click += (_, _) => SetPauseLengthsExpanded(pauseLengths.Visibility != Visibility.Visible);
         SetPauseLengthsExpanded(false);
         controls.Children.Add(pauseLengths);
@@ -183,12 +208,17 @@ internal sealed partial class RedlightWindow : Window
         controls.Children.Add(new Border
         {
             Background = palette.Surface, CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(12, 2, 12, 2), Child = displays,
+            BorderBrush = palette.ControlOutline, BorderThickness = new Thickness(1),
+            Padding = new Thickness(11, 1, 11, 1), Child = displays,
         });
 
         var mode = new Grid { Padding = new Thickness(2) };
+        AutomationProperties.SetName(mode, "Mode");
         mode.ColumnDefinitions.Add(new ColumnDefinition());
         mode.ColumnDefinitions.Add(new ColumnDefinition());
+        modeSelection.RenderTransform = modeSelectionOffset;
+        AutomationProperties.SetAccessibilityView(modeSelection, AccessibilityView.Raw);
+        EmberControls.Column(mode, modeSelection, 0);
         auto = ModeButton("Auto", "ModeAuto", true);
         manualMode = ModeButton("Manual", "ModeManual", false);
         EmberControls.Column(mode, auto.View, 0);
@@ -198,10 +228,8 @@ internal sealed partial class RedlightWindow : Window
             Background = palette.Trough, CornerRadius = new CornerRadius(10), Child = mode,
         });
 
-        arc = new SolarArc(palette);
         location = BuildLocationNotice();
         automatic.Children.Add(location);
-        automatic.Children.Add(arc);
         modePane.Margin = new Thickness(-14, 0, -14, 0);
         modePane.Body.Padding = new Thickness(14, 0, 14, 0);
         modePane.Body.Spacing = 12;
@@ -213,8 +241,7 @@ internal sealed partial class RedlightWindow : Window
         save.Foreground = palette.Muted;
         save.FontSize = 12;
         save.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
-        save.MinHeight = 0;
-        save.Height = 16;
+        save.MinHeight = 24;
         save.Padding = new Thickness(0);
         save.Click += (_, _) =>
         {
@@ -224,14 +251,14 @@ internal sealed partial class RedlightWindow : Window
         save.HorizontalAlignment = HorizontalAlignment.Left;
         saveHint = EmberControls.PopoverLabel("", palette.Tertiary, 12);
         saveHint.Visibility = Visibility.Collapsed;
-        saveHint.TextTrimming = TextTrimming.CharacterEllipsis;
+        saveHint.TextWrapping = TextWrapping.Wrap;
         var saveRow = Row(8);
         saveRow.ColumnDefinitions[0].Width = GridLength.Auto;
         saveRow.ColumnDefinitions.Add(new ColumnDefinition());
         EmberControls.Column(saveRow, save, 0);
         EmberControls.Column(saveRow, saveHint, 1);
         var presetCaption = EmberControls.PopoverLabel("Presets are also the stops Auto moves through.", palette.Tertiary, 11);
-        presetCaption.Height = 13;
+        presetCaption.TextWrapping = TextWrapping.Wrap;
         presetCaption.TextTrimming = TextTrimming.CharacterEllipsis;
         ToolTipService.SetToolTip(presetCaption, presetCaption.Text);
         savePanel = new StackPanel { Spacing = 3, Children = { saveRow, presetCaption } };
@@ -265,12 +292,7 @@ internal sealed partial class RedlightWindow : Window
         footer.Children.Add(settingsLink);
         controls.Children.Add(footer);
 
-        root.Loaded += async (_, _) =>
-        {
-            await Refresh(true);
-            if (popupVisible && !lifetime.IsCancellationRequested)
-                poll.Start();
-        };
+        root.Loaded += async (_, _) => { if (popupVisible) await Refresh(true); };
         poll.Tick += async (_, _) => await Refresh();
         previewRenewal.Tick += (_, _) => QueuePreviewRenewal();
         writes.Tick += async (_, _) => await FlushWrites();
@@ -296,6 +318,19 @@ internal sealed partial class RedlightWindow : Window
 
     internal event Action<double>? PagerHeightChanging;
     internal event Action? PagerHeightSettled;
+    internal event Action? ExitRequested;
+    internal event Action<int>? HostIdentified;
+
+    internal void CloseShell() => ExitRequested?.Invoke();
+
+    internal void HostExited()
+    {
+        closeAfterHostExit = true;
+        if (popupVisible)
+            Disconnect("The Redlight engine has stopped.");
+        else
+            CloseShell();
+    }
 
     private bool CanStartPager => popupVisible && (scroll.ScrollableHeight <= 0.5 || modePane.IsSliding || pagePager.IsSliding);
 
@@ -306,7 +341,7 @@ internal sealed partial class RedlightWindow : Window
         return page.DesiredSize.Height;
     }
 
-    internal void SetPopupChrome(Thickness arrowMargin) => scroll.Margin = arrowMargin;
+    internal Func<IDisposable>? BeginExternalDialog { get; set; }
 
     internal void SetPopupVisible(bool visible)
     {
@@ -319,6 +354,8 @@ internal sealed partial class RedlightWindow : Window
             saturation.CancelInteraction();
             popupSession++;
             EndAppRulePopupSession();
+            modeSelectionMotion?.Stop();
+            modeSelectionMotion = null;
             modePane.Finish();
             pagePager.Finish();
             poll.Stop();
@@ -330,15 +367,15 @@ internal sealed partial class RedlightWindow : Window
             SetPauseLengthsExpanded(false);
             ShowError(null);
             scroll.ChangeView(null, 0, null, disableAnimation: true);
+            if (closeAfterHostExit)
+                DispatcherQueue.TryEnqueue(() => { if (!popupVisible && closeAfterHostExit) CloseShell(); });
             return;
         }
 
+        suppressNextModeSlide = true;
         BeginAppRulePopupSession();
         if (PopupContent.IsLoaded)
-        {
             _ = Refresh(true);
-            poll.Start();
-        }
     }
 
     private bool Paused => Timestamp(status, "pausedUntil") > DateTimeOffset.Now;
@@ -351,26 +388,49 @@ internal sealed partial class RedlightWindow : Window
             DispatcherQueue.TryEnqueue(ApplyStatus);
     }
 
-    private async Task Refresh(bool initial = false)
+    private async Task Refresh(bool initial = false, bool waitForConnection = false)
     {
-        if (lifetime.IsCancellationRequested || pending.Count != 0 || !connection.Wait(0))
+        if (lifetime.IsCancellationRequested)
             return;
+        if (!initial)
+        {
+            if (!connected || pending.Count != 0 || sliderGestureChannel is not null)
+                return;
+            if (!waitForConnection && !connection.Wait(0))
+                return;
+        }
+        int session = popupSession;
+        if (initial || waitForConnection)
+        {
+            try { await connection.WaitAsync(lifetime.Token); }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
+        }
         try
         {
+            if (session != popupSession)
+                return;
+            if (waitForConnection && (pending.Count != 0 || inFlight.Count != 0 || sliderGestureChannel is not null))
+            {
+                refreshAfterInput = true;
+                return;
+            }
             var reply = await client.SendAsync(new { command = "status" }, startIfMissing: initial, cancellationToken: lifetime.Token);
+            if (session != popupSession)
+                return;
             var next = Get(reply, "status");
             if (Bool(reply, "ok") && next.ValueKind == JsonValueKind.Object)
             {
-                if (Accept(next))
+                if (Accept(next) || waitForConnection)
                     ApplyStatus();
             }
             else
-                Disconnect(ErrorMessage(reply) ?? "The Redlight engine did not return its current settings.");
+                Disconnect(ErrorMessage(reply) ?? "The Redlight engine did not return its current settings.", replaceReason: initial);
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            Disconnect(initial ? $"Connecting to the Redlight engine failed. {ex.Message}" : "The Redlight engine is unavailable.");
+            if (session == popupSession)
+                Disconnect(ex.Message, replaceReason: initial);
         }
         finally { connection.Release(); }
     }
@@ -390,7 +450,7 @@ internal sealed partial class RedlightWindow : Window
     private async Task<bool> Send(object command, string? writing = null, Action<string>? settingsError = null,
         Action? onSuccess = null, bool readStatus = true)
     {
-        var connectionFailed = false;
+        string? transportFailure = null;
         int session = popupSession;
         void ReportFailure(string message)
         {
@@ -414,11 +474,15 @@ internal sealed partial class RedlightWindow : Window
                 }
                 onSuccess?.Invoke();
                 if (!readStatus)
+                {
+                    if (session == popupSession && command is (LevelCommand or AppRuleLevelCommand) && error.Visibility == Visibility.Visible)
+                        ShowError(null);
                     return true;
+                }
                 var next = Get(reply, "status");
                 if (next.ValueKind != JsonValueKind.Object)
                     next = Get(await client.SendAsync(new { command = "status" }, startIfMissing: false, cancellationToken: lifetime.Token), "status");
-                if (next.ValueKind == JsonValueKind.Object)
+                if (next.ValueKind == JsonValueKind.Object && session == popupSession)
                     Accept(next);
                 if (session == popupSession)
                     ShowError(null);
@@ -429,17 +493,21 @@ internal sealed partial class RedlightWindow : Window
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return false; }
         catch (Exception ex)
         {
-            connectionFailed = true;
+            transportFailure = ex.Message;
             ReportFailure(ex.Message);
             return false;
         }
         finally
         {
             if (writing is not null)
+            {
                 inFlight.Remove(writing);
-            if (connectionFailed)
-                Disconnect("The Redlight engine is unavailable.");
-            else if (readStatus && !lifetime.IsCancellationRequested)
+                if (writing.StartsWith("limits-", StringComparison.Ordinal) && !pending.ContainsKey(writing))
+                    editedLimits.Remove(writing[7..]);
+            }
+            if (transportFailure is not null && session == popupSession)
+                Disconnect(transportFailure);
+            else if (readStatus && session == popupSession && !lifetime.IsCancellationRequested)
                 ApplyStatus();
         }
     }
@@ -451,6 +519,9 @@ internal sealed partial class RedlightWindow : Window
         var minute = DateTimeOffset.Now.ToUnixTimeSeconds() / 60;
         var paused = Paused;
         var capturedAppRule = CaptureAppRuleContext(next);
+        if (Get(next, "hostProcessId") is { ValueKind: JsonValueKind.Number } hostPid &&
+            hostPid.TryGetInt32(out int pid) && pid > 0)
+            HostIdentified?.Invoke(pid);
         if (!capturedAppRule && connected && JsonElement.DeepEquals(status, next) &&
             paused == pausePill.Paused &&
             palette.HighContrast == EmberPalette.IsHighContrastEnabled() &&
@@ -458,20 +529,25 @@ internal sealed partial class RedlightWindow : Window
             return false;
         status = next;
         connected = true;
+        closeAfterHostExit = false;
+        connectionFailure = null;
+        if (popupVisible && !poll.IsEnabled)
+            poll.Start();
         retry.Visibility = Visibility.Collapsed;
         lastSolarMinute = minute;
         return true;
     }
 
-    private void Disconnect(string reason)
+    private void Disconnect(string reason, bool replaceReason = false)
     {
         if (lifetime.IsCancellationRequested)
             return;
         connected = false;
+        if (replaceReason || connectionFailure is null)
+            connectionFailure = reason;
+        poll.Stop();
         modePane.Finish();
         ApplyStatus();
-        stateLine.Text = $"Engine disconnected. {reason}";
-        stateRow.Visibility = Visibility.Visible;
         retry.Visibility = Visibility.Visible;
     }
 
@@ -479,8 +555,9 @@ internal sealed partial class RedlightWindow : Window
     {
         if (lifetime.IsCancellationRequested)
             return;
-        error.Text = message ?? "";
+        var changed = EmberControls.SetLiveText(error, message ?? "");
         error.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+        EmberControls.RaiseLiveRegion(error, changed && error.Visibility == Visibility.Visible);
     }
 
     private void ApplyStatus()
@@ -489,25 +566,35 @@ internal sealed partial class RedlightWindow : Window
             return;
 
         bool automaticMode = Bool(status, "adaptive");
-        if (connected && paintedMode is bool previous && previous != automaticMode &&
+        bool slideMode = connected && !suppressNextModeSlide;
+        if (connected && !capturingAppRuleContext)
+            suppressNextModeSlide = false;
+        if (slideMode && paintedMode is bool previous && previous != automaticMode &&
             settings is null && !pagePager.IsCapturing && CanStartPager)
         {
             _ = modePane.Navigate(forward: !automaticMode, () =>
             {
-                ApplyStatusCore();
+                ApplyStatusCore(slideMode);
                 return paintedMode == automaticMode;
             }, () => popupVisible && settings is null, footer, delta => PagerHeightChanging?.Invoke(delta));
             return;
         }
 
-        ApplyStatusCore();
+        ApplyStatusCore(slideMode);
     }
 
-    private void ApplyStatusCore()
+    private void ApplyStatusCore(bool slideMode)
     {
         updating = true;
+        try { PaintStatus(slideMode); }
+        finally { updating = false; }
+    }
+
+    private void PaintStatus(bool slideMode)
+    {
         var on = Bool(status, "enabled") || Bool(status, "on");
         var inAuto = Bool(status, "adaptive");
+        var previousMode = paintedMode;
         paintedMode = connected ? inAuto : null;
         var peeking = Bool(status, "peeking");
         var paused = Paused;
@@ -525,8 +612,8 @@ internal sealed partial class RedlightWindow : Window
         };
         var localColor = color.DraggingValue || (editingRule is null ? PendingChannel("color") : AnyAppRuleWrite("color"));
         var accentColor = currentLimitPreview is { Channel: "color", Value: { } limit } ? limit :
-            localColor ? color.Value : shownColor;
-        palette.Update(dark, on && !paused && !peeking ? accentColor : 100, highContrast);
+            localColor ? color.Value : TargetColor();
+        palette.Update(dark, accentColor, highContrast);
         var root = (Grid)Content;
         root.RequestedTheme = highContrast ? ElementTheme.Default : dark ? ElementTheme.Dark : ElementTheme.Light;
 
@@ -541,7 +628,7 @@ internal sealed partial class RedlightWindow : Window
         appearance.IsEnabled = connected;
         sun.Visibility = dark ? Visibility.Collapsed : Visibility.Visible;
         moon.Visibility = dark ? Visibility.Visible : Visibility.Collapsed;
-        var appearanceAction = dark ? "Switch to light appearance" : "Switch to dark appearance";
+        var appearanceAction = dark ? "Switch Windows to light mode" : "Switch Windows to dark mode";
         AutomationProperties.SetName(appearance, appearanceAction);
         AutomationProperties.SetItemStatus(appearance, dark ? "Dark" : "Light");
         ToolTipService.SetToolTip(appearance, appearanceAction);
@@ -550,6 +637,7 @@ internal sealed partial class RedlightWindow : Window
         master.Repaint();
         PaintMode(auto, inAuto);
         PaintMode(manualMode, !inAuto);
+        PaintModeSelection(inAuto, previousMode, slideMode);
         automatic.Visibility = inAuto ? Visibility.Visible : Visibility.Collapsed;
         manual.Visibility = inAuto ? Visibility.Collapsed : Visibility.Visible;
         savePanel.Visibility = inAuto || editingRule is not null ? Visibility.Collapsed : Visibility.Visible;
@@ -563,8 +651,9 @@ internal sealed partial class RedlightWindow : Window
         var outputError = Text(status, "outputError");
         var pausedApp = connected && on && !paused && pausedForApp && string.IsNullOrEmpty(outputError)
             ? Text(activeApp, "name") : null;
-        stateLine.Text = !connected ? "Connecting to the Redlight engine…" :
-            !string.IsNullOrEmpty(outputError) ? outputError : pausedApp is not null ? $"Off for {pausedApp}" : "";
+        var stateChanged = EmberControls.SetLiveText(stateLine,
+            !connected ? (connectionFailure is null ? "Connecting to the Redlight engine…" : $"Engine disconnected. {connectionFailure}") :
+            !string.IsNullOrEmpty(outputError) ? outputError : pausedApp is not null ? $"Off for {pausedApp}" : "");
         stateRow.Visibility = string.IsNullOrEmpty(stateLine.Text) ? Visibility.Collapsed : Visibility.Visible;
         appPauseGlyph.Visibility = pausedApp is null ? Visibility.Collapsed : Visibility.Visible;
         if (pausedApp is not null)
@@ -578,10 +667,18 @@ internal sealed partial class RedlightWindow : Window
             stateRow.ClearValue(ToolTipService.ToolTipProperty);
         }
 
+        EmberControls.RaiseLiveRegion(stateLine, stateChanged && stateRow.Visibility == Visibility.Visible);
+
         var capabilities = Get(status, "capabilities");
         ShowDisplays(capabilities);
         ShowPresets();
-        arc.Update(status, connected);
+        if (inAuto && arc is null)
+        {
+            arc = new SolarArc(palette);
+            automatic.Children.Add(arc);
+        }
+        if (inAuto)
+            arc?.Update(status, connected);
         var solar = Get(status, "solarTimeline");
         var hasSolarPosition = solar.ValueKind == JsonValueKind.Array && solar.GetArrayLength() > 1;
         var needsLocation = inAuto && Number(status, "latitude") is null &&
@@ -589,7 +686,7 @@ internal sealed partial class RedlightWindow : Window
         location.Visibility = connected && needsLocation ? Visibility.Visible : Visibility.Collapsed;
 
         var showBand = inAuto && editingRule?.Kind != "hold";
-        var canWriteLevels = connected && !capturingAppRuleContext;
+        var canWriteLevels = connected;
         var output = GetLevelOutput();
         bool desktopWideSaturation = Bool(capabilities, "desktopWideColorTransform") && !Bool(capabilities, "saturation");
         bool canSaturate = canWriteLevels && (output.Saturation.Supported || desktopWideSaturation);
@@ -610,12 +707,12 @@ internal sealed partial class RedlightWindow : Window
             false, null, editingRule?.Kind, editingRule?.Saturation is not null);
         if (!canSaturate)
             EndSaturationPreview();
-        levelOutputStatus.Text = output.Describe(desktopWideSaturation);
+        var outputChanged = EmberControls.SetLiveText(levelOutputStatus, output.Describe(desktopWideSaturation));
         levelOutputStatus.Visibility = connected && levelOutputStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmberControls.RaiseLiveRegion(levelOutputStatus, outputChanged && levelOutputStatus.Visibility == Visibility.Visible);
 
         UpdateSettingsNotice();
         settings?.Update(connected ? status : default);
-        updating = false;
     }
 
     private void UpdateLevel(EmberLevel level, string channel, double value, bool enabled, bool vivid,
@@ -647,18 +744,18 @@ internal sealed partial class RedlightWindow : Window
         {
             var entry = scale[index];
             if (entry.ValueKind == JsonValueKind.Number && entry.TryGetDouble(out var kelvin) && kelvin > 0)
-                return $"{Math.Round(kelvin / 10, MidpointRounding.AwayFromZero) * 10:N0} K";
-            return "< 500 K";
+                return $"≈{Math.Round(kelvin / 10, MidpointRounding.AwayFromZero) * 10:N0} K";
+            return null;
         }
         var reported = Number(Get(status, "colorKelvin"), "set");
-        return value == ReadLevel("color") && reported is > 0 ? $"{Math.Round(reported.Value / 10, MidpointRounding.AwayFromZero) * 10:N0} K" : null;
+        return value == ReadLevel("color") && reported is > 0 ? $"≈{Math.Round(reported.Value / 10, MidpointRounding.AwayFromZero) * 10:N0} K" : null;
     }
 
     private const string PreviewKey = "limit-preview";
 
     private void PreviewLimit(string channel, double? value)
     {
-        if (value.HasValue && (!connected || !Bool(status, "adaptive")))
+        if (value.HasValue && (!connected || capturingAppRuleContext || !Bool(status, "adaptive")))
             return;
         if (!value.HasValue && currentLimitPreview?.Channel != channel)
             return;
@@ -666,9 +763,7 @@ internal sealed partial class RedlightWindow : Window
         currentLimitPreview = value.HasValue ? new(channel, value) : null;
         // Put the clear after an already queued release so the displayed output
         // reaches the committed Auto band without a frame at the former limits.
-        if (!value.HasValue)
-            pending.Remove(PreviewKey);
-        pending[PreviewKey] = new LimitPreviewCommand(channel, value);
+        pending.SetPreview(PreviewKey, new LimitPreviewCommand(channel, value), clearing: !value.HasValue);
         if (value.HasValue)
             previewRenewal.Start();
         else
@@ -677,8 +772,7 @@ internal sealed partial class RedlightWindow : Window
 
         if (channel == "color" && !palette.HighContrast)
         {
-            var visible = (Bool(status, "enabled") || Bool(status, "on")) && !Paused && !Bool(status, "peeking");
-            if (palette.SetAccent(visible ? value ?? ReadLevel("color") : 100))
+            if (palette.SetAccent(value ?? TargetColor()))
             {
                 whitepoint.RepaintTint();
                 saturation.RepaintTint();
@@ -697,6 +791,8 @@ internal sealed partial class RedlightWindow : Window
     private bool PendingChannel(string channel) => pending.ContainsKey(channel) || inFlight.Contains(channel)
         || pending.ContainsKey($"limits-{channel}") || inFlight.Contains($"limits-{channel}");
 
+    private double TargetColor() => Number(Get(status, "color"), "target") ?? ReadLevel("color");
+
     private double ReadLevel(string channel) => Number(Get(status, channel), "set") ?? 100;
 
     private void QueueLevel(string channel, double value)
@@ -713,8 +809,7 @@ internal sealed partial class RedlightWindow : Window
         }
         if (channel == "color" && !palette.HighContrast)
         {
-            var visible = (Bool(status, "enabled") || Bool(status, "on")) && !Paused && !Bool(status, "peeking");
-            if (palette.SetAccent(visible ? value : 100))
+            if (palette.SetAccent(value))
             {
                 whitepoint.RepaintTint();
                 saturation.RepaintTint();
@@ -725,7 +820,7 @@ internal sealed partial class RedlightWindow : Window
 
     private void QueueLimit(string channel, bool upper, double value)
     {
-        if (updating || !connected)
+        if (updating || !connected || capturingAppRuleContext)
             return;
         if (!editedLimits.TryGetValue(channel, out var band))
         {
@@ -734,7 +829,11 @@ internal sealed partial class RedlightWindow : Window
         }
         band = upper ? (band.Low, value) : (value, band.High);
         editedLimits[channel] = band;
-        pending[$"limits-{channel}"] = new { command = "limits", channel, min = band.Low, max = band.High };
+        var key = $"limits-{channel}";
+        bool? editedEnd = upper;
+        if (pending.TryGetValue(key, out var queued) && queued is LimitCommand previous && previous.Upper != upper)
+            editedEnd = null;
+        pending[key] = new LimitCommand(channel, band.Low, band.High, editedEnd);
         ScheduleInputWrite();
     }
 
@@ -767,16 +866,47 @@ internal sealed partial class RedlightWindow : Window
     private async Task FlushWrites()
     {
         writes.Stop();
-        if (inFlight.Count > 0 || pending.Count == 0)
+        if (pending.Count == 0 || !inputDrain.Wait(0))
             return;
-        var (key, command) = pending.First();
-        pending.Remove(key);
+        try { await WriteFirstInput(deferDragStatus: true); }
+        finally
+        {
+            inputDrain.Release();
+            if (pending.Count > 0)
+                ScheduleInputWrite();
+            else
+                ReconcileInputStatus();
+        }
+    }
+
+    private async Task<bool> WriteFirstInput(bool deferDragStatus)
+    {
+        var (key, command) = pending.GetAt(0);
+        pending.RemoveAt(0);
         inFlight.Add(key);
-        await Send(command, key, readStatus: command is not (LimitPreviewCommand or SaturationPreviewCommand));
-        if (key.StartsWith("limits-", StringComparison.Ordinal) && !pending.ContainsKey(key))
-            editedLimits.Remove(key[7..]);
-        if (pending.Count > 0 && !lifetime.IsCancellationRequested)
-            ScheduleInputWrite();
+        bool readStatus = command is not (LimitPreviewCommand or SaturationPreviewCommand);
+        if (deferDragStatus && sliderGestureChannel is { } dragging &&
+            (key == dragging || key == AppRuleWriteKey(dragging)))
+        {
+            readStatus = false;
+            refreshAfterInput = true;
+            command = command switch
+            {
+                LevelCommand level => level with { includeStatus = false },
+                AppRuleLevelCommand rule => rule with { IncludeStatus = false },
+                _ => command,
+            };
+        }
+        return await Send(command, key, readStatus: readStatus);
+    }
+
+    private bool ReconcileInputStatus()
+    {
+        if (!popupVisible || !refreshAfterInput || sliderGestureChannel is not null || pending.Count != 0 || inFlight.Count != 0)
+            return false;
+        refreshAfterInput = false;
+        _ = Refresh(waitForConnection: true);
+        return true;
     }
 
     private ModeSegment ModeButton(string label, string id, bool automaticMode)
@@ -784,14 +914,16 @@ internal sealed partial class RedlightWindow : Window
         var value = EmberControls.PopoverLabel(label, palette.Text, 12.5);
         value.HorizontalAlignment = HorizontalAlignment.Center;
         AutomationProperties.SetAccessibilityView(value, AccessibilityView.Raw);
-        var tile = new Border
+        var outline = new Border
         {
-            CornerRadius = new CornerRadius(9), Child = value,
-            BorderBrush = palette.Text, IsHitTestVisible = false,
+            CornerRadius = new CornerRadius(9), BorderBrush = palette.Text,
+            IsHitTestVisible = false,
         };
         var transparent = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        var button = new ToggleButton
+        var button = new RadioButton
         {
+            GroupName = "Mode",
+            MinWidth = 0,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
             Opacity = 0.01,
@@ -799,37 +931,89 @@ internal sealed partial class RedlightWindow : Window
         EmberControls.Style(button, palette, id, label, transparent);
         button.GotFocus += (_, _) =>
         {
-            if (button.FocusState == FocusState.Keyboard)
-                tile.BorderThickness = new Thickness(2);
+            if (button.FocusState is FocusState.Keyboard or FocusState.Programmatic)
+                outline.BorderThickness = new Thickness(2);
         };
-        button.LostFocus += (_, _) => tile.BorderThickness = new Thickness(0);
+        button.LostFocus += (_, _) => outline.BorderThickness = new Thickness(0);
         button.Checked += async (_, _) =>
         {
             if (!updating && connected && Bool(status, "adaptive") != automaticMode)
             {
-                if (await WritePendingInputs())
-                    await Send(new { command = "adaptive", value = automaticMode });
+                int session = popupSession;
+                if (await WritePendingInputs() && await Send(new { command = "adaptive", value = automaticMode }) &&
+                    automaticMode && session == popupSession)
+                    await RequestAutoLocation();
             }
         };
-        button.Unchecked += (_, _) =>
+        button.PreviewKeyDown += (_, args) =>
         {
-            if (!updating && connected && Bool(status, "adaptive") == automaticMode)
-                ApplyStatus();
+            if (args.Key is not (VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down))
+                return;
+            var other = automaticMode ? manualMode.Button : auto.Button;
+            if (!other.IsEnabled)
+                return;
+            args.Handled = true;
+            other.Focus(FocusState.Keyboard);
+            other.IsChecked = true;
         };
         ToolTipService.SetToolTip(button, automaticMode ? "Adjust color and white point with the sun" : "Set color and white point manually");
         button.MinHeight = 0;
-        var view = new Grid { Height = 24, Children = { tile, button } };
-        return new ModeSegment(button, view, tile, value);
+        var view = new Grid { MinHeight = 24, Children = { value, outline, button } };
+        return new ModeSegment(button, view, value);
+    }
+
+    private async Task RequestAutoLocation()
+    {
+        bool NeedsLocation() => Bool(status, "adaptive") && Bool(status, "deviceLocationEnabled") &&
+            string.Equals(Text(status, "locationSource"), "timeZone", StringComparison.OrdinalIgnoreCase);
+
+        if (!popupVisible || !NeedsLocation())
+            return;
+        int session = popupSession;
+        using var dialog = BeginExternalDialog?.Invoke();
+        var result = await DeviceLocation.ReadAsync();
+        if (session == popupSession && popupVisible && NeedsLocation() &&
+            result.Latitude is double latitude && result.Longitude is double longitude)
+            await Send(new { command = "location", value = "device", latitude, longitude });
     }
 
     private void PaintMode(ModeSegment mode, bool selected)
     {
         mode.Button.IsEnabled = connected;
         mode.Button.IsChecked = selected;
-        mode.Tile.Background = selected ? palette.Raised : null;
-        mode.Tile.Opacity = connected ? 1 : 0.65;
-        mode.Label.Foreground = selected ? palette.Text : palette.Muted;
+        mode.Button.IsTabStop = selected;
+        mode.Label.Foreground = !connected ? palette.Disabled :
+            selected && palette.HighContrast ? palette.AccentInk : selected ? palette.Text : palette.Muted;
         mode.Label.FontWeight = selected ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.SemiBold;
+    }
+
+    private void PaintModeSelection(bool inAuto, bool? previous, bool animate)
+    {
+        modeSelection.Background = palette.HighContrast ? connected ? palette.Accent : null : palette.Raised;
+        modeSelection.Opacity = connected || palette.HighContrast ? 1 : 0.65;
+        int column = inAuto ? 0 : 1;
+        if (Grid.GetColumn(modeSelection) == column)
+            return;
+
+        double width = modeSelection.ActualWidth;
+        double from = modeSelectionOffset.X + width * (inAuto ? 1 : -1);
+        modeSelectionMotion?.Stop();
+        modeSelectionMotion = null;
+        Grid.SetColumn(modeSelection, column);
+        if (!animate || previous is null || !popupVisible || settings is not null ||
+            palette.HighContrast || width <= 0 || !new UISettings().AnimationsEnabled)
+            return;
+
+        var slide = new DoubleAnimation
+        {
+            From = from, To = 0, Duration = TimeSpan.FromMilliseconds(320),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            FillBehavior = FillBehavior.Stop,
+        };
+        Storyboard.SetTarget(slide, modeSelectionOffset);
+        Storyboard.SetTargetProperty(slide, "X");
+        modeSelectionMotion = new Storyboard { Children = { slide } };
+        modeSelectionMotion.Begin();
     }
 
     private void WireToggle(ToggleButton toggle, Func<bool, object> command, Func<bool>? fallback = null)
@@ -852,21 +1036,30 @@ internal sealed partial class RedlightWindow : Window
 
     private async Task<bool> WritePendingInputs()
     {
-        var batch = pending.ToArray();
-        pending.Clear();
-        foreach (var (key, command) in batch)
+        try { await inputDrain.WaitAsync(lifetime.Token); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return false; }
+        writes.Stop();
+        try
         {
-            var applied = await Send(command, readStatus: command is not LimitPreviewCommand);
-            if (key.StartsWith("limits-", StringComparison.Ordinal) && !pending.ContainsKey(key))
-                editedLimits.Remove(key[7..]);
-            if (!applied)
-                return false;
+            while (pending.Count > 0)
+            {
+                if (!await WriteFirstInput(deferDragStatus: false))
+                    return false;
+            }
+            return true;
         }
-        return true;
+        finally
+        {
+            inputDrain.Release();
+            if (pending.Count > 0)
+                ScheduleInputWrite();
+            else
+                ReconcileInputStatus();
+        }
     }
 
     private bool PauseChoiceHasFocus() =>
-        pauseOptions.FocusState != FocusState.Unfocused ||
+        pauseOptions.FocusState != FocusState.Unfocused || pauseUntilSunrise.FocusState != FocusState.Unfocused ||
         pauseLengths.Children.OfType<Button>().Any(chip => chip.FocusState != FocusState.Unfocused);
 
     private void SetPauseLengthsExpanded(bool expanded)
@@ -876,18 +1069,18 @@ internal sealed partial class RedlightWindow : Window
             pauseUntilSunrise.IsEnabled = Timestamp(status, "nextSunrise") > DateTimeOffset.Now;
             var help = pauseUntilSunrise.IsEnabled ? "Pause until sunrise" : "Sunrise is unavailable for the current location";
             AutomationProperties.SetHelpText(pauseUntilSunrise, help);
-            ToolTipService.SetToolTip(pauseUntilSunrise, help);
+            ToolTipService.SetToolTip(pauseSunriseHost, help);
         }
-        pauseLengths.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        EmberControls.SetDisclosureVisibility(pauseLengths, expanded && popupVisible,
+            expand: expanded);
+        pauseOptions.SetExpanded(expanded);
         pauseChevron.Glyph = expanded ? "\uE70E" : "\uE70D";
-        AutomationProperties.SetItemStatus(pauseOptions, expanded ? "Expanded" : "Collapsed");
     }
 
     private Button PauseLengthButton(string title, string label, int minutes)
     {
         var button = EmberControls.Button(palette, title, $"PauseFor-{minutes}", label);
-        button.Height = 22;
-        button.MinHeight = 0;
+        button.MinHeight = 24;
         button.MinWidth = 0;
         button.FontSize = 11.5;
         button.Padding = new Thickness(8, 0, 8, 0);
@@ -922,7 +1115,7 @@ internal sealed partial class RedlightWindow : Window
         controlsReturnFocus = returnFocus;
         ShowError(null);
         settings = new SettingsPage(palette, SendSettingsCommand, CloseSettings, () => Refresh(true), settingsDrafts,
-            displayKey, AppWindow.Id, NavigateSettings, SettleSettingsCapture);
+            displayKey, AppWindow.Id, NavigateSettings, SettleSettingsCapture, closeShell: CloseShell, beginExternalDialog: BeginExternalDialog);
         if (section is not null)
             settings.ShowSection(section, direct: true);
         if (connected)
@@ -1059,11 +1252,17 @@ internal sealed partial class RedlightWindow : Window
             ? value : null;
     private static string? ErrorMessage(JsonElement reply) => Text(Get(reply, "error"), "message") ?? Text(reply, "error");
 
-    private sealed record ModeSegment(ToggleButton Button, Grid View, Border Tile, TextBlock Label);
+    private sealed record ModeSegment(RadioButton Button, Grid View, TextBlock Label);
     private sealed record LimitPreviewCommand(string Channel, double? Value)
     {
         public string Command => "limitPreview";
     }
 
-    private sealed record LevelCommand(string command, double value, bool slider);
+    private sealed record LevelCommand(string command, double value, bool slider, bool includeStatus = true);
+
+    private sealed record LimitCommand(string Channel, double Min, double Max,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] bool? Upper)
+    {
+        public string Command => "limits";
+    }
 }

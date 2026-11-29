@@ -17,13 +17,14 @@ internal static class CliEmergencyReset
         if (!EmergencyGammaReset.IsLocalDesktopAvailable())
             return Failed("Active displays are unavailable. Run this command from the unlocked local Windows desktop.");
 
-        return WithDesktopWriter(ProductProfile.EmergencyResetMutex, ProductProfile.DesktopOwnerMutex,
+        using var writer = DesktopWriterLock.Open();
+        return WithDesktopWriter(ProductProfile.EmergencyResetMutex, writer.TryAcquire, writer.Release,
             ProductProfile.EmergencyStopEvent, OwnerTimeout, () =>
             {
                 var gamma = hdrOnly ? null : EmergencyGammaReset.Prepare();
                 bool hadHdr = HdrProfileRecovery.HasRecoveryData;
                 return () => Combine(gamma?.Run(), HdrProfileRecovery.Restore(), hadHdr);
-            }, stopRunningOwner: !hdrOnly);
+            }, stopRunningOwner: !hdrOnly, terminateOwner: hdrOnly ? null : DesktopOwnerProcess.TryTerminate);
     }
 
     internal static EmergencyGammaResult Combine(EmergencyGammaResult? gamma, HdrProfileRecoveryResult hdr, bool hadHdr)
@@ -51,22 +52,31 @@ internal static class CliEmergencyReset
     }
 
     internal static EmergencyGammaResult WithDesktopWriter(string requestName, string desktopName, string stopName,
-        TimeSpan timeout, Func<Func<EmergencyGammaResult>> prepare, bool stopRunningOwner = true)
+        TimeSpan timeout, Func<Func<EmergencyGammaResult>> prepare, bool stopRunningOwner = true,
+        Func<bool>? terminateOwner = null)
+    {
+        using var desktop = new Mutex(false, desktopName);
+        return WithDesktopWriter(requestName, wait => Take(desktop, wait), desktop.ReleaseMutex, stopName,
+            timeout, prepare, stopRunningOwner, terminateOwner);
+    }
+
+    private static EmergencyGammaResult WithDesktopWriter(string requestName, Func<TimeSpan, bool> takeDesktop,
+        Action releaseDesktop, string stopName, TimeSpan timeout, Func<Func<EmergencyGammaResult>> prepare,
+        bool stopRunningOwner, Func<bool>? terminateOwner)
     {
         using var request = new Mutex(false, requestName);
         if (!Take(request, TimeSpan.Zero))
             return Failed("Another emergency reset is already running.");
         try
         {
-            using var desktop = new Mutex(false, desktopName);
-            if (Take(desktop, TimeSpan.Zero))
+            if (takeDesktop(TimeSpan.Zero))
             {
                 try
                 {
                     var resetOffline = prepare();
                     return resetOffline();
                 }
-                finally { desktop.ReleaseMutex(); }
+                finally { releaseDesktop(); }
             }
 
             if (!stopRunningOwner)
@@ -79,8 +89,23 @@ internal static class CliEmergencyReset
             bool acquired = false;
             try
             {
-                acquired = Take(desktop, timeout);
-                return acquired ? reset() : Failed("The desktop owner did not finish shutting down before the timeout.");
+                acquired = takeDesktop(timeout);
+                if (!acquired)
+                {
+                    bool terminated = terminateOwner?.Invoke() == true;
+                    acquired = takeDesktop(terminated ? timeout : TimeSpan.Zero);
+                }
+                if (!acquired)
+                    return Failed("The desktop owner did not shut down. Run the reset from the Redlight installation and Windows account that own the desktop.");
+
+                var result = reset();
+                if (result.Error == "No display ramp reset was verified." &&
+                    result.Displays.All(display => display.Status is "ineligible" or "restored"))
+                {
+                    const string detail = "The host stopped. No active display was eligible for SDR gamma reset.";
+                    return result with { Error = null, Warning = result.Warning is { } warning ? $"{warning} {detail}" : detail };
+                }
+                return result;
             }
             finally
             {
@@ -88,7 +113,7 @@ internal static class CliEmergencyReset
                 finally
                 {
                     if (acquired)
-                        desktop.ReleaseMutex();
+                        releaseDesktop();
                 }
             }
         }

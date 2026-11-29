@@ -10,7 +10,10 @@ public sealed record ForegroundApplicationInfo(uint ProcessId, string? Executabl
 {
     public string? WindowClass { get; init; }
     public bool IsDesktopSurface => WindowClass is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
-        or "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland" or "Progman" or "WorkerW";
+        or "MultitaskingViewFrame" or "TaskListThumbnailWnd" or "XamlExplorerHostIslandWindow"
+        or "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland" or "Progman" or "WorkerW"
+        || Path.GetFileName(ExecutablePath)?.ToUpperInvariant() is
+            "STARTMENUEXPERIENCEHOST.EXE" or "SEARCHHOST.EXE" or "SEARCHAPP.EXE" or "SEARCHUI.EXE";
 }
 
 [SupportedOSPlatform("windows")]
@@ -29,7 +32,10 @@ public static class DesktopPresence
         NotificationState notification = idle >= PresencePolicy.AwayAfterIdle
             ? QueryNotificationState()
             : NotificationState.Unknown;
-        return PresencePolicy.Classify(false, idle, notification);
+        bool displayRequired = idle >= PresencePolicy.AwayAfterIdle
+            && CallNtPowerInformation(16, 0, 0, out uint executionState, sizeof(uint)) == 0
+            && (executionState & 2) != 0; // SystemExecutionState, ES_DISPLAY_REQUIRED
+        return PresencePolicy.Classify(false, idle, notification, displayRequired);
     }
 
     private static NotificationState QueryNotificationState()
@@ -107,7 +113,7 @@ public static class DesktopPresence
         string? windowClass = Native.GetClassName(handle, className, className.Capacity) != 0 ? className.ToString() : null;
         var foreground = Application(processId) ?? new ForegroundApplicationInfo(processId, null, null);
 
-        if (windowClass == "ApplicationFrameWindow")
+        if (windowClass == "ApplicationFrameWindow" && foreground.PackageFamilyName is null)
         {
             // Some packaged apps use an ApplicationFrameHost window with content in their own process.
             ForegroundApplicationInfo? packagedApp = null;
@@ -122,10 +128,13 @@ public static class DesktopPresence
                 packagedApp = candidate;
                 return false;
             }, 0);
-            foreground = packagedApp ?? foreground;
+            foreground = packagedApp ?? new ForegroundApplicationInfo(processId, null, null);
         }
         return foreground with { WindowClass = windowClass };
     }
+
+    [DllImport("powrprof")]
+    private static extern uint CallNtPowerInformation(uint level, nint input, uint inputLength, out uint output, uint outputLength);
 
     private static ForegroundApplicationInfo? Application(uint processId)
     {

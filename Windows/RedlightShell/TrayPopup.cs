@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.UI.Dispatching;
@@ -6,7 +5,9 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Redlight.Client;
+using global::Windows.UI.ViewManagement;
 using VirtualKey = global::Windows.System.VirtualKey;
 
 namespace RedlightShell;
@@ -14,9 +15,6 @@ namespace RedlightShell;
 internal sealed class TrayPopup : IDisposable
 {
     private const int PanelWidth = 300;
-    private const int ArrowDepth = 8;
-    private const int ArrowHalfWidth = 9;
-    private const int CornerRadius = 12;
     private const int WorkAreaInset = 5;
     private const uint PositionWithoutActivation = 0x0010;
     private const uint PreserveZOrder = 0x0004;
@@ -26,17 +24,18 @@ internal sealed class TrayPopup : IDisposable
     private const uint CaptionSystemMenuAndResize = 0x00cf0000;
     private const uint ToolWindow = 0x80;
     private const uint AppWindowAndFrameEdges = 0x00060301;
+    private readonly UISettings uiSettings = new();
     private readonly RedlightWindow panel;
     private readonly FrameworkElement root;
     private readonly nint hwnd;
     private readonly WindowProcedure windowProcedure;
-    private readonly MouseProcedure mouseProcedure;
-    private readonly DispatcherQueueTimer heightTimer;
-    private long heightStarted;
-    private double heightDelta;
-    private nint mouseHook;
+    private readonly DispatcherQueueTimer dismissTimer;
+    private PopupMouseObserver? mouseObserver;
+    private double minimumTransitionHeight;
+    private int externalDialogs;
+    private int identifiedHost;
+    private bool closing;
     private ScreenBounds? anchor;
-    private (TrayEdge Edge, int Width, int Height, int Center, uint Dpi)? outline;
     private bool activated;
     private bool layoutQueued;
     private bool trayPress;
@@ -57,17 +56,23 @@ internal sealed class TrayPopup : IDisposable
         panel.AppWindow.SetPresenter(presenter);
         panel.AppWindow.IsShownInSwitchers = false;
         windowProcedure = HandleWindowMessage;
-        mouseProcedure = HandleMouseMessage;
         SetWindowSubclass(hwnd, windowProcedure, 1, 0);
         ApplyNativeChrome();
+        panel.BeginExternalDialog = BeginExternalDialog;
+        panel.AppWindow.Closing += OnClosing;
         root.KeyDown += OnKeyDown;
         root.Loaded += OnLoaded;
         panel.PopupContent.SizeChanged += OnContentSizeChanged;
-        heightTimer = panel.DispatcherQueue.CreateTimer();
-        heightTimer.Interval = TimeSpan.FromMilliseconds(16);
-        heightTimer.Tick += (_, _) => UpdateLayout();
+        dismissTimer = panel.DispatcherQueue.CreateTimer();
+        dismissTimer.IsRepeating = false;
+        dismissTimer.Tick += (_, _) =>
+        {
+            trayPress = false;
+            DismissIfInactive();
+        };
         panel.PagerHeightChanging += StartHeightGlide;
         panel.PagerHeightSettled += FinishHeightGlide;
+        uiSettings.TextScaleFactorChanged += OnTextScaleFactorChanged;
     }
 
     public bool IsOpen { get; private set; }
@@ -76,15 +81,23 @@ internal sealed class TrayPopup : IDisposable
     {
         bool opening = !IsOpen;
         trayPress = false;
+        dismissTimer.Stop();
         if (opening)
         {
+            PopupTiming.Log.Milestone("ShowStarted");
+            if (PopupTiming.Log.IsEnabled())
+                CompositionTarget.Rendered += OnFirstFrame;
             IsOpen = true;
             anchor = TrayBounds();
             panel.SetPopupVisible(true);
             UpdateLayout();
-            // The hook sees button presses that don't change the foreground window.
-            // It only observes mouse buttons while the panel is visible.
-            mouseHook = SetWindowsHookEx(14, mouseProcedure, GetModuleHandle(null), 0);
+            var observer = new PopupMouseObserver();
+            mouseObserver = observer;
+            observer.Start((message, x, y, candidate) => panel.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (mouseObserver == observer)
+                    ObserveClick(message, new Point(x, y), candidate);
+            }));
         }
 
         if (activated)
@@ -97,13 +110,35 @@ internal sealed class TrayPopup : IDisposable
         // WinUI can restore non-client style bits during its initial activation.
         ApplyNativeChrome();
         SetForegroundWindow(hwnd);
+        ShellActivation.ReportPopupVisibility(hwnd, true);
         // Activation can reorder the HWND even when its bounds have not changed.
         SetWindowPos(hwnd, PopupOrder(), 0, 0, 0, 0, PositionWithoutActivation | 0x0203);
-
 
         if (opening && root.IsLoaded)
             FocusPanel();
         QueueLayout();
+        if (opening)
+            PopupTiming.Log.Milestone("ShowCompleted");
+    }
+
+    private void OnFirstFrame(object? sender, RenderedEventArgs args)
+    {
+        CompositionTarget.Rendered -= OnFirstFrame;
+        if (IsOpen)
+            PopupTiming.Log.Milestone("FirstFrame");
+    }
+
+    internal void OnHostIdentified(int pid)
+    {
+        if (identifiedHost == pid || !IsOpen || !ShellActivation.ReportPopupVisibility(hwnd, true))
+            return;
+
+        identifiedHost = pid;
+        if (anchor is null)
+        {
+            anchor = TrayBounds();
+            QueueLayout();
+        }
     }
 
     private void ApplyNativeChrome()
@@ -112,6 +147,10 @@ internal sealed class TrayPopup : IDisposable
         var extended = (uint)GetWindowLongPtr(hwnd, ExtendedStyle);
         var popup = PopupStyle(WindowStyle, style);
         var tool = PopupStyle(ExtendedStyle, extended);
+        int roundCorners = 2; // DWMWCP_ROUND
+        DwmSetWindowAttribute(hwnd, 33, ref roundCorners, sizeof(int)); // DWMWA_WINDOW_CORNER_PREFERENCE
+        var frame = new Margins(1, 1, 1, 1);
+        DwmExtendFrameIntoClientArea(hwnd, ref frame);
         if (popup == style && tool == extended)
             return;
 
@@ -131,32 +170,73 @@ internal sealed class TrayPopup : IDisposable
             return;
 
         IsOpen = false;
-        heightTimer.Stop();
+        CompositionTarget.Rendered -= OnFirstFrame;
+        minimumTransitionHeight = 0;
+        dismissTimer.Stop();
         trayPress = false;
-        StopMouseHook();
+        StopMouseObserver();
         panel.AppWindow.Hide();
+        ShellActivation.ReportPopupVisibility(hwnd, false);
         panel.SetPopupVisible(false);
+    }
+
+    internal void Close()
+    {
+        closing = true;
+        Hide();
+        panel.Close();
+    }
+
+    private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (closing)
+            return;
+
+        args.Cancel = true;
+        Hide();
+    }
+
+    internal IDisposable BeginExternalDialog()
+    {
+        externalDialogs++;
+        dismissTimer.Stop();
+        trayPress = false;
+        return new DialogScope(this);
+    }
+
+    private sealed class DialogScope(TrayPopup owner) : IDisposable
+    {
+        private bool disposed;
+
+        public void Dispose()
+        {
+            if (disposed)
+                return;
+            disposed = true;
+            if (--owner.externalDialogs == 0 && owner.IsOpen)
+                owner.CheckForegroundAfter(TimeSpan.FromMilliseconds(125));
+        }
     }
 
     public void Dispose()
     {
         IsOpen = false;
-        heightTimer.Stop();
+        dismissTimer.Stop();
+        panel.AppWindow.Closing -= OnClosing;
         panel.PagerHeightChanging -= StartHeightGlide;
         panel.PagerHeightSettled -= FinishHeightGlide;
-        StopMouseHook();
+        uiSettings.TextScaleFactorChanged -= OnTextScaleFactorChanged;
+        StopMouseObserver();
         RemoveWindowSubclass(hwnd, windowProcedure, 1);
         root.KeyDown -= OnKeyDown;
         root.Loaded -= OnLoaded;
         panel.PopupContent.SizeChanged -= OnContentSizeChanged;
     }
 
-    private void StopMouseHook()
+    private void StopMouseObserver()
     {
-        if (mouseHook == 0)
-            return;
-        UnhookWindowsHookEx(mouseHook);
-        mouseHook = 0;
+        mouseObserver?.Dispose();
+        mouseObserver = null;
     }
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs args)
@@ -189,17 +269,20 @@ internal sealed class TrayPopup : IDisposable
         if (!IsOpen || Math.Abs(delta) < 0.5)
             return;
 
-        heightDelta = delta;
-        heightStarted = Stopwatch.GetTimestamp();
-        heightTimer.Start();
+        // The pager animates its own composition clip. Keep both endpoints inside
+        // the native viewport until the compositor signals that the slide is done.
+        minimumTransitionHeight = Math.Max(0, delta);
         UpdateLayout();
     }
 
     private void FinishHeightGlide()
     {
-        heightTimer.Stop();
+        minimumTransitionHeight = 0;
         QueueLayout();
     }
+
+    private void OnTextScaleFactorChanged(UISettings sender, object args) =>
+        panel.DispatcherQueue.TryEnqueue(QueueLayout);
 
     private void QueueLayout()
     {
@@ -219,9 +302,7 @@ internal sealed class TrayPopup : IDisposable
 
     private void UpdateLayout()
     {
-        // Explorer can close the overflow panel as the popup takes focus. Keep the
-        // opening rectangle so the popup doesn't jump to the overflow chevron.
-        anchor ??= TrayBounds();
+        var tray = GetTaskbars();
         GetCursorPos(out var cursor);
         var point = anchor is { } icon ? new Point(icon.CenterX, icon.CenterY) : cursor;
         var monitor = MonitorFromPoint(point, 2); // MONITOR_DEFAULTTONEAREST
@@ -243,86 +324,34 @@ internal sealed class TrayPopup : IDisposable
             return;
 
         var screen = new ScreenBounds(info.Monitor.Left, info.Monitor.Top, info.Monitor.Right, info.Monitor.Bottom);
-        int arrow = anchor is null ? 0 : Pixels(ArrowDepth);
-        int halfArrow = Pixels(ArrowHalfWidth);
-        int radius = Pixels(CornerRadius);
+        var taskbar = tray.FirstOrDefault(window => MonitorFromWindow(window, 2) == monitor);
+        ScreenBounds? taskbarBounds = taskbar != 0 && GetWindowRect(taskbar, out var taskbarRect)
+            ? new ScreenBounds(taskbarRect.Left, taskbarRect.Top, taskbarRect.Right, taskbarRect.Bottom)
+            : null;
         int inset = Pixels(WorkAreaInset);
-        int available = Math.Max(1, work.Width - 2 * inset);
-        int width = Math.Min(Pixels(PanelWidth), available);
-        // A vertical taskbar consumes horizontal space for the arrow. Measure the
-        // actual content width even on an unusually narrow display or viewport.
-        var placement = TrayPopupPlacement.Fit(screen, work, anchor, width, work.Height,
-            arrow, radius, halfArrow, inset);
-        bool horizontal = placement.Edge is TrayEdge.Top or TrayEdge.Bottom;
-        var measureWidth = Math.Max(1, placement.Bounds.Width - (horizontal ? 0 : arrow)) / scale;
-        double contentHeight = panel.MeasurePopupContent(measureWidth);
-        if (heightTimer.IsRunning)
-        {
-            double progress = Stopwatch.GetElapsedTime(heightStarted) / PopupPager.Duration;
-            if (progress >= 1)
-                heightTimer.Stop();
-            else
-                contentHeight += heightDelta * (1 - PagerCurve.Ease(progress));
-        }
-        int height = Pixels(Math.Max(1, contentHeight));
-        placement = TrayPopupPlacement.Fit(screen, work, anchor, width, height,
-            arrow, radius, halfArrow, inset);
-
-        double margin = arrow / scale;
-        panel.SetPopupChrome(placement.Edge switch
-        {
-            TrayEdge.Top => new Thickness(0, margin, 0, 0),
-            TrayEdge.Bottom => new Thickness(0, 0, 0, margin),
-            TrayEdge.Left => new Thickness(margin, 0, 0, 0),
-            _ => new Thickness(0, 0, margin, 0),
-        });
+        int width = Math.Min(Pixels(PanelWidth * uiSettings.TextScaleFactor), Math.Max(1, work.Width - 2 * inset));
+        int height = Pixels(Math.Max(1, panel.MeasurePopupContent(width / scale) + minimumTransitionHeight));
+        var placement = TrayPopupPlacement.Fit(screen, work, anchor, taskbarBounds, width, height, inset);
         var bounds = placement.Bounds;
         if (GetWindowRect(hwnd, out var current) &&
             (current.Left != bounds.Left || current.Top != bounds.Top ||
              current.Right != bounds.Right || current.Bottom != bounds.Bottom))
             SetWindowPos(hwnd, 0, bounds.Left, bounds.Top, bounds.Width, bounds.Height,
                 PositionWithoutActivation | PreserveZOrder);
-
-        var shape = (placement.Edge, bounds.Width, bounds.Height, arrow == 0 ? -1 : placement.ArrowCenter, dpi);
-        if (outline != shape && UpdateRegion(placement, arrow, radius, halfArrow))
-            outline = shape;
     }
 
-    private bool UpdateRegion(TrayPopupPlacement placement, int depth, int radius, int halfWidth)
+    private static List<nint> GetTaskbars()
     {
-        int width = placement.Bounds.Width;
-        int height = placement.Bounds.Height;
-        int center = placement.ArrowCenter;
-        nint body = CreateRoundRectRgn(
-            placement.Edge == TrayEdge.Left ? depth : 0,
-            placement.Edge == TrayEdge.Top ? depth : 0,
-            width - (placement.Edge == TrayEdge.Right ? depth : 0) + 1,
-            height - (placement.Edge == TrayEdge.Bottom ? depth : 0) + 1,
-            radius * 2, radius * 2);
-        if (body == 0)
-            return false;
-
-        if (depth > 0)
+        var taskbars = new List<nint>();
+        var name = new StringBuilder(128);
+        EnumWindows((candidate, _) =>
         {
-            Point[] points = placement.Edge switch
-            {
-                TrayEdge.Top => [new(center, 0), new(center - halfWidth, depth + 1), new(center + halfWidth, depth + 1)],
-                TrayEdge.Bottom => [new(center, height), new(center - halfWidth, height - depth - 1), new(center + halfWidth, height - depth - 1)],
-                TrayEdge.Left => [new(0, center), new(depth + 1, center - halfWidth), new(depth + 1, center + halfWidth)],
-                _ => [new(width, center), new(width - depth - 1, center - halfWidth), new(width - depth - 1, center + halfWidth)],
-            };
-            var triangle = CreatePolygonRgn(points, points.Length, 1);
-            if (triangle != 0)
-            {
-                CombineRgn(body, body, triangle, 2); // RGN_OR
-                DeleteObject(triangle);
-            }
-        }
-
-        if (SetWindowRgn(hwnd, body, true) != 0)
-            return true; // The system takes ownership of the region on success.
-        DeleteObject(body);
-        return false;
+            if (GetClassName(candidate, name, name.Capacity) > 0 &&
+                name.ToString() is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" && IsExplorerWindow(candidate))
+                taskbars.Add(candidate);
+            return true;
+        }, 0);
+        return taskbars;
     }
 
     // A topmost app may cover the tray's work area. Place the popup ahead of that
@@ -358,6 +387,16 @@ internal sealed class TrayPopup : IDisposable
         const uint DisplayChange = 0x007e;
         const uint SettingChange = 0x001a;
         const uint DpiChanged = 0x02e0;
+        const uint SystemKeyDown = 0x0104;
+        const int AltWasDown = 1 << 29;
+
+        // The frameless presenter can omit WS_SYSMENU, which normally handles Alt+F4.
+        if (IsOpen && message == SystemKeyDown && wParam == (nuint)VirtualKey.F4 &&
+            ((long)lParam & AltWasDown) != 0)
+        {
+            Hide();
+            return 0;
+        }
 
         var result = DefSubclassProc(window, message, wParam, lParam);
         if (message == StyleChanging && (int)wParam is WindowStyle or ExtendedStyle)
@@ -386,47 +425,69 @@ internal sealed class TrayPopup : IDisposable
 
         if (message is DpiChanged or DisplayChange or SettingChange)
             QueueLayout();
-        if (message == Activate && (wParam & 0xffff) == 0 && !trayPress)
-            panel.DispatcherQueue.TryEnqueue(() =>
-            {
-                if (IsOpen && !trayPress && !IsPanelWindow(GetForegroundWindow()))
-                    Hide();
-            });
+        if (message == Activate && (wParam & 0xffff) == 0 && externalDialogs == 0 && !trayPress)
+            CheckForegroundAfter(TimeSpan.FromMilliseconds(125));
         return result;
     }
 
-    private nint HandleMouseMessage(int code, nuint message, nint data)
+    private void CheckForegroundAfter(TimeSpan delay)
+    {
+        dismissTimer.Stop();
+        dismissTimer.Interval = delay;
+        dismissTimer.Start();
+    }
+
+    private void DismissIfInactive()
+    {
+        if (IsOpen && externalDialogs == 0 && !IsPanelWindow(GetForegroundWindow()))
+            Hide();
+    }
+
+    private void ObserveClick(nuint message, Point point, nint candidate)
     {
         const nuint LeftDown = 0x0201;
         const nuint LeftUp = 0x0202;
-        const nuint RightDown = 0x0204;
-        const nuint MiddleDown = 0x0207;
-        const nuint ExtraButtonDown = 0x020b;
-        if (code >= 0 && IsOpen && message is LeftDown or LeftUp or RightDown or MiddleDown or ExtraButtonDown)
+        if (!IsOpen || externalDialogs != 0)
+            return;
+
+        if (message == LeftUp)
         {
-            // MSLLHOOKSTRUCT starts with the pointer in physical screen coordinates.
-            var point = Marshal.PtrToStructure<Point>(data);
-            bool insideIcon = anchor?.Contains(point.X, point.Y) == true;
-            if (message == LeftDown && insideIcon)
-            {
-                // Explorer may deactivate the panel before sending its tray click.
-                // Keep it visible until the host's toggle request consumes the press.
-                trayPress = true;
-            }
-            else if (message != LeftUp || trayPress && !insideIcon)
-            {
-                trayPress = false;
-                if (!IsPanelWindow(WindowFromPoint(point)))
-                    panel.DispatcherQueue.TryEnqueue(Hide);
-            }
+            if (trayPress)
+                CheckForegroundAfter(TimeSpan.FromMilliseconds(400));
+            return;
         }
-        return CallNextHookEx(0, code, message, data);
+
+        // The current bounds can differ from the opening anchor after an
+        // overflow flyout closes or Explorer reflows the notification icons.
+        if (message == LeftDown && IsExplorerWindow(candidate) &&
+            TrayBounds()?.Contains(point.X, point.Y) == true)
+        {
+            trayPress = true;
+            CheckForegroundAfter(TimeSpan.FromSeconds(2));
+            return;
+        }
+
+        trayPress = false;
+        if (!IsPanelWindow(candidate))
+            Hide();
     }
 
-    private static bool IsPanelWindow(nint candidate)
+    private static bool IsExplorerWindow(nint candidate)
     {
         if (candidate == 0)
             return false;
+        GetWindowThreadProcessId(GetShellWindow(), out var shellProcess);
+        GetWindowThreadProcessId(candidate, out var candidateProcess);
+        return shellProcess != 0 && candidateProcess == shellProcess;
+    }
+
+    private bool IsPanelWindow(nint candidate)
+    {
+        if (candidate == 0)
+            return false;
+        const uint rootOwner = 3; // GA_ROOTOWNER
+        if (GetAncestor(candidate, rootOwner) == hwnd)
+            return true;
         GetWindowThreadProcessId(candidate, out var process);
         // Native WinUI menu and combo-box flyouts can own their own HWNDs.
         return process == Environment.ProcessId;
@@ -450,11 +511,9 @@ internal sealed class TrayPopup : IDisposable
     private struct MonitorInfo { public uint Size; public Rect Monitor, Work; public uint Flags; }
 
     private delegate nint WindowProcedure(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data);
-    private delegate nint MouseProcedure(int code, nuint message, nint data);
     [DllImport("comctl32.dll")] private static extern bool SetWindowSubclass(nint hwnd, WindowProcedure callback, nuint id, nuint data);
     [DllImport("comctl32.dll")] private static extern bool RemoveWindowSubclass(nint hwnd, WindowProcedure callback, nuint id);
     [DllImport("comctl32.dll")] private static extern nint DefSubclassProc(nint hwnd, uint message, nuint wParam, nint lParam);
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern nint GetModuleHandle(string? name);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern nint GetWindowLongPtr(nint hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtr(nint hwnd, int index, nint value);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
@@ -462,18 +521,16 @@ internal sealed class TrayPopup : IDisposable
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd, out uint process);
-    [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern nint GetShellWindow();
+    [DllImport("user32.dll")] private static extern nint GetAncestor(nint hwnd, uint flags);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint hwnd, uint flags);
     [DllImport("user32.dll")] private static extern nint MonitorFromPoint(Point point, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint SetWindowsHookEx(int id, MouseProcedure callback, nint module, uint thread);
-    [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(nint hook);
-    [DllImport("user32.dll")] private static extern nint CallNextHookEx(nint hook, int code, nuint message, nint data);
-    [DllImport("user32.dll")] private static extern int SetWindowRgn(nint hwnd, nint region, bool redraw);
-    [DllImport("gdi32.dll")] private static extern nint CreateRoundRectRgn(int left, int top, int right, int bottom, int ellipseWidth, int ellipseHeight);
-    [DllImport("gdi32.dll")] private static extern nint CreatePolygonRgn(Point[] points, int count, int fill);
-    [DllImport("gdi32.dll")] private static extern int CombineRgn(nint destination, nint first, nint second, int mode);
-    [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint value);
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct Margins(int Left, int Right, int Top, int Bottom);
+
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(nint hwnd, uint attribute, ref int value, int size);
+    [DllImport("dwmapi.dll")] private static extern int DwmExtendFrameIntoClientArea(nint hwnd, ref Margins margins);
 }

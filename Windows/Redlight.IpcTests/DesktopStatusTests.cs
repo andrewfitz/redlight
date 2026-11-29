@@ -108,6 +108,7 @@ internal static class DesktopStatusTests
         var reply = new CommandReply(true, snapshot);
         var baseline = JsonSerializer.SerializeToNode(reply, CommandReply.JsonOptions)!.AsObject();
         var status = baseline["status"]!.AsObject();
+        status["hostProcessId"] = Environment.ProcessId;
         status["hotkeys"] = JsonSerializer.SerializeToNode(new[] { binding }, DesktopStatusResponse.ShortcutJsonOptions);
         status["hotkeyFailures"] = new JsonArray();
         status["outputReports"] = new JsonArray();

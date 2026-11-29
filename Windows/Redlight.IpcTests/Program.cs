@@ -23,6 +23,21 @@ AssertThrows<ArgumentException>(() => CommandLine.Parse(["saturation", "NaN"]));
 AssertThrows<ArgumentException>(() => CommandLine.Parse(["pause", "1441"]));
 AssertThrows<ArgumentException>(() => CommandLine.Parse(["location", "180", "0"]));
 
+using (var status = JsonDocument.Parse("""
+    {"running":true,"locationSource":"manual","latitude":41.2,"longitude":-87.4,
+     "effectiveLocation":{"latitude":41.2},"foregroundAppId":"Private.exe","foregroundProcessId":42,
+     "hostProcessId":43,"activeApp":{"bundleID":"Private.exe"},"currentApp":{},"appRules":[{}],
+     "statusLine":"Private.exe: pause"}
+    """))
+{
+    using var output = new MemoryStream();
+    using (var writer = new Utf8JsonWriter(output))
+        CliStatus.WriteRedacted(writer, status.RootElement);
+    using var redacted = JsonDocument.Parse(output.ToArray());
+    using var expected = JsonDocument.Parse("""{"running":true,"locationSource":"manual"}""");
+    Assert(JsonElement.DeepEquals(redacted.RootElement, expected.RootElement), "CLI status exposed private fields.");
+}
+
 await CliDiagnosticsTests.RunAsync();
 
 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
@@ -45,6 +60,8 @@ var pipeServer = new PipeServer(pipeName, request =>
 {
     var text = Encoding.UTF8.GetString(request.Span);
     Interlocked.Increment(ref count);
+    if (text == "slow")
+        Thread.Sleep(TimeSpan.FromMilliseconds(3200));
     return new(request.ToArray(), text == "quit" ? () => quitReplyReceived.TrySetResult() : null);
 });
 var listening = pipeServer.RunAsync(stop.Token);
@@ -70,15 +87,29 @@ using (var oversized = await Connect())
     await oversized.WriteAsync(new byte[] { 0 }, token);
 }
 
+Assert(await Exchange("slow") == "slow", "Handler execution consumed the reply deadline.");
 Assert(await Exchange("quit") == "quit", "Quit payload was lost on close.");
 await quitReplyReceived.Task.WaitAsync(token);
-Assert(Volatile.Read(ref count) == 13, "Malformed or incomplete frames reached the command handler.");
+Assert(Volatile.Read(ref count) == 14, "Malformed or incomplete frames reached the command handler.");
 stop.Cancel();
 await listening.WaitAsync(token);
 await DesktopStatusTests.RunAsync(token);
 
 if (OperatingSystem.IsWindows())
 {
+    var occupiedName = "RL.Occupied." + Guid.NewGuid().ToString("N");
+    using (var occupied = new NamedPipeServerStream(occupiedName, PipeDirection.InOut, 4,
+        PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
+    {
+        var duplicate = new PipeServer(occupiedName, _ => throw new InvalidOperationException("Unexpected request."));
+        try
+        {
+            await duplicate.RunAsync(token).WaitAsync(TimeSpan.FromSeconds(2), token);
+            throw new InvalidOperationException("The command server joined an existing named pipe.");
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException) { }
+    }
+
     string isolated = Path.Combine(Path.GetTempPath(), "Redlight.IpcTests." + Guid.NewGuid().ToString("N"));
     Environment.SetEnvironmentVariable(ProductProfile.DirectoryVariable, isolated);
     var client = new RedlightClient();

@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Input;
 using Windows.System;
 using Windows.UI.Core;
+using Redlight.Services;
 
 namespace RedlightShell;
 
@@ -88,7 +89,7 @@ internal sealed partial class SettingsPage
             var options = new StackPanel { Spacing = 8 };
             var editor = new Expander
             {
-                Header = caption,
+                Header = new TextBlock { Text = caption, TextWrapping = TextWrapping.Wrap },
                 Content = options,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
@@ -101,20 +102,28 @@ internal sealed partial class SettingsPage
             var savedFields = ShortcutFieldIds(id);
             var checkboxes = ShortcutModifiers.Select((modifier, index) =>
                 DraftCheckBox(modifier.Name, savedFields[index + 1], (modifiers & modifier.Flag) != 0)).ToArray();
-            var modifierRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
-            foreach (var check in checkboxes)
+            var modifierRow = new Grid { ColumnSpacing = 4 };
+            modifierRow.ColumnDefinitions.Add(new ColumnDefinition());
+            modifierRow.ColumnDefinitions.Add(new ColumnDefinition());
+            for (var index = 0; index < checkboxes.Length; index++)
             {
+                if (index % 2 == 0)
+                    modifierRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var check = checkboxes[index];
                 check.MinWidth = 0;
-                modifierRow.Children.Add(check);
+                Grid.SetRow(check, index / 2);
+                EmberControls.Column(modifierRow, check, index % 2);
             }
             options.Children.Add(modifierRow);
 
             var keyIndex = Array.FindIndex(ShortcutKeys, choice => choice.Code == key);
-            var keyChoice = Choice("Key", savedFields[0], ShortcutKeys.Select(choice => choice.Name).ToArray(), keyIndex, draft: true);
+            var keyNames = ShortcutKeys.Select(choice => HotkeyBinding.LocalizedKeyName((uint)choice.Code) ?? choice.Name).ToArray();
+            var keyChoice = Choice("Key", savedFields[0], keyNames, keyIndex, draft: true);
             options.Children.Add(keyChoice);
 
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            actions.Children.Add(CommandButton("Assign", $"Hotkey-{id}-assign", () =>
+            var assign = EmberControls.Button(palette, "Assign", $"Hotkey-{id}-assign", $"Assign shortcut for {label}");
+            assign.Click += async (_, _) =>
             {
                 var flags = 0;
                 for (var index = 0; index < checkboxes.Length; index++)
@@ -124,14 +133,11 @@ internal sealed partial class SettingsPage
                 }
 
                 int keyCode = keyChoice.SelectedIndex < 0 ? 0 : ShortcutKeys[keyChoice.SelectedIndex].Code;
-                if (!ValidShortcut(flags, keyCode))
-                {
-                    Report("Choose a key with Ctrl, Alt, or Windows. F13 through F19 can be used alone.");
-                    return null;
-                }
-
-                return new { command = "setHotkey", action = id, modifiers = flags, virtualKey = keyCode };
-            }, $"Assign shortcut for {label}", savedFields));
+                assign.IsEnabled = false;
+                try { await AssignShortcut(id, flags, keyCode, savedFields); }
+                finally { assign.IsEnabled = true; }
+            };
+            actions.Children.Add(assign);
             if (key != 0)
                 actions.Children.Add(CommandButton("Clear", $"Hotkey-{id}-clear",
                     () => new { command = "setHotkey", action = id }, $"Clear shortcut for {label}", savedFields));
@@ -175,7 +181,7 @@ internal sealed partial class SettingsPage
             bool finishing = false;
             KeyEventHandler? keyHandler = null;
 
-            async Task Finish(object? assignment = null)
+            async Task Finish(Func<Task>? assignment = null)
             {
                 if (finishing)
                     return;
@@ -190,7 +196,7 @@ internal sealed partial class SettingsPage
                 try
                 {
                     if (assignment is not null)
-                        await Execute(assignment, savedFields);
+                        await assignment();
                 }
                 finally
                 {
@@ -227,16 +233,11 @@ internal sealed partial class SettingsPage
                 }
                 if (flags == 0 && key is VirtualKey.Delete or VirtualKey.Back)
                 {
-                    await Finish(new { command = "setHotkey", action });
+                    await Finish(() => Execute(new { command = "setHotkey", action }, savedFields));
                     return;
                 }
-                int code = (int)key;
-                if (!ValidShortcut(flags, code))
-                {
-                    Report("Use Ctrl, Alt, or Windows with a key. F13 through F19 can be used alone.");
-                    return;
-                }
-                await Finish(new { command = "setHotkey", action, modifiers = flags, virtualKey = code });
+                if (ValidateShortcut(action, flags, (int)key))
+                    await Finish(() => AssignShortcut(action, flags, (int)key, savedFields));
             }
 
             finishRecording = () => Finish();
@@ -257,15 +258,40 @@ internal sealed partial class SettingsPage
     private static bool Down(VirtualKey key) =>
         (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
 
-    private static bool ValidShortcut(int modifiers, int key) =>
-        key is >= 0x7c and <= 0x82 ||
-        (modifiers & 11) != 0 && key is >= 8 and <= 254 and not (0x10 or 0x11 or 0x12 or 0x5b or 0x5c or 0x7b or >= 0xa0 and <= 0xa5);
+    private bool ValidateShortcut(string action, int modifiers, int key)
+    {
+        var binding = new HotkeyBinding(Enum.Parse<DesktopAction>(action), (HotkeyModifiers)modifiers, (uint)key);
+        if (binding.ValidationError() is { } error)
+        {
+            Report(error);
+            return false;
+        }
+        return true;
+    }
+
+    private async Task AssignShortcut(string action, int modifiers, int key, string[] savedFields)
+    {
+        if (!ValidateShortcut(action, modifiers, key))
+            return;
+
+        var previous = Items(status, "hotkeys").FirstOrDefault(binding =>
+            !string.Equals(Value(binding, "action"), action, StringComparison.OrdinalIgnoreCase)
+            && Number(binding, "modifiers") == modifiers && Number(binding, "virtualKey") == key);
+        var previousAction = Value(previous, "action");
+        if (await Execute(new { command = "setHotkey", action, modifiers, virtualKey = key }, savedFields)
+            && previousAction is not null && section == "shortcuts")
+        {
+            var label = ShortcutActions.FirstOrDefault(option =>
+                option.Id.Equals(previousAction, StringComparison.OrdinalIgnoreCase)).Label ?? previousAction;
+            Report($"Shortcut moved from {label}.", InfoBarSeverity.Informational);
+        }
+    }
 
     private static string DescribeShortcut(int modifiers, int key)
     {
         var pieces = ShortcutModifiers.Where(modifier => (modifiers & modifier.Flag) != 0)
             .Select(modifier => modifier.Name).ToList();
-        var name = ShortcutKeys.FirstOrDefault(choice => choice.Code == key).Name;
+        var name = HotkeyBinding.LocalizedKeyName((uint)key) ?? ShortcutKeys.FirstOrDefault(choice => choice.Code == key).Name;
         pieces.Add(name ?? $"Key 0x{key.ToString("X", CultureInfo.InvariantCulture)}");
         return string.Join(" + ", pieces);
     }

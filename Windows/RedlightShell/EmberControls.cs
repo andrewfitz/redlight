@@ -1,10 +1,15 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
+using Windows.UI.ViewManagement;
 using Windows.UI;
 
 namespace RedlightShell;
@@ -24,6 +29,8 @@ internal sealed class EmberPalette
     public SolidColorBrush SwitchInk { get; } = new();
     public SolidColorBrush QuietSlider { get; } = new();
     public SolidColorBrush Text { get; } = new();
+    public SolidColorBrush Disabled { get; } = new();
+    public SolidColorBrush ControlOutline { get; } = new();
     public SolidColorBrush Muted { get; } = new();
     public SolidColorBrush Line { get; } = new();
     public SolidColorBrush Warning { get; } = new();
@@ -72,6 +79,8 @@ internal sealed class EmberPalette
             Raised.Color = Background.Color;
             Text.Color = SystemColor(8); // COLOR_WINDOWTEXT
             Muted.Color = Text.Color;
+            Disabled.Color = SystemColor(17); // COLOR_GRAYTEXT
+            ControlOutline.Color = Text.Color;
             Line.Color = Text.Color;
             Warning.Color = Text.Color;
             Accent.Color = SystemColor(13); // COLOR_HIGHLIGHT
@@ -101,7 +110,9 @@ internal sealed class EmberPalette
         Raised.Color = dark ? Blend(Background.Color, wash, 0.17) : Rgb(255, 255, 255);
         Text.Color = dark ? Rgb(248, 242, 236) : Rgb(35, 31, 28);
         Muted.Color = Blend(Background.Color, Text.Color, dark ? 0.68 : 0.78);
-        Tertiary.Color = Blend(Background.Color, Text.Color, dark ? 0.52 : 0.64);
+        Tertiary.Color = Blend(Background.Color, Text.Color, dark ? 0.56 : 0.68);
+        Disabled.Color = Tertiary.Color;
+        ControlOutline.Color = Microsoft.UI.Colors.Transparent;
         Line.Color = Blend(Surface.Color, wash, dark ? 0.06 : 0.07);
         Warning.Color = dark ? Rgb(248, 190, 82) : Rgb(150, 86, 18);
         SetAccent(color);
@@ -268,14 +279,80 @@ internal static class EmberControls
     {
         button.Background = background ?? palette.Surface;
         button.Foreground = palette.Text;
-        button.BorderThickness = new Thickness(0);
+        button.BorderThickness = new Thickness(1);
+        button.BorderBrush = palette.ControlOutline;
         button.CornerRadius = new CornerRadius(10);
         button.Padding = new Thickness(9, 3, 9, 3);
         button.FontFamily = Rounded;
         button.FontSize = 13;
         button.MinHeight = 28;
+        var prefix = button is ToggleButton and not RadioButton ? "ToggleButton" :
+            button is RadioButton ? "RadioButton" : "Button";
+        foreach (var state in new[] { "PointerOver", "Pressed", "Disabled" })
+        {
+            bool disabled = state == "Disabled";
+            button.Resources[$"{prefix}Background{state}"] = disabled ? button.Background :
+                state == "Pressed" ? palette.Strong : palette.Raised;
+            button.Resources[$"{prefix}Foreground{state}"] = disabled ? palette.Disabled : palette.Text;
+            button.Resources[$"{prefix}BorderBrush{state}"] = palette.ControlOutline;
+            if (button is ToggleButton and not RadioButton)
+            {
+                button.Resources[$"{prefix}BackgroundChecked{state}"] = disabled ? palette.Surface : palette.ActionFill;
+                button.Resources[$"{prefix}ForegroundChecked{state}"] = disabled ? palette.Disabled : palette.ActionInk;
+                button.Resources[$"{prefix}BorderBrushChecked{state}"] = palette.ControlOutline;
+            }
+        }
         AutomationProperties.SetAutomationId(button, id);
         AutomationProperties.SetName(button, name);
+    }
+
+    public static bool SetLiveText(TextBlock label, string text)
+    {
+        if (label.Text == text)
+            return false;
+        label.Text = text;
+        return true;
+    }
+
+    public static void RaiseLiveRegion(TextBlock label, bool changed = true)
+    {
+        if (changed && label.IsLoaded)
+            FrameworkElementAutomationPeer.CreatePeerForElement(label)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+    }
+
+    public static void SetDisclosureVisibility(FrameworkElement content, bool animate, bool expand)
+    {
+        bool wasVisible = content.Visibility == Visibility.Visible;
+        content.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+        if (!animate || !expand || wasVisible || !content.IsLoaded || !new UISettings().AnimationsEnabled)
+            return;
+
+        var visual = ElementCompositionPreview.GetElementVisual(content);
+        var compositor = visual.Compositor;
+        var previous = visual.Clip;
+        // A second expansion can start before the first reveal finishes.
+        if (previous is InsetClip)
+            return;
+        var clip = compositor.CreateInsetClip();
+        var progress = compositor.CreatePropertySet();
+        progress.InsertScalar("Fraction", 0);
+        var inset = compositor.CreateExpressionAnimation("element.Size.Y * (1 - state.Fraction)");
+        inset.SetReferenceParameter("element", visual);
+        inset.SetReferenceParameter("state", progress);
+        clip.StartAnimation("BottomInset", inset);
+        visual.Clip = clip;
+        var reveal = compositor.CreateScalarKeyFrameAnimation();
+        reveal.Duration = TimeSpan.FromMilliseconds(280);
+        reveal.InsertKeyFrame(1, 1, compositor.CreateCubicBezierEasingFunction(new Vector2(.2f, .9f), new Vector2(.25f, 1)));
+        var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+        batch.Completed += (_, _) =>
+        {
+            if (visual.Clip == clip)
+                visual.Clip = previous;
+            clip.StopAnimation("BottomInset");
+        };
+        progress.StartAnimation("Fraction", reveal);
+        batch.End();
     }
 
     public static FontIcon Symbol(string glyph, Brush brush, double size)
@@ -293,6 +370,35 @@ internal static class EmberControls
 
     public static void Heading(TextBlock text, AutomationHeadingLevel level) =>
         AutomationProperties.SetHeadingLevel(text, level);
+}
+
+internal sealed class EmberDisclosureButton(Action<bool> change) : Button
+{
+    private bool expanded;
+
+    internal void SetExpanded(bool value)
+    {
+        if (expanded == value)
+            return;
+        var previous = State;
+        expanded = value;
+        FrameworkElementAutomationPeer.FromElement(this)?.RaisePropertyChangedEvent(
+            ExpandCollapsePatternIdentifiers.ExpandCollapseStateProperty, previous, State);
+    }
+
+    private ExpandCollapseState State => expanded ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed;
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this, change);
+
+    private sealed class Peer(EmberDisclosureButton button, Action<bool> change)
+        : ButtonAutomationPeer(button), IExpandCollapseProvider
+    {
+        public ExpandCollapseState ExpandCollapseState => button.State;
+        public void Expand() { if (button.IsEnabled && !button.expanded) change(true); }
+        public void Collapse() { if (button.IsEnabled && button.expanded) change(false); }
+        protected override object GetPatternCore(PatternInterface pattern) =>
+            pattern == PatternInterface.ExpandCollapse ? this : base.GetPatternCore(pattern);
+    }
 }
 
 internal sealed class EmberToggle : Grid
@@ -314,7 +420,8 @@ internal sealed class EmberToggle : Grid
         };
         EmberControls.Style(Input, palette, id, name, transparent);
         Input.Padding = new Thickness(0);
-        Input.MinWidth = Math.Round(height * 5 / 3);
+        var pillWidth = Math.Round(height * 5 / 3);
+        Input.MinWidth = Math.Max(24, pillWidth);
         var knobSize = height - 4;
         knob = new Border
         {
@@ -323,7 +430,7 @@ internal sealed class EmberToggle : Grid
         };
         pill = new Border
         {
-            Width = Input.MinWidth, Height = height, CornerRadius = new CornerRadius(height / 2), Child = knob,
+            Width = pillWidth, Height = height, CornerRadius = new CornerRadius(height / 2), Child = knob,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             IsHitTestVisible = false,
         };
@@ -343,11 +450,13 @@ internal sealed class EmberToggle : Grid
         pill.Background = on ? palette.Accent : palette.Strong;
         onKnob.Color = palette.HighContrast ? palette.AccentInk.Color : EmberPalette.BestInk(palette.Accent.Color);
         knob.Background = on ? onKnob : palette.SwitchInk;
-        var focused = Input.FocusState == FocusState.Keyboard;
-        var needsEdge = on && !palette.IsDark && EmberPalette.Contrast(palette.Accent.Color, palette.Background.Color) < 1.3;
-        pill.BorderBrush = focused || palette.HighContrast ? palette.Text : palette.Band;
+        var focused = Input.FocusState is FocusState.Keyboard or FocusState.Programmatic;
+        var needsEdge = on && EmberPalette.Contrast(palette.Accent.Color, palette.Strong.Color) < 3;
+        pill.BorderBrush = !Input.IsEnabled && palette.HighContrast ? palette.Disabled : palette.Text;
+        if (!Input.IsEnabled && palette.HighContrast)
+            knob.Background = palette.Disabled;
         pill.BorderThickness = new Thickness(focused ? 2 : palette.HighContrast || needsEdge ? 1 : 0);
         knob.HorizontalAlignment = on ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-        pill.Opacity = Input.IsEnabled ? 1 : 0.5;
+        pill.Opacity = Input.IsEnabled || palette.HighContrast ? 1 : 0.5;
     }
 }

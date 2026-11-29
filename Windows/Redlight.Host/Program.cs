@@ -1,25 +1,32 @@
 using System.Diagnostics;
+using System.Security.Principal;
 using Redlight.Client;
 using Redlight.Host;
 
-if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100) || !Environment.UserInteractive)
-    return 2;
+if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100))
+    return StartupFailure(ProductProfile.UnsupportedWindowsExitCode, "Redlight requires Windows 11 version 24H2 or later.");
 
 using var process = Process.GetCurrentProcess();
-if (process.SessionId == 0)
-    return 2;
+if (!Environment.UserInteractive || process.SessionId == 0)
+    return StartupFailure(ProductProfile.NonInteractiveExitCode, "Redlight requires an interactive Windows desktop.");
+
+using (var identity = WindowsIdentity.GetCurrent())
+{
+    if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+        return StartupFailure(ProductProfile.ElevatedExitCode, "Start Redlight without administrator privileges.");
+}
 
 try
 {
-    // Identify a simultaneous launch of the same profile separately from a
-    // different profile trying to acquire the desktop-wide display writer.
+    // A retiring host can stop accepting commands before it finishes restoring displays.
     using var profile = new Mutex(false, ProductProfile.ProfileOwnerMutex);
-    if (!TryAcquire(profile))
+    if (!TryAcquireProfile(profile))
         return 0;
     try
     {
-        using var desktop = new Mutex(false, ProductProfile.DesktopOwnerMutex);
-        if (!TryAcquire(desktop))
+        HostLog.Install(ProductProfile.SettingsDirectory);
+        using var desktop = DesktopWriterLock.Open();
+        if (!desktop.TryAcquire(TimeSpan.Zero))
             return ProductProfile.DesktopAlreadyOwnedExitCode;
         try
         {
@@ -27,29 +34,42 @@ try
             if (emergencyStop.WaitOne(0))
                 return 0;
 
+            using var owner = DesktopOwnerProcess.Register();
             using var host = new DesktopHost(ProductProfile.SettingsDirectory);
             host.RunAsync(emergencyStop).GetAwaiter().GetResult();
             return 0;
         }
-        finally { desktop.ReleaseMutex(); }
+        finally { desktop.Release(); }
     }
     finally { profile.ReleaseMutex(); }
 }
 catch (Exception error)
 {
-    try
-    {
-        Directory.CreateDirectory(ProductProfile.SettingsDirectory);
-        File.WriteAllText(Path.Combine(ProductProfile.SettingsDirectory, "host-error.log"), error.ToString());
-    }
-    catch (Exception loggingError) when (loggingError is IOException or UnauthorizedAccessException or InvalidOperationException)
-    {
-        Trace.TraceError(error.ToString());
-    }
+    Trace.TraceError(error.ToString());
     return 2;
 }
-static bool TryAcquire(Mutex mutex)
+
+static int StartupFailure(int exitCode, string message)
 {
-    try { return mutex.WaitOne(0); }
+    Console.Error.WriteLine(message);
+    return exitCode;
+}
+
+static bool TryAcquireProfile(Mutex mutex)
+{
+    var deadline = Environment.TickCount64 + 8000;
+    do
+    {
+        if (TryAcquire(mutex, TimeSpan.FromMilliseconds(50)))
+            return true;
+        if (RedlightClient.CommandEndpointExists())
+            return false;
+    } while (Environment.TickCount64 < deadline);
+    return false;
+}
+
+static bool TryAcquire(Mutex mutex, TimeSpan timeout)
+{
+    try { return mutex.WaitOne(timeout); }
     catch (AbandonedMutexException) { return true; }
 }

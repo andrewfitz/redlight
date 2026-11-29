@@ -11,60 +11,59 @@ internal readonly record struct ScreenBounds(int Left, int Top, int Right, int B
     public bool Contains(int x, int y) => x >= Left && x < Right && y >= Top && y < Bottom;
 }
 
-internal readonly record struct TrayPopupPlacement(ScreenBounds Bounds, TrayEdge Edge, int ArrowCenter)
+internal readonly record struct TrayPopupPlacement(ScreenBounds Bounds, TrayEdge Edge)
 {
     public static TrayPopupPlacement Fit(ScreenBounds monitor, ScreenBounds work, ScreenBounds? anchor,
-        int width, int height, int arrow, int radius, int halfArrow, int inset)
+        ScreenBounds? taskbar, int width, int height, int inset)
     {
         inset = Math.Min(inset, Math.Max(0, (Math.Min(work.Width, work.Height) - 1) / 2));
-        // A reserved taskbar identifies the edge even when the icon sits in Explorer's overflow flyout.
-        var edge = work.Bottom < monitor.Bottom ? TrayEdge.Bottom :
+        var icon = anchor is { } candidate &&
+            (taskbar is not { } bar || bar.Contains(candidate.CenterX, candidate.CenterY))
+            ? anchor : null;
+        var edge = icon is { } docked ? NearestEdge(monitor, docked) :
+            taskbar is { } taskbarBounds ? TaskbarEdge(taskbarBounds, monitor) :
+            work.Bottom < monitor.Bottom ? TrayEdge.Bottom :
             work.Top > monitor.Top ? TrayEdge.Top :
             work.Right < monitor.Right ? TrayEdge.Right :
-            work.Left > monitor.Left ? TrayEdge.Left :
-            anchor is ScreenBounds icon ? NearestEdge(monitor, icon) : TrayEdge.Bottom;
-        var target = anchor ?? new ScreenBounds(work.Right - inset, work.Bottom - inset,
-            work.Right - inset, work.Bottom - inset);
-        var horizontal = edge is TrayEdge.Top or TrayEdge.Bottom;
+            work.Left > monitor.Left ? TrayEdge.Left : TrayEdge.Bottom;
+
         var startX = work.Left + inset;
         var endX = work.Right - inset;
         var startY = work.Top + inset;
         var endY = work.Bottom - inset;
-        switch (edge)
+        if (icon is { } target)
         {
-            case TrayEdge.Top: startY = Math.Max(startY, target.Bottom); break;
-            case TrayEdge.Bottom: endY = Math.Min(endY, target.Top); break;
-            case TrayEdge.Left: startX = Math.Max(startX, target.Right); break;
-            case TrayEdge.Right: endX = Math.Min(endX, target.Left); break;
+            // The icon can be inside the work area when the taskbar auto-hides.
+            switch (edge)
+            {
+                case TrayEdge.Top when target.Bottom < endY: startY = Math.Max(startY, target.Bottom); break;
+                case TrayEdge.Bottom when target.Top > startY: endY = Math.Min(endY, target.Top); break;
+                case TrayEdge.Left when target.Right < endX: startX = Math.Max(startX, target.Right); break;
+                case TrayEdge.Right when target.Left > startX: endX = Math.Min(endX, target.Left); break;
+            }
         }
 
-        // An edge can differ from the overflow flyout's location. Use the entire work area
-        // rather than creating an unusable one-pixel window if that leaves no useful space.
-        if (endX - startX < Math.Min(width / 2, work.Width - 2 * inset))
-            (startX, endX) = (work.Left + inset, work.Right - inset);
-        if (endY - startY < Math.Min(height / 3, work.Height - 2 * inset))
-            (startY, endY) = (work.Top + inset, work.Bottom - inset);
-        width = Math.Max(1, Math.Min(width + (horizontal ? 0 : arrow), endX - startX));
-        height = Math.Max(1, Math.Min(height + (horizontal ? arrow : 0), endY - startY));
+        width = Math.Clamp(width, 1, endX - startX);
+        height = Math.Clamp(height, 1, endY - startY);
         int x = edge switch
         {
             TrayEdge.Left => startX,
             TrayEdge.Right => endX - width,
-            _ => Math.Clamp(target.CenterX - width / 2, startX, endX - width),
+            _ => Math.Clamp(icon?.CenterX - width / 2 ?? endX - width, startX, endX - width),
         };
         int y = edge switch
         {
             TrayEdge.Top => startY,
             TrayEdge.Bottom => endY - height,
-            _ => Math.Clamp(target.CenterY - height / 2, startY, endY - height),
+            _ => Math.Clamp(icon?.CenterY - height / 2 ?? endY - height, startY, endY - height),
         };
-
-        int span = horizontal ? width : height;
-        int cornerClearance = Math.Min(radius + halfArrow, span / 2);
-        int center = horizontal ? target.CenterX - x : target.CenterY - y;
-        return new(new(x, y, x + width, y + height), edge,
-            Math.Clamp(center, cornerClearance, span - cornerClearance));
+        return new(new(x, y, x + width, y + height), edge);
     }
+
+    private static TrayEdge TaskbarEdge(ScreenBounds taskbar, ScreenBounds monitor) =>
+        taskbar.Width >= taskbar.Height
+            ? taskbar.CenterY < monitor.CenterY ? TrayEdge.Top : TrayEdge.Bottom
+            : taskbar.CenterX < monitor.CenterX ? TrayEdge.Left : TrayEdge.Right;
 
     private static TrayEdge NearestEdge(ScreenBounds monitor, ScreenBounds icon)
     {

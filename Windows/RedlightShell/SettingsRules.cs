@@ -51,15 +51,18 @@ internal sealed partial class SettingsPage
                 browse.IsEnabled = false;
                 try
                 {
-                    var picker = new FileOpenPicker();
-                    WinRT.Interop.InitializeWithWindow.Initialize(picker, Microsoft.UI.Win32Interop.GetWindowFromWindowId(windowId));
-                    picker.FileTypeFilter.Add(".exe");
-                    if (await picker.PickSingleFileAsync() is { } file)
+                    await RunExternalDialog(async () =>
                     {
-                        identity.Text = string.IsNullOrWhiteSpace(file.Path) ? file.Name : file.Path;
-                        displayName.Text = System.IO.Path.GetFileNameWithoutExtension(file.Name);
-                        kind.Focus(FocusState.Programmatic);
-                    }
+                        var picker = new FileOpenPicker();
+                        WinRT.Interop.InitializeWithWindow.Initialize(picker, Microsoft.UI.Win32Interop.GetWindowFromWindowId(windowId));
+                        picker.FileTypeFilter.Add(".exe");
+                        if (await picker.PickSingleFileAsync() is { } file)
+                        {
+                            identity.Text = string.IsNullOrWhiteSpace(file.Path) ? file.Name : file.Path;
+                            displayName.Text = System.IO.Path.GetFileNameWithoutExtension(file.Name);
+                            kind.Focus(FocusState.Programmatic);
+                        }
+                    });
                 }
                 catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
                 {

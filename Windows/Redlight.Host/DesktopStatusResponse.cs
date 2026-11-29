@@ -9,7 +9,7 @@ using Redlight.Updates;
 
 namespace Redlight.Host;
 
-internal sealed record OutputPreferences(bool PreferSdrGamma = false, bool AllowDesktopColorTransform = false,
+internal sealed record OutputPreferences(bool PreferSdrGamma = true, bool AllowDesktopColorTransform = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] bool? UseMonitorCompositor = null,
     bool ExcludeCompositorFromCapture = false);
 
@@ -29,6 +29,7 @@ internal static class DesktopStatusResponse
     {
         internal HostStatus(ProductStatus status) : base(status) { }
 
+        public int HostProcessId => Environment.ProcessId;
         public WindowsUpdateState? Updates { get; init; }
         public required IReadOnlyList<HotkeyBinding> Hotkeys { get; init; }
         public required IReadOnlyList<HotkeyRegistrationFailure> HotkeyFailures { get; init; }

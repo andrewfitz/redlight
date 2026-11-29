@@ -13,6 +13,7 @@ internal sealed partial class SettingsPage
     private static UpdateResult? lastCheck;
     private static UpdateResult? availableRelease;
     private static bool checking;
+    private bool quitting;
     private JsonElement UpdateStatusSnapshot => Field(status, "updates");
 
     public static bool HasUpdate(JsonElement snapshot)
@@ -28,6 +29,10 @@ internal sealed partial class SettingsPage
     private void AddAutomaticUpdates(StackPanel general)
     {
         var updates = UpdateStatusSnapshot;
+        if (Truth(updates, "canCheckAutomatically"))
+            AddDividedRow(general, Switch("Check for updates automatically", "CheckAutomatically",
+                Truth(updates, "checkAutomatically"), on => new { command = "checkAutomatically", value = on }));
+
         bool eligible = Truth(updates, "canInstallOnQuit");
         var toggle = SwitchControl("Update automatically", "AutomaticUpdates", eligible && Truth(updates, "automatic"),
             on => new { command = "automaticUpdates", value = on });
@@ -56,26 +61,62 @@ internal sealed partial class SettingsPage
         MakePill(check);
         var about = ActionButton("About", "Settings-about", () => ShowSection("about"), "About Redlight");
         MakePill(about);
-        var quit = CommandButton("Quit", "QuitRedlight", () => new { command = "quit" }, "Quit Redlight");
+        var quit = EmberControls.Button(palette, quitting ? "Quitting…" : "Quit", "QuitRedlight",
+            quitting ? "Quitting Redlight" : "Quit Redlight");
+        quit.IsEnabled = !quitting;
+        quit.Click += async (_, _) =>
+        {
+            if (!Connected)
+            {
+                closeShell?.Invoke();
+                return;
+            }
+
+            quitting = true;
+            quit.IsEnabled = false;
+            quit.Content = "Quitting…";
+            AutomationProperties.SetName(quit, "Quitting Redlight");
+            if (await Execute(new { command = "quit" }))
+                return;
+            quitting = false;
+            if (!Connected)
+                closeShell?.Invoke();
+            InvalidateDrafts();
+            Render();
+        };
         MakePill(quit);
-        var open = EmberControls.Button(palette, "Open release page", "OpenUpdateRelease");
+        var open = EmberControls.Button(palette, "Read full release notes on GitHub", "OpenUpdateRelease");
         open.Visibility = Visibility.Collapsed;
+        var notes = Body("");
+        notes.MaxLines = 8;
+        notes.TextTrimming = TextTrimming.CharacterEllipsis;
+        AutomationProperties.SetAutomationId(notes, "UpdateReleaseNotes");
         var updates = UpdateStatusSnapshot;
         bool managed = updates.ValueKind == JsonValueKind.Object;
         var staged = Value(updates, "stagedVersion");
         var version = Value(updates, "availableVersion");
         var hostRelease = version is not null && Uri.TryCreate(Value(updates, "releasePage"), UriKind.Absolute, out var page)
-            ? new UpdateResult(UpdateStatus.Available, Value(updates, "currentVersion") ?? "", version, page, "") : null;
+            ? new UpdateResult(UpdateStatus.Available, Value(updates, "currentVersion") ?? "", version, page, "")
+            {
+                ReleaseNotes = Value(updates, "releaseNotes")
+            }
+            : null;
         void Refresh()
         {
             var busy = managed ? Truth(updates, "checking") : checking;
+            var available = managed ? version is not null || staged is not null : availableRelease is not null;
+            check.Content = available ? "Update available" : "Check for updates";
+            AutomationProperties.SetName(check, (string)check.Content);
             check.IsEnabled = !busy;
-            resultMessage.Text = busy ? "Checking for updates…" :
+            var message = busy ? "Checking for updates…" :
                 managed ? Value(updates, "message") ?? "" : lastCheck?.Message ?? "";
-            if (!busy && staged is not null && Truth(updates, "automatic"))
-                resultMessage.Text = $"Version {staged} is ready. Redlight will install it when you quit.";
-            resultMessage.Visibility = resultMessage.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            open.Visibility = (managed ? hostRelease : availableRelease) is null ? Visibility.Collapsed : Visibility.Visible;
+            var changed = EmberControls.SetLiveText(resultMessage, message);
+            resultMessage.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            EmberControls.RaiseLiveRegion(resultMessage, changed && message.Length > 0);
+            var release = managed ? hostRelease : availableRelease;
+            notes.Text = release?.ReleaseNotes ?? "";
+            notes.Visibility = notes.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            open.Visibility = release is null ? Visibility.Collapsed : Visibility.Visible;
         }
         Refresh();
         check.Loaded += (_, _) =>
@@ -86,6 +127,12 @@ internal sealed partial class SettingsPage
         check.Unloaded += (_, _) => UpdateCheckChanged -= Refresh;
         check.Click += async (_, _) =>
         {
+            if ((managed ? hostRelease : availableRelease) is not null)
+            {
+                OpenRelease();
+                return;
+            }
+
             if (managed)
             {
                 check.IsEnabled = false;
@@ -113,7 +160,7 @@ internal sealed partial class SettingsPage
                 UpdateCheckChanged?.Invoke();
             }
         };
-        open.Click += (_, _) =>
+        void OpenRelease()
         {
             if ((managed ? hostRelease : availableRelease) is not { } result)
                 return;
@@ -123,21 +170,23 @@ internal sealed partial class SettingsPage
             {
                 Report("Windows could not open the Redlight release page.");
             }
-        };
+        }
+        open.Click += (_, _) => OpenRelease();
         var bar = new Grid { ColumnSpacing = 6 };
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.ColumnDefinitions.Add(new ColumnDefinition());
         EmberControls.Column(bar, check, 0);
         EmberControls.Column(bar, about, 1);
-        if (Connected)
-        {
-            quit.HorizontalAlignment = HorizontalAlignment.Right;
-            EmberControls.Column(bar, quit, 2);
-        }
+        quit.HorizontalAlignment = HorizontalAlignment.Right;
+        EmberControls.Column(bar, quit, 2);
 
         Children.Add(bar);
         Children.Add(resultMessage);
+        Children.Add(notes);
         Children.Add(open);
+        if (Truth(updates, "canInstallNow"))
+            Children.Add(CommandButton($"Install version {staged} and restart", "InstallUpdate",
+                () => new { command = "installUpdate" }));
     }
 }

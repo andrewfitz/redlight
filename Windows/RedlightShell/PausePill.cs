@@ -2,6 +2,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.Foundation;
 using Windows.UI.ViewManagement;
@@ -10,13 +12,17 @@ namespace RedlightShell;
 
 internal sealed class PausePill : Grid
 {
-    private const double IdleWidth = 46;
+    private const double IdleWidth = 48;
     private readonly Button main;
     private readonly Button options;
     private readonly UIElement bars;
     private readonly FontIcon play;
-    private readonly PeekEyes eyes;
     private readonly TextBlock count;
+    private readonly TextBlock previousCount;
+    private readonly Grid countViewport;
+    private readonly TranslateTransform countOffset = new();
+    private readonly TranslateTransform previousCountOffset = new();
+    private Storyboard? rolling;
     private readonly UISettings system = new();
     private readonly DispatcherTimer clock = new();
     private Storyboard? resizing;
@@ -35,24 +41,38 @@ internal sealed class PausePill : Grid
         this.options = options;
         this.bars = bars;
         Width = IdleWidth;
-        Height = 26;
+        MinHeight = 26;
         Background = palette.Surface;
         CornerRadius = new CornerRadius(13);
         ColumnDefinitions.Add(new ColumnDefinition());
         ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        eyes = new PeekEyes(palette) { Opacity = 0 };
         play = EmberControls.Symbol("\uE768", palette.Accent, 9);
         play.Opacity = 0;
-        var glyph = new Grid { Width = 13.5, Children = { bars, play, eyes } };
+        var glyph = new Grid { Width = 13.5, Children = { bars, play } };
         AutomationProperties.SetAccessibilityView(glyph, AccessibilityView.Raw);
         count = EmberControls.PopoverLabel("", palette.Text, 11.5, true);
-        count.Opacity = 0;
+        count.RenderTransform = countOffset;
+        previousCount = EmberControls.PopoverLabel("", palette.Text, 11.5, true);
+        previousCount.RenderTransform = previousCountOffset;
+        previousCount.Opacity = 0;
+        Typography.SetNumeralAlignment(count, FontNumeralAlignment.Tabular);
+        Typography.SetNumeralAlignment(previousCount, FontNumeralAlignment.Tabular);
+        // The outgoing text must not contribute to the pill's desired width.
+        var overlay = new Canvas { IsHitTestVisible = false, Children = { previousCount } };
+        var clip = new RectangleGeometry();
+        countViewport = new Grid { Opacity = 0, Clip = clip, Children = { count, overlay } };
+        countViewport.SizeChanged += (_, args) => clip.Rect = new Rect(0, 0, args.NewSize.Width, args.NewSize.Height);
+        AutomationProperties.SetAccessibilityView(countViewport, AccessibilityView.Raw);
         AutomationProperties.SetAccessibilityView(count, AccessibilityView.Raw);
+        AutomationProperties.SetAccessibilityView(previousCount, AccessibilityView.Raw);
+        main.Height = double.NaN;
+        main.MinHeight = 26;
+        main.MinWidth = 24;
         main.HorizontalAlignment = HorizontalAlignment.Stretch;
         main.HorizontalContentAlignment = HorizontalAlignment.Left;
         main.Padding = new Thickness(9, 0, 0, 0);
-        main.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { glyph, count } };
+        main.Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, Children = { glyph, countViewport } };
         EmberControls.Column(this, main, 0);
         EmberControls.Column(this, options, 1);
         clock.Tick += (_, _) => UpdateClock();
@@ -64,12 +84,12 @@ internal sealed class PausePill : Grid
         if (visible == active)
             return;
         visible = active;
-        eyes.SetLooking(active && looking);
         if (active && Paused)
             UpdateClock();
         if (!active)
         {
             clock.Stop();
+            StopRoll();
             resizing?.Stop();
             resizing = null;
         }
@@ -90,13 +110,10 @@ internal sealed class PausePill : Grid
         ScalarTransition? Fade() => motion ? new() { Duration = TimeSpan.FromMilliseconds(220) } : null;
         bars.OpacityTransition = Fade();
         play.OpacityTransition = Fade();
-        eyes.OpacityTransition = Fade();
-        count.OpacityTransition = Fade();
-        bars.Opacity = Paused || looking ? 0 : 1;
+        countViewport.OpacityTransition = Fade();
+        bars.Opacity = Paused ? 0 : 1;
         play.Opacity = Paused ? 1 : 0;
-        eyes.Opacity = looking ? 1 : 0;
-        count.Opacity = Paused ? 1 : 0;
-        eyes.SetLooking(visible && looking);
+        countViewport.Opacity = Paused ? 1 : 0;
         options.Visibility = Paused ? Visibility.Collapsed : Visibility.Visible;
         main.CornerRadius = Paused ? new CornerRadius(13) : new CornerRadius(13, 0, 0, 13);
         AutomationProperties.SetName(main, Paused ? "Resume Redlight" : "Pause Redlight for 30 minutes");
@@ -108,6 +125,7 @@ internal sealed class PausePill : Grid
         {
             shownMinutes = 0;
             clock.Stop();
+            StopRoll();
             Resize(IdleWidth, motion && wasPaused);
             AutomationProperties.SetItemStatus(main, looking ? "Peeking" : "");
             ToolTipService.SetToolTip(main, "Pause Redlight for 30 minutes");
@@ -122,9 +140,13 @@ internal sealed class PausePill : Grid
         var countdown = PauseCountdown.From(until - DateTimeOffset.Now);
         if (countdown.Minutes != shownMinutes)
         {
+            bool roll = shownMinutes > countdown.Minutes && visible && IsLoaded && system.AnimationsEnabled;
             shownMinutes = countdown.Minutes;
             AutomationProperties.SetItemStatus(main, $"Paused, {countdown.Spoken} left");
             ToolTipService.SetToolTip(main, $"Resume Redlight ({countdown.Long} left)");
+            StopRoll();
+            if (roll && count.Text != countdown.Compact)
+                RollCount();
             count.Text = countdown.Compact;
             count.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             // Leading inset + glyph + label gap + measured countdown + trailing inset.
@@ -136,6 +158,43 @@ internal sealed class PausePill : Grid
             clock.Interval = delay + TimeSpan.FromMilliseconds(10);
             clock.Start();
         }
+    }
+
+    private void RollCount()
+    {
+        previousCount.Text = count.Text;
+        double travel = Math.Max(1, count.ActualHeight);
+        var duration = TimeSpan.FromMilliseconds(500);
+        DoubleAnimation Animate(DependencyObject target, string property, double from, double to)
+        {
+            var animation = new DoubleAnimation
+            {
+                From = from, To = to, Duration = duration,
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut },
+                FillBehavior = FillBehavior.Stop,
+            };
+            Storyboard.SetTarget(animation, target);
+            Storyboard.SetTargetProperty(animation, property);
+            return animation;
+        }
+
+        rolling = new Storyboard
+        {
+            Children =
+            {
+                Animate(countOffset, "Y", travel, 0),
+                Animate(previousCountOffset, "Y", 0, -travel),
+                Animate(count, "Opacity", 0, 1),
+                Animate(previousCount, "Opacity", 1, 0),
+            },
+        };
+        rolling.Begin();
+    }
+
+    private void StopRoll()
+    {
+        rolling?.Stop();
+        rolling = null;
     }
 
     private void Resize(double width, bool animate)

@@ -215,5 +215,12 @@ public static class CommandLine
         double.TryParse(input, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) &&
         double.IsFinite(value) && value >= min && value <= max
             ? value
-            : throw new ArgumentException($"Invalid number '{input}'. Expected a finite value from {min:g} to {max:g}.");
+            : throw new ArgumentException($"Invalid number '{input}'. {RangeDescription(min, max)}");
+
+    private static string RangeDescription(double min, double max) => (min, max) switch
+    {
+        (double.Epsilon, double.MaxValue) => "Expected a finite value greater than zero.",
+        (double.Epsilon, _) => FormattableString.Invariant($"Expected a value greater than zero and at most {max:g}."),
+        _ => FormattableString.Invariant($"Expected a finite value from {min:g} to {max:g}.")
+    };
 }

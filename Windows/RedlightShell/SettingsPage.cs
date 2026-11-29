@@ -21,6 +21,9 @@ internal sealed partial class SettingsPage : StackPanel
     private readonly Microsoft.UI.WindowId? owner;
     private readonly Action<bool, Action> navigate;
     private readonly Action? settleNavigation;
+    private readonly Action? closeShell;
+    private readonly Func<IDisposable>? beginExternalDialog;
+    private bool externalDialogOpen;
     private JsonElement status;
     private string section = "";
     private bool openedFromControls;
@@ -33,13 +36,15 @@ internal sealed partial class SettingsPage : StackPanel
     private readonly Dictionary<string, Expander> expanders = [];
     private bool restoringChoices;
     private string? message;
+    private InfoBarSeverity messageSeverity;
     private InfoBar? error;
     private TextBlock? foregroundLabel;
     private Button? useForeground;
 
     public SettingsPage(EmberPalette palette, Func<object, Func<bool>?, Task<string?>> send, Action back,
         Func<Task> reconnect, Dictionary<SettingsDraftKey, object> drafts, string? displayKey = null,
-        Microsoft.UI.WindowId? owner = null, Action<bool, Action>? navigate = null, Action? settleNavigation = null)
+        Microsoft.UI.WindowId? owner = null, Action<bool, Action>? navigate = null, Action? settleNavigation = null,
+        Action? closeShell = null, Func<IDisposable>? beginExternalDialog = null)
     {
         this.palette = palette;
         this.send = send;
@@ -50,6 +55,22 @@ internal sealed partial class SettingsPage : StackPanel
         this.owner = owner;
         this.navigate = navigate ?? ((_, change) => change());
         this.settleNavigation = settleNavigation;
+        this.closeShell = closeShell;
+        this.beginExternalDialog = beginExternalDialog;
+        if (displayKey is null && ShellPreferences.LoadScheduleDrafts() is { IsCompletedSuccessfully: false } loadDrafts)
+        {
+            async void OnLoaded(object sender, RoutedEventArgs args)
+            {
+                Loaded -= OnLoaded;
+                await loadDrafts;
+                if (IsLoaded && section.Length == 0)
+                {
+                    InvalidateDrafts();
+                    Render();
+                }
+            }
+            Loaded += OnLoaded;
+        }
         Spacing = 12;
         Render();
     }
@@ -67,7 +88,7 @@ internal sealed partial class SettingsPage : StackPanel
 
     public void ShowSection(string key, bool direct = false)
     {
-        if (section == key)
+        if (externalDialogOpen || section == key)
             return;
 
         var goingBack = key.Length == 0;
@@ -92,6 +113,10 @@ internal sealed partial class SettingsPage : StackPanel
 
     private void Render(bool moveFocus = false, int navigation = 0)
     {
+        if (externalDialogOpen)
+            return;
+
+
         var display = displayKey is null ? default
             : Items(status, "displays").FirstOrDefault(item => Value(item, "key") == displayKey);
         var view = displayKey is not null
@@ -101,17 +126,18 @@ internal sealed partial class SettingsPage : StackPanel
                 + Fingerprint(status, "capabilities")
             : section switch
             {
-                "location" => Fingerprint(status, "latitude", "longitude", "effectiveLocation", "locationSource", "deviceLocationEnabled"),
+                "location" => Fingerprint(status, "latitude", "longitude", "effectiveLocation", "locationSource",
+                    "deviceLocationEnabled", "deviceLocationCached"),
                 "rules" => string.Join("\n", Items(status, "appRules").Select(item => Fingerprint(item, "bundleID", "name", "rule")))
                     + Fingerprint(status, "capabilities"),
                 "presets" => Fingerprint(status, "presets", "activePreset"),
                 "shortcuts" => Fingerprint(status, "hotkeys", "hotkeyFailures", "hotkeyError"),
-                "diagnostics" => Fingerprint(status, "outputError", "settingsError", "capabilities", "displays",
+                "diagnostics" => Fingerprint(status, "outputError", "autoError", "settingsError", "capabilities", "displays",
                     "outputPreferences", "outputReports", "outputPreferenceError", "hotkeyError", "trayError", "saturationEnabled")
                     + Fingerprint(Field(status, "saturation"), "set"),
                 "about" => Fingerprint(status, "version", "canUpdate"),
-                _ => Fingerprint(status, "bedtime", "wake", "learning", "login", "latitude", "longitude",
-                    "effectiveLocation", "locationSource", "deviceLocationEnabled", "updates", "kelvinSource"),
+                _ => Fingerprint(status, "bedtime", "wake", "effectiveWake", "learning", "login", "latitude", "longitude",
+                    "effectiveLocation", "locationSource", "deviceLocationEnabled", "deviceLocationCached", "updates", "kelvinSource"),
             };
         var key = $"{section}:{status.ValueKind}:{view}";
         if (lastView == key)
@@ -151,14 +177,16 @@ internal sealed partial class SettingsPage : StackPanel
         backButton.Background = Transparent;
         backButton.Foreground = palette.Muted;
         backButton.Padding = new Thickness(0);
-        backButton.MinHeight = 20;
+        backButton.MinHeight = 24;
+        backButton.MinWidth = 24;
         backButton.HorizontalAlignment = HorizontalAlignment.Left;
         AutomationProperties.SetHelpText(backButton,
             section == "" || openedFromControls ? "Back to controls" : "Back to settings");
         var heading = EmberControls.Label(title, palette.Text, 14, true);
         heading.HorizontalAlignment = HorizontalAlignment.Center;
         heading.TextAlignment = TextAlignment.Center;
-        heading.TextTrimming = TextTrimming.CharacterEllipsis;
+        heading.TextWrapping = TextWrapping.Wrap;
+        ToolTipService.SetToolTip(heading, title);
         heading.Margin = new Thickness(50, 0, 50, 0);
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
         headingRow.Children.Add(heading);
@@ -167,7 +195,7 @@ internal sealed partial class SettingsPage : StackPanel
 
         error = new InfoBar
         {
-            Severity = InfoBarSeverity.Warning,
+            Severity = messageSeverity,
             IsClosable = false,
             IsOpen = message is not null,
             Message = message ?? "",
@@ -236,6 +264,21 @@ internal sealed partial class SettingsPage : StackPanel
         }
     }
 
+    private async Task RunExternalDialog(Func<Task> show)
+    {
+        externalDialogOpen = true;
+        try
+        {
+            using var dialog = beginExternalDialog?.Invoke();
+            await show();
+        }
+        finally
+        {
+            externalDialogOpen = false;
+            Render();
+        }
+    }
+
     private string? FocusedControlId()
     {
         var focused = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
@@ -262,6 +305,9 @@ internal sealed partial class SettingsPage : StackPanel
 
     private void NavigateBack()
     {
+        if (externalDialogOpen)
+            return;
+
         settleNavigation?.Invoke();
         if (section == "" || openedFromControls)
             back();
@@ -289,8 +335,8 @@ internal sealed partial class SettingsPage : StackPanel
         var units = Card("Units", compact: true);
         var calibrated = Body(Value(status, "kelvinSource") switch
         {
-            "icc" => "Calibrated to your display's color profile",
-            "dxgi" => "Estimated from the color primaries reported by your display",
+            "icc" => "Requested color estimated from your display profile",
+            "dxgi" => "Requested color estimated from your display's reported primaries",
             _ => "Kelvin is unavailable for the current display",
         });
         calibrated.FontSize = 11;
@@ -298,7 +344,7 @@ internal sealed partial class SettingsPage : StackPanel
         calibrated.Visibility = ShellPreferences.UseKelvin ? Visibility.Visible : Visibility.Collapsed;
         var unitsSegments = new SettingsSegments(palette, "TemperatureUnits", [("%", "Percent"), ("K", "Kelvin")],
             ShellPreferences.UseKelvin ? 1 : 0, 14) { Width = 64 };
-        ToolTipService.SetToolTip(unitsSegments, "Show color temperature as a percentage or in Kelvin.");
+        ToolTipService.SetToolTip(unitsSegments, "Show requested color as a percentage or a Kelvin estimate.");
         unitsSegments.Selected += index =>
         {
             try
@@ -324,6 +370,8 @@ internal sealed partial class SettingsPage : StackPanel
             {
                 general.Children.Add(Switch("Launch at login", "LaunchAtLogin", Truth(login, "enabled"),
                     on => new { command = "login", value = on }));
+                if (Truth(login, "pathMismatch"))
+                    general.Children.Add(Body("Startup points to another copy of Redlight."));
                 if (Truth(login, "requiresApproval"))
                     AddDividedRow(general, Link("Approval needed · Open Startup Apps", "StartupApps", "ms-settings:startupapps"));
             }
@@ -334,7 +382,7 @@ internal sealed partial class SettingsPage : StackPanel
         AddUpdateControls();
 
         // These editors expose Windows settings and commands that also remain available from the CLI.
-        var windows = Card("Windows", compact: true);
+        var windows = Card("More settings", compact: true);
         if (Connected)
         {
             ActionLink(windows, "App rules", "rules");
@@ -366,6 +414,8 @@ internal sealed partial class SettingsPage : StackPanel
         group.Children.Add(new Border
         {
             Background = palette.Surface,
+            BorderBrush = palette.ControlOutline,
+            BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(12, compact ? verticalPadding : 8, 12, compact ? verticalPadding : 8),
             Child = panel,
@@ -422,15 +472,15 @@ internal sealed partial class SettingsPage : StackPanel
 
     private void MakeChip(Button button, bool prominent = false)
     {
-        button.MinHeight = 22;
+        button.MinHeight = 24;
         button.Padding = new Thickness(7, 1, 7, 1);
         button.CornerRadius = new CornerRadius(7);
         button.VerticalAlignment = VerticalAlignment.Center;
         button.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
         if (prominent)
         {
-            button.Background = palette.Accent;
-            button.Foreground = palette.AccentInk;
+            button.Background = palette.ActionFill;
+            button.Foreground = palette.ActionInk;
         }
         else
             button.Background = palette.Raised;
@@ -508,7 +558,16 @@ internal sealed partial class SettingsPage : StackPanel
 
     private TextBox Input(string label, string id, string value = "", string placeholder = "")
     {
-        var input = new TextBox { Header = label, Text = value, PlaceholderText = placeholder };
+        var input = new TextBox
+        {
+            Header = label,
+            Text = value,
+            PlaceholderText = placeholder,
+            Background = palette.Trough,
+            Foreground = palette.Text,
+            BorderBrush = palette.Line,
+            CornerRadius = new CornerRadius(6),
+        };
         AutomationProperties.SetName(input, label);
         AutomationProperties.SetAutomationId(input, id);
         var key = DraftKey(id);
@@ -525,6 +584,10 @@ internal sealed partial class SettingsPage : StackPanel
         {
             Header = label,
             ItemsSource = values,
+            Background = palette.Trough,
+            Foreground = palette.Text,
+            BorderBrush = palette.Line,
+            CornerRadius = new CornerRadius(6),
             SelectedIndex = selected,
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
@@ -590,15 +653,21 @@ internal sealed partial class SettingsPage : StackPanel
         return failure is null;
     }
 
-    private void Report(string? text)
+    private void Report(string? text, InfoBarSeverity severity = InfoBarSeverity.Warning)
     {
         message = text;
+        messageSeverity = severity;
         if (error is null)
             return;
+        error.Severity = severity;
         error.Message = text ?? "";
         error.IsOpen = text is not null;
         if (text is not null)
+        {
             error.StartBringIntoView();
+            FrameworkElementAutomationPeer.CreatePeerForElement(error)?.RaiseNotificationEvent(
+                AutomationNotificationKind.Other, AutomationNotificationProcessing.ImportantMostRecent, text, "SettingsMessage");
+        }
     }
 
     private static JsonElement Field(JsonElement element, string name) =>

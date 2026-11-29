@@ -41,7 +41,7 @@ internal sealed class HotkeySettings(string directory)
     {
         var list = bindings.Deserialize<HotkeyBinding[]>(Options) ??
             throw new ArgumentException("Provide an array of shortcut bindings.");
-        Save(Validate(list), services);
+        Save(Validate(list, checkAssignments: true), services);
     }
 
     [SupportedOSPlatform("windows")]
@@ -54,6 +54,8 @@ internal sealed class HotkeySettings(string directory)
         {
             var binding = command.Deserialize<HotkeyBinding>(Options) ??
                 throw new ArgumentException("Provide a shortcut with an action, modifiers and a virtual key.");
+            if (!Bindings.Contains(binding))
+                ValidateAssignment(binding);
             list.RemoveAll(other => other.Modifiers == binding.Modifiers && other.VirtualKey == binding.VirtualKey);
             list.Add(binding);
         }
@@ -63,6 +65,8 @@ internal sealed class HotkeySettings(string directory)
     [SupportedOSPlatform("windows")]
     public void UseSuggested(NativeDesktopServices services)
     {
+        foreach (var binding in HotkeyBinding.Suggested)
+            ValidateAssignment(binding);
         var bindings = Bindings.Where(binding => !HotkeyBinding.Suggested.Any(suggested =>
             suggested.Action == binding.Action ||
             (suggested.Modifiers, suggested.VirtualKey) == (binding.Modifiers, binding.VirtualKey)));
@@ -102,7 +106,7 @@ internal sealed class HotkeySettings(string directory)
         }
     }
 
-    private static HotkeyBinding[] Validate(IReadOnlyList<HotkeyBinding> list)
+    private HotkeyBinding[] Validate(IReadOnlyList<HotkeyBinding> list, bool checkAssignments = false)
     {
         if (list.Count > Enum.GetValues<DesktopAction>().Length)
             throw new ArgumentException("There are too many shortcut bindings.");
@@ -111,12 +115,22 @@ internal sealed class HotkeySettings(string directory)
             if (binding is null)
                 throw new ArgumentException("A shortcut binding cannot be null.");
             ValidateAction(binding.Action);
+            if (checkAssignments && !Bindings.Contains(binding))
+                ValidateAssignment(binding);
             if ((uint)binding.Modifiers > 15 || (binding.Modifiers == 0 && binding.VirtualKey is not (>= 0x7c and <= 0x82)) || binding.VirtualKey is 0 or > 254)
                 throw new ArgumentException("A shortcut must include a modifier and a valid virtual key.");
         }
         if (list.Select(binding => binding.Action).Distinct().Count() != list.Count)
             throw new ArgumentException("Give each shortcut action only one binding.");
+        if (checkAssignments && list.Select(binding => (binding.Modifiers, binding.VirtualKey)).Distinct().Count() != list.Count)
+            throw new ArgumentException("Give each key combination only one action.");
         return list.ToArray();
+    }
+
+    private static void ValidateAssignment(HotkeyBinding binding)
+    {
+        if (binding.ValidationError() is { } error)
+            throw new ArgumentException(error);
     }
 
     private static void ValidateAction(DesktopAction action)

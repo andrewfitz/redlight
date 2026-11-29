@@ -15,9 +15,10 @@ internal static class WindowsPipeAccess
     private static readonly Lazy<PipeSecurity> Security = new(CreateSecurity);
     private static readonly uint Session = CurrentSession();
 
-    internal static NamedPipeServerStream Listen(string name, int instances) =>
+    internal static NamedPipeServerStream Listen(string name, int instances, bool firstInstance) =>
         NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, instances, PipeTransmissionMode.Byte,
-            PipeOptions.Asynchronous, 0, 0, Security.Value, HandleInheritability.None);
+            PipeOptions.Asynchronous | (firstInstance ? PipeOptions.FirstPipeInstance : PipeOptions.None),
+            0, 0, Security.Value, HandleInheritability.None);
 
     internal static bool IsMissing(string name)
     {
@@ -25,6 +26,12 @@ internal static class WindowsPipeAccess
         const int PathNotFound = 3;
         return !WaitNamedPipeW(@"\\.\pipe\" + name, 1) &&
             Marshal.GetLastPInvokeError() is FileNotFound or PathNotFound;
+    }
+
+    internal static bool ResetAbortedConnection(NamedPipeServerStream pipe, IOException error)
+    {
+        const int PipeClosing = unchecked((int)0x800700E8); // HRESULT_FROM_WIN32(ERROR_NO_DATA)
+        return error.HResult == PipeClosing && DisconnectNamedPipe(pipe.SafePipeHandle);
     }
 
     internal static bool IsCurrentClientSession(NamedPipeServerStream pipe) =>
@@ -40,17 +47,40 @@ internal static class WindowsPipeAccess
         return identity.User is { } user && user.Equals(owner);
     }
 
-    internal static bool IsExpectedServer(NamedPipeClientStream pipe, string expectedPath) =>
-        GetNamedPipeServerSessionId(pipe.SafePipeHandle, out var session) && session == Session &&
-        GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var pid) && HasImagePath(pid, expectedPath);
+    private const uint QueryLimitedInformation = 0x1000;
+
+    internal static SafeProcessHandle? OpenExpectedServer(NamedPipeClientStream pipe, string expectedPath)
+    {
+        if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var pid) ||
+            !GetNamedPipeServerSessionId(pipe.SafePipeHandle, out var session) || session != Session)
+            return null;
+
+        const uint Synchronize = 0x00100000;
+        var process = OpenProcess(QueryLimitedInformation | Synchronize, false, pid);
+        if (!process.IsInvalid && HasImagePath(process, expectedPath))
+            return process;
+        process.Dispose();
+        return null;
+    }
+
+    internal static async Task WaitForExitAsync(SafeProcessHandle process, CancellationToken token)
+    {
+        const uint WaitTimeout = 258;
+        uint result;
+        while ((result = WaitForSingleObject(process, 0)) == WaitTimeout)
+            await Task.Delay(50, token).ConfigureAwait(false);
+        if (result != 0)
+            throw new IOException("Unable to wait for the Redlight command host to exit.");
+    }
 
     internal static bool HasImagePath(uint pid, string expectedPath)
     {
-        const uint QueryLimitedInformation = 0x1000;
         using var process = OpenProcess(QueryLimitedInformation, false, pid);
-        if (process.IsInvalid)
-            return false;
+        return !process.IsInvalid && HasImagePath(process, expectedPath);
+    }
 
+    internal static bool HasImagePath(SafeProcessHandle process, string expectedPath)
+    {
         var path = new StringBuilder(Math.Max(expectedPath.Length + 1, 512));
         var size = (uint)path.Capacity;
         return QueryFullProcessImageNameW(process, 0, path, ref size) &&
@@ -82,6 +112,10 @@ internal static class WindowsPipeAccess
 
     [DllImport("kernel32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DisconnectNamedPipe(SafePipeHandle pipe);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetNamedPipeClientSessionId(SafePipeHandle pipe, out uint session);
 
     [DllImport("kernel32.dll", ExactSpelling = true)]
@@ -91,6 +125,9 @@ internal static class WindowsPipeAccess
     [DllImport("kernel32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetNamedPipeServerSessionId(SafePipeHandle pipe, out uint session);
+
+    [DllImport("kernel32.dll", ExactSpelling = true)]
+    private static extern uint WaitForSingleObject(SafeProcessHandle process, uint timeoutMilliseconds);
 
     [DllImport("kernel32.dll", ExactSpelling = true)]
     private static extern SafeProcessHandle OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint process);

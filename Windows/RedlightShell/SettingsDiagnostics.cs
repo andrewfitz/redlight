@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -7,22 +9,31 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
+using Redlight.Client;
 using Windows.System;
 
 namespace RedlightShell;
 
 internal sealed partial class SettingsPage
 {
+    private string? fluxDiagnostic;
+    private bool checkingFlux;
+
     private void BuildDiagnostics()
     {
         var details = Card("Display backend");
         var lines = new List<string>
         {
             Connected ? "Redlight engine connected." : "Redlight engine disconnected.",
+            $"Version {ProductVersion.Describe(typeof(SettingsPage).Assembly)}",
+            $"Windows {Environment.OSVersion.Version} · {RuntimeInformation.OSArchitecture}",
             $"Process architecture {RuntimeInformation.ProcessArchitecture}",
         };
         if (Value(status, "outputError") is { } outputError)
             lines.Add($"Display output error · {outputError}");
+        if (Value(status, "autoError") is { } autoError)
+            lines.Add($"Auto error · {autoError}");
         if (Value(status, "settingsError") is { } settingsError)
             lines.Add($"Settings error · {settingsError}");
 
@@ -42,6 +53,7 @@ internal sealed partial class SettingsPage
             lines.Add(Availability("Saturation control", Truth(capabilities, "saturation")));
         }
 
+        lines.Add("Kelvin describes the requested Redlight color. Layered overlay opacity can limit the warmth shown on screen.");
         foreach (var display in Items(status, "displays"))
         {
             var report = DisplayReport(Value(display, "key"));
@@ -63,11 +75,14 @@ internal sealed partial class SettingsPage
             try
             {
                 var data = new DataPackage();
-                data.SetText(string.Join(Environment.NewLine, lines));
+                data.SetText(string.Join(Environment.NewLine,
+                    lines.Append(fluxDiagnostic ?? "f.lux process · Check available in Troubleshooting.")
+                        .Append("Windows Night light and vendor warmer status · Check in their own settings.")));
                 Clipboard.SetContent(data);
                 Clipboard.Flush();
                 Report(null);
                 copyFeedback.Text = "Diagnostics copied.";
+                EmberControls.RaiseLiveRegion(copyFeedback);
             }
             catch (COMException)
             {
@@ -76,11 +91,94 @@ internal sealed partial class SettingsPage
         }));
         Children.Add(copyFeedback);
 
+        var openLog = EmberControls.Button(palette, "Open engine log", "OpenHostLog");
+        openLog.Click += async (_, _) =>
+        {
+            openLog.IsEnabled = false;
+            try
+            {
+                var path = Path.Combine(ProductProfile.SettingsDirectory, "host-error.log");
+                var file = await StorageFile.GetFileFromPathAsync(path);
+                if (!await Launcher.LaunchFileAsync(file))
+                    Report("Windows could not open the Redlight engine log.");
+            }
+            catch (FileNotFoundException)
+            {
+                Report("Redlight has not written an engine log.");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException)
+            {
+                Report("Windows could not open the Redlight engine log.");
+            }
+            finally { openLog.IsEnabled = true; }
+        };
+        Children.Add(openLog);
+
         AddOutputPreferences();
         AddDesktopEffects();
-        var windows = Card("Windows display settings");
-        windows.Children.Add(Body("Windows Night light can add its own tint. Check the Windows display settings if the color looks different from the current Redlight settings."));
-        windows.Children.Add(Link("Open Windows display settings", "WindowsDisplaySettings", "ms-settings:display"));
+        AddOtherColorEffects();
+    }
+
+    private void AddOtherColorEffects()
+    {
+        var effects = Card("Other color effects");
+        effects.Children.Add(Body("Windows Night light, f.lux, and graphics or monitor utilities can change the color you see when Redlight is active."));
+        effects.Children.Add(Body("Check Night light and vendor warmers in their own settings."));
+        effects.Children.Add(Link("Open Night light settings", "WindowsNightLightSettings", "ms-settings:nightlight"));
+        effects.Children.Add(Link("Open Windows display settings", "WindowsDisplaySettings", "ms-settings:display"));
+
+        var check = EmberControls.Button(palette, "Check for f.lux", "CheckFlux");
+        check.IsEnabled = !checkingFlux;
+        var result = Body(fluxDiagnostic ?? "");
+        AutomationProperties.SetLiveSetting(result, AutomationLiveSetting.Polite);
+        check.Click += async (_, _) =>
+        {
+            checkingFlux = true;
+            check.IsEnabled = false;
+            try
+            {
+                fluxDiagnostic = await Task.Run(CheckFluxProcess);
+                result.Text = fluxDiagnostic;
+                EmberControls.RaiseLiveRegion(result);
+            }
+            finally
+            {
+                checkingFlux = false;
+                check.IsEnabled = true;
+                if (!result.IsLoaded && section == "diagnostics")
+                {
+                    lastView = null;
+                    Render();
+                }
+            }
+        };
+        effects.Children.Add(check);
+        effects.Children.Add(result);
+    }
+
+    private static string CheckFluxProcess()
+    {
+        try
+        {
+            using var current = Process.GetCurrentProcess();
+            var session = current.SessionId;
+            var matches = Process.GetProcessesByName("flux");
+            try
+            {
+                return matches.Any(process => process.SessionId == session)
+                    ? "f.lux process found in this Windows session. Check f.lux to see whether its tint is active."
+                    : "No f.lux process found in this Windows session.";
+            }
+            finally
+            {
+                foreach (var process in matches)
+                    process.Dispose();
+            }
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+        {
+            return "Redlight could not check for f.lux. Check its notification area icon.";
+        }
     }
 
     private void AddOutputPreferences()
@@ -205,8 +303,7 @@ internal sealed partial class SettingsPage
 
         about.Children.Add(Centered("Redlight", palette.Text, 22, bold: true));
         about.Children.Add(Centered("by Andrew Fitzgerald", palette.Muted, 12));
-        var version = Value(status, "version") ??
-            typeof(Redlight.Updates.ReleaseChecker).Assembly.GetName().Version?.ToString(3) ?? "development";
+        var version = ProductVersion.Describe(typeof(SettingsPage).Assembly);
         about.Children.Add(Centered($"Version {version}", palette.Muted, 11));
         var repository = Link("github.com/andrewfitz/redlight", "OpenRedlightRepository",
             "https://github.com/andrewfitz/redlight");
@@ -215,6 +312,9 @@ internal sealed partial class SettingsPage
         repository.HorizontalAlignment = HorizontalAlignment.Center;
         repository.Margin = new Thickness(0, 1, 0, 6);
         about.Children.Add(repository);
+        var releases = Link("Version history", "OpenVersionHistory", "https://github.com/andrewfitz/redlight/releases");
+        releases.HorizontalAlignment = HorizontalAlignment.Center;
+        about.Children.Add(releases);
         Children.Add(about);
     }
 }

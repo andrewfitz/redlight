@@ -1,3 +1,6 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Redlight.Client;
@@ -6,20 +9,28 @@ namespace RedlightShell;
 
 public sealed partial class RedlightApp : Application
 {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+
     private RedlightWindow? window;
     private TrayPopup? popup;
     private Mutex? instance;
+    private Process? watchedHost;
     private readonly List<EventWaitHandle> signals = [];
     private readonly List<RegisteredWaitHandle> listeners = [];
 
     public RedlightApp()
     {
+        int identityResult = SetCurrentProcessExplicitAppUserModelID("Cinesomatic.Redlight");
+        if (identityResult < 0)
+            Trace.TraceWarning("Could not set the Redlight AppUserModelID (HRESULT 0x{0:X8}).", identityResult);
         UnhandledException += (_, e) => LogFailure(e.Exception);
         InitializeComponent();
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        PopupTiming.Log.Milestone("ShellLaunched");
         try { OpenPanel(); }
         catch (Exception error)
         {
@@ -28,7 +39,7 @@ public sealed partial class RedlightApp : Application
         }
     }
 
-    private static void LogFailure(Exception error)
+    internal static void LogFailure(Exception error)
     {
         // Windows may report only the WinRT HRESULT for an unpackaged startup failure.
         try
@@ -72,6 +83,8 @@ public sealed partial class RedlightApp : Application
 
         window = new RedlightWindow(new RedlightClient());
         popup = new TrayPopup(window);
+        window.ExitRequested += popup.Close;
+        window.HostIdentified += popup.OnHostIdentified;
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
         ShellActivation.IdentifyWindow(hwnd);
         var icon = Path.Combine(AppContext.BaseDirectory, "Redlight.ico");
@@ -85,12 +98,43 @@ public sealed partial class RedlightApp : Application
             ReleaseHandles();
         };
         var queue = DispatcherQueue.GetForCurrentThread();
+        window.HostIdentified += pid => WatchHost(pid, queue);
         foreach (var request in Enum.GetValues<LaunchAction>())
         {
             listeners.Add(ThreadPool.RegisterWaitForSingleObject(signals[(int)request],
                 (_, _) => queue.TryEnqueue(() => ActivateWindow(request)), null, Timeout.Infinite, false));
         }
         ActivateWindow(action);
+    }
+
+    private void WatchHost(int pid, DispatcherQueue queue)
+    {
+        if (watchedHost?.Id == pid)
+            return;
+
+        Process? process = null;
+        try
+        {
+            process = Process.GetProcessById(pid);
+            if (!string.Equals(process.ProcessName, Path.GetFileNameWithoutExtension(RedlightClient.HostExecutable),
+                    StringComparison.OrdinalIgnoreCase))
+                return;
+            Process host = process;
+            host.Exited += (_, _) => queue.TryEnqueue(() =>
+            {
+                if (ReferenceEquals(watchedHost, host))
+                    window?.HostExited();
+            });
+            host.EnableRaisingEvents = true;
+            watchedHost?.Dispose();
+            watchedHost = host;
+            process = null;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            Trace.TraceWarning(error.Message);
+        }
+        finally { process?.Dispose(); }
     }
 
     private enum LaunchAction { Open, Settings, Tray, Exit, TrayToggle }
@@ -100,7 +144,7 @@ public sealed partial class RedlightApp : Application
         if (window is null || popup is null) return;
         if (action == LaunchAction.Exit)
         {
-            window.Close();
+            popup.Close();
             return;
         }
 
@@ -117,6 +161,8 @@ public sealed partial class RedlightApp : Application
 
     private void ReleaseHandles()
     {
+        watchedHost?.Dispose();
+        watchedHost = null;
         foreach (var listener in listeners) listener.Unregister(null);
         foreach (var signal in signals) signal.Dispose();
         instance?.Dispose();

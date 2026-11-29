@@ -14,7 +14,21 @@ internal static class ShellPreferences
     private static string SchedulePath(string command) =>
         Path.Combine(Redlight.Client.ProductProfile.SettingsDirectory, $"{command}-draft.txt");
 
-    public static string? ScheduleDraft(string command)
+    private static readonly Dictionary<string, Task<string?>> Drafts = [];
+    private static readonly Dictionary<string, Task> PendingWrites = [];
+
+    public static Task LoadScheduleDrafts()
+    {
+        foreach (var command in new[] { "bedtime", "wake" })
+            if (!Drafts.ContainsKey(command))
+                Drafts[command] = Task.Run(() => ReadScheduleDraft(command));
+        return Task.WhenAll(Drafts.Values);
+    }
+
+    public static string? ScheduleDraft(string command) =>
+        Drafts.TryGetValue(command, out var draft) && draft.IsCompletedSuccessfully ? draft.Result : null;
+
+    private static string? ReadScheduleDraft(string command)
     {
         try
         {
@@ -28,7 +42,15 @@ internal static class ShellPreferences
         }
     }
 
-    public static void RememberScheduleDraft(string command, string time)
+    public static Task RememberScheduleDraft(string command, string time)
+    {
+        Drafts[command] = Task.FromResult<string?>(time);
+        var previous = PendingWrites.GetValueOrDefault(command) ?? Task.CompletedTask;
+        return PendingWrites[command] = previous.ContinueWith(_ => WriteScheduleDraft(command, time),
+            CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+    }
+
+    private static void WriteScheduleDraft(string command, string time)
     {
         var path = SchedulePath(command);
         Directory.CreateDirectory(Redlight.Client.ProductProfile.SettingsDirectory);

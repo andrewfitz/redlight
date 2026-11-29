@@ -11,12 +11,30 @@ public static class WindowsAppearance
     private const string AppsTheme = "AppsUseLightTheme";
     private const string SystemTheme = "SystemUsesLightTheme";
 
+    private static readonly object themeLock = new();
+    private static bool? cachedDark;
+    private static bool broadcastRunning;
+    private static bool broadcastRequested;
+
+    internal static void InvalidateTheme()
+    {
+        lock (themeLock)
+            cachedDark = null;
+    }
+
     public static bool IsDark
     {
         get
         {
-            using var settings = Registry.CurrentUser.OpenSubKey(Personalize);
-            return settings?.GetValue(AppsTheme) is int and 0;
+            lock (themeLock)
+            {
+                if (cachedDark is bool value)
+                    return value;
+                using var settings = Registry.CurrentUser.OpenSubKey(Personalize);
+                bool dark = settings?.GetValue(AppsTheme) is int and 0;
+                cachedDark = dark;
+                return dark;
+            }
         }
     }
 
@@ -39,6 +57,32 @@ public static class WindowsAppearance
         int useLight = dark ? 0 : 1;
         settings.SetValue(AppsTheme, useLight, RegistryValueKind.DWord);
         settings.SetValue(SystemTheme, useLight, RegistryValueKind.DWord);
-        Native.SendMessageTimeout(0xffff, 0x001a, 0, "ImmersiveColorSet", 0x0002, 100, out _);
+        // Commit both values before readers report the change. A hung top-level
+        // window can delay a broadcast, so notify outside the command handler.
+        lock (themeLock)
+        {
+            cachedDark = null;
+            broadcastRequested = true;
+            if (broadcastRunning) return;
+            broadcastRunning = true;
+        }
+        ThreadPool.QueueUserWorkItem(_ => BroadcastChanges());
+    }
+
+    private static void BroadcastChanges()
+    {
+        while (true)
+        {
+            lock (themeLock)
+            {
+                if (!broadcastRequested)
+                {
+                    broadcastRunning = false;
+                    return;
+                }
+                broadcastRequested = false;
+            }
+            Native.SendMessageTimeout(0xffff, 0x001a, 0, "ImmersiveColorSet", 0x0002, 100, out _);
+        }
     }
 }

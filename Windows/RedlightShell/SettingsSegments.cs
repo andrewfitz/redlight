@@ -67,8 +67,11 @@ internal sealed class SettingsSegments : Grid
             button.IsChecked = selected;
             button.Background = selected ? palette.HighContrast ? palette.Accent : palette.Raised : palette.Strong;
             button.Foreground = selected ? palette.HighContrast ? palette.AccentInk : palette.Text : palette.Muted;
-            button.Resources["ToggleButtonBackgroundChecked"] = button.Background;
-            button.Resources["ToggleButtonForegroundChecked"] = button.Foreground;
+            foreach (var state in new[] { "", "PointerOver", "Pressed" })
+            {
+                button.Resources[$"ToggleButtonBackgroundChecked{state}"] = button.Background;
+                button.Resources[$"ToggleButtonForegroundChecked{state}"] = button.Foreground;
+            }
         }
         updating = false;
     }

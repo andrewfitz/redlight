@@ -10,17 +10,19 @@ public static class LoginStartup
     private const string ApprovalKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
     private const string Entry = "Redlight";
 
-    public static bool IsEnabled => GetStatus().Enabled;
-
-    public static (bool Enabled, bool RequiresApproval) GetStatus()
+    public static (bool Enabled, bool RequiresApproval, bool PathMismatch) GetStatus(string executablePath)
     {
         using var run = Registry.CurrentUser.OpenSubKey(RunKey);
-        if (run?.GetValue(Entry) is not string { Length: > 0 })
-            return (false, false);
+        if (run?.GetValue(Entry) is not string { Length: > 0 } command)
+            return (false, false, false);
 
+        var path = Path.GetFullPath(executablePath);
+        command = command.Trim();
+        bool matches = string.Equals(command, $"\"{path}\"", StringComparison.OrdinalIgnoreCase)
+            || !path.Any(char.IsWhiteSpace) && string.Equals(command, path, StringComparison.OrdinalIgnoreCase);
         using var approval = Registry.CurrentUser.OpenSubKey(ApprovalKey);
         bool disabled = IsDisabled(approval?.GetValue(Entry));
-        return (!disabled, disabled);
+        return (matches, disabled, !matches);
     }
 
     public static void SetEnabled(bool enabled, string executablePath)
@@ -39,16 +41,12 @@ public static class LoginStartup
         if (path.Length + 2 > 260)
             throw new ArgumentException("Windows startup commands are limited to 260 characters.", nameof(executablePath));
 
-        using var run = Registry.CurrentUser.CreateSubKey(RunKey);
-        run.SetValue(Entry, $"\"{path}\"", RegistryValueKind.String);
-
-        // Clear an existing Explorer disable override after registering the intended executable.
         using var approval = Registry.CurrentUser.OpenSubKey(ApprovalKey);
         if (IsDisabled(approval?.GetValue(Entry)))
-        {
-            using var writableApproval = Registry.CurrentUser.OpenSubKey(ApprovalKey, writable: true);
-            writableApproval?.DeleteValue(Entry, throwOnMissingValue: false);
-        }
+            throw new InvalidOperationException("Allow Redlight in Windows Startup Apps first.");
+
+        using var run = Registry.CurrentUser.CreateSubKey(RunKey);
+        run.SetValue(Entry, $"\"{path}\"", RegistryValueKind.String);
     }
 
     private static bool IsDisabled(object? approval) =>

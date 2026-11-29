@@ -24,22 +24,25 @@ internal static class CliUpdates
             }
         }
 
+        if (error is not null)
+            throw new IOException(error);
+        if (result.Status is UpdateStatus.Failed or UpdateStatus.UnsupportedBuild)
+            throw new IOException(result.Message);
+
         if (json)
         {
             var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
             options.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
             Console.WriteLine(JsonSerializer.Serialize(new { result.Status, result.CurrentVersion,
-                result.AvailableVersion, result.ReleasePage, result.Message, opened, error }, options));
+                result.AvailableVersion, result.ReleasePage, result.Message, opened, error = (string?)null }, options));
         }
         else
         {
             Console.WriteLine(result.Message);
             if (result.ReleasePage is not null)
                 Console.WriteLine(result.ReleasePage);
-            if (error is not null)
-                Console.Error.WriteLine(error);
         }
 
-        return error is not null || result.Status is UpdateStatus.Failed or UpdateStatus.UnsupportedBuild ? 1 : 0;
+        return 0;
     }
 }

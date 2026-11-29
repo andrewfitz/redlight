@@ -17,6 +17,7 @@ internal sealed partial class RedlightWindow
     private string? sliderGestureChannel;
     private ForegroundRuleApp? sliderGestureApp;
     private string? sliderGestureRule;
+    private bool sliderGestureBeforeContext;
 
     private void AddAppRuleLine()
     {
@@ -48,7 +49,7 @@ internal sealed partial class RedlightWindow
         openedOverApp = null;
         editingGlobalLevels = false;
         capturingAppRuleContext = true;
-        if (connected)
+        if (connected && appRuleLine.Visibility == Visibility.Visible)
             ApplyStatus();
     }
 
@@ -60,6 +61,7 @@ internal sealed partial class RedlightWindow
         sliderGestureChannel = null;
         sliderGestureApp = null;
         sliderGestureRule = null;
+        sliderGestureBeforeContext = false;
         rules.ResetPopupSession();
     }
 
@@ -113,6 +115,7 @@ internal sealed partial class RedlightWindow
         level.SliderInteractionStarted += () =>
         {
             sliderGestureChannel = channel;
+            sliderGestureBeforeContext = capturingAppRuleContext;
             sliderGestureRule = editingGlobalLevels ? null : AppRuleTarget()?.Id;
             sliderGestureApp = sliderGestureRule is null ? null : openedOverApp;
         };
@@ -123,7 +126,12 @@ internal sealed partial class RedlightWindow
                 sliderGestureChannel = null;
                 sliderGestureRule = null;
                 sliderGestureApp = null;
-                DispatcherQueue.TryEnqueue(() => { if (popupVisible && !level.DraggingValue) ApplyStatus(); });
+                sliderGestureBeforeContext = false;
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (!ReconcileInputStatus() && popupVisible && !level.DraggingValue && inFlight.Count == 0 && pending.Count == 0)
+                        ApplyStatus();
+                });
             }
         };
     }
@@ -135,6 +143,8 @@ internal sealed partial class RedlightWindow
         var rule = editingGlobalLevels ? null : AppRuleTarget();
         if (sliderGestureChannel == channel)
         {
+            if (sliderGestureBeforeContext && rule is not null)
+                return true;
             if (sliderGestureRule is null)
                 return false;
             if (sliderGestureApp?.Matches(openedOverApp) != true ||
@@ -167,7 +177,7 @@ internal sealed partial class RedlightWindow
             string.Equals(Id, other.Id, StringComparison.OrdinalIgnoreCase);
     }
 
-    private sealed record AppRuleLevelCommand(string RuleId, ForegroundRuleApp App, string Channel, double Value)
+    private sealed record AppRuleLevelCommand(string RuleId, ForegroundRuleApp App, string Channel, double Value, bool IncludeStatus = true)
     {
         public bool Matches(EmberAppRules.Rule rule, ForegroundRuleApp? app) =>
             App.Matches(app) && string.Equals(RuleId, rule.Id, StringComparison.OrdinalIgnoreCase);
@@ -180,6 +190,7 @@ internal sealed partial class RedlightWindow
             foregroundProcessId = App.ProcessId,
             channel = Channel,
             value = Value,
+            includeStatus = IncludeStatus,
         };
     }
 }

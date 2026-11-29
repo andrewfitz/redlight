@@ -16,11 +16,15 @@
     <!-- The unpackaged WinUI app still needs the project resource index in its publish output. -->
     <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(RestoreLockedMode)' == ''">true</RestoreLockedMode>
     <SelfContained>true</SelfContained>
+    <PublishReadyToRun Condition="'$(Configuration)' == 'Release'">true</PublishReadyToRun>
     <ApplicationIcon>../Packaging/Redlight.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../Redlight.Services/Redlight.Services.csproj" />
     <ProjectReference Include="../Redlight.Client/Redlight.Client.csproj" />
     <Content Include="../Packaging/Fonts/Nunito.ttf" Link="Assets/Fonts/Nunito.ttf" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="../Packaging/Redlight.ico" Link="Redlight.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
@@ -28,4 +32,13 @@
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
     <ProjectReference Include="../Redlight.Updates/Redlight.Updates.csproj" />
   </ItemGroup>
+
+  <!-- Keep shared CLI/host assemblies identical across publishes and preserve vendor signatures. -->
+  <Target Name="LimitReadyToRunToShell" BeforeTargets="_PrepareForReadyToRunCompilation">
+    <ItemGroup>
+      <_OtherPublishAssemblies Include="@(ResolvedFileToPublish)"
+        Condition="'%(ResolvedFileToPublish.Extension)' == '.dll' and '%(ResolvedFileToPublish.Filename)' != '$(AssemblyName)'" />
+      <PublishReadyToRunExclude Include="@(_OtherPublishAssemblies->'%(Filename)%(Extension)')" />
+    </ItemGroup>
+  </Target>
 </Project>
