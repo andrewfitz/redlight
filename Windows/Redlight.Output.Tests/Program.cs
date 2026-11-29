@@ -48,13 +48,15 @@ for (int whitepoint = 0; whitepoint <= 100; whitepoint++)
 }
 Console.WriteLine($"10,201 tint mappings verified in {clock.Elapsed.TotalMilliseconds:F2} ms.");
 
-if (args.Contains("--live", StringComparer.Ordinal))
+bool gpuTintWarp = args.Contains("--gpu-tint-warp", StringComparer.Ordinal);
+bool gpuTintUnavailable = args.Contains("--gpu-tint-unavailable", StringComparer.Ordinal);
+if (args.Contains("--live", StringComparer.Ordinal) || gpuTintWarp || gpuTintUnavailable)
 {
     if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))
         throw new PlatformNotSupportedException("The live check requires a Windows desktop.");
     LiveOutputChecks.Run(args.Contains("--compositor", StringComparer.Ordinal),
         args.Contains("--capture-exclusion", StringComparer.Ordinal),
-        args.Contains("--multi-monitor", StringComparer.Ordinal));
+        args.Contains("--multi-monitor", StringComparer.Ordinal), gpuTintWarp, gpuTintUnavailable);
 }
 
 static int WhitePatch(OverlayTint tint, int channel)

@@ -100,6 +100,21 @@ Replace the example executable path with the path to the packaged shell. The bui
 
 The interactive suite opens the popup by clicking the Redlight icon in Explorer. Pin Redlight in **Taskbar settings → Other system tray icons**, then add `-RequireTrayToggle` to require coverage of a second click while the popup is open. Add `-TrayScreenshotDirectory D:\RedlightBuild\tray` to capture the same controls in light and dark appearance with the filter off.
 
+For a focused retained GPU tint check, enable the experimental presenter and select the expected backend. The focused check samples swatches, clicks the tray and an overlapping topmost window, toggles capture exclusion, switches the output preference, and verifies desktop restoration after terminating the active host. Use `-ExpectedTintBackend Layered` for the baseline or to verify fallback on a desktop without a usable hardware D3D11 adapter.
+
+```powershell
+$env:REDLIGHT_WINDOWS_GPU_TINT = '1'
+powershell.exe -NoProfile -STA -File Windows/Scripts/test-product.ps1 -Executable D:\RedlightBuild\package\RedlightShell.exe -Architecture ARM64 -ExpectedTintBackend DirectComposition -TrayFilterOnly -EvidencePath D:\RedlightBuild\gpu-tint.json
+Remove-Item Env:REDLIGHT_WINDOWS_GPU_TINT
+```
+
+On an unlocked Windows test desktop, the output test project can exercise the same presenter through WARP and separately simulate a hardware device creation failure. WARP is injected by the test assembly. The packaged app uses a hardware device for DirectComposition tint.
+
+```powershell
+dotnet run --project Windows/Redlight.Output.Tests -- --gpu-tint-warp --capture-exclusion
+dotnet run --project Windows/Redlight.Output.Tests -- --gpu-tint-unavailable --capture-exclusion
+```
+
 To compare the menu with the Mac reference, capture one display in Manual with the factory Night preset, Saturation disabled, the Windows taskbar at the bottom, and the tint excluded from the capture. Crop to the popup bounds including its arrow. Generate the matching Mac reference with the popover snapshot tests. On a machine with Python 3.10+ and ImageMagick 7, run this for each appearance. The check compares the menu height, seven control rows, and sixteen surface colors in logical points.
 
 ```sh

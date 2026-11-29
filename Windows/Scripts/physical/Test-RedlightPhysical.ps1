@@ -3,7 +3,7 @@
 param(
     [string]$ProductZip,
 
-    [ValidateSet('Default', 'MonitorCompositor')]
+    [ValidateSet('Default', 'MonitorCompositor', 'GpuTint')]
     [string]$Backend = 'Default',
 
     [string]$EvidenceRoot = (Join-Path $env:LOCALAPPDATA 'Redlight-Physical-Evidence')
@@ -67,7 +67,7 @@ $inventory | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $run.
 Write-Host "Evidence directory $($run.FullName)"
 
 $backendVariables = @('REDLIGHT_WINDOWS_SDR_GAMMA', 'REDLIGHT_WINDOWS_DESKTOP_TRANSFORM',
-    'REDLIGHT_WINDOWS_MONITOR_COMPOSITOR', 'REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY')
+    'REDLIGHT_WINDOWS_MONITOR_COMPOSITOR', 'REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY', 'REDLIGHT_WINDOWS_GPU_TINT')
 $previousEnvironment = @{}
 foreach ($name in $backendVariables) {
     $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
@@ -77,10 +77,15 @@ try {
         [Environment]::SetEnvironmentVariable($name, $null, 'Process')
     }
     if ($Backend -eq 'MonitorCompositor') { $env:REDLIGHT_WINDOWS_MONITOR_COMPOSITOR = '1' }
+    $tintChecks = @{}
+    if ($Backend -eq 'GpuTint') {
+        $env:REDLIGHT_WINDOWS_GPU_TINT = '1'
+        $tintChecks.ExpectedTintBackend = 'DirectComposition'
+    }
     Expand-Archive -LiteralPath $archive.FullName -DestinationPath $stage
     $shell = Join-Path (Join-Path $stage $archive.BaseName) 'RedlightShell.exe'
     & $harness -Executable $shell -Architecture x64 -HostArchitecture x64 -EvidencePath $result `
-        -CollectDiagnostics -ExerciseDisplayIsolation | Out-Null
+        -CollectDiagnostics -ExerciseDisplayIsolation @tintChecks | Out-Null
     Write-Host "Product checks passed. See $result."
 } catch {
     ($_ | Format-List * -Force | Out-String) |

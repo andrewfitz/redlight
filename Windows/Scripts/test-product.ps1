@@ -24,6 +24,9 @@ param(
 
     [switch]$RequireAutomaticCompositor,
 
+    [ValidateSet('Layered', 'DirectComposition')]
+    [string]$ExpectedTintBackend,
+
     [switch]$ExerciseSystemAppearance,
 
     [switch]$ExerciseDisplayIsolation,
@@ -666,6 +669,87 @@ function Test-TrayFilteredPixels($Form, $Report) {
     }
 }
 
+function Wait-TintBackend([string]$Backend, [bool]$ExcludeFromCapture) {
+    Wait-For "Active '$Backend' with capture exclusion $ExcludeFromCapture" { Invoke-Redlight @('status') } {
+        param($state)
+        $state.on -and !$state.fading -and !$state.outputError -and
+            $state.outputPreferences.excludeCompositorFromCapture -eq $ExcludeFromCapture -and
+            @($state.outputReports | Where-Object {
+                $_.key -eq $display.key -and $_.backend -eq $Backend -and $_.state -eq 'active'
+            }).Count -eq 1
+    }
+}
+
+function Read-TintSwatches {
+    [ordered]@{
+        white = Read-Swatch $swatch
+        color = Read-Swatch $swatch 84
+        black = Read-Swatch $swatch 12
+    }
+}
+
+function Test-Rgb($Actual, $Expected, [int]$Tolerance) {
+    for ($channel = 0; $channel -lt 3; $channel++) {
+        if ([Math]::Abs($Actual[$channel] - $Expected[$channel]) -gt $Tolerance) { return $false }
+    }
+    return $true
+}
+
+function Wait-RetainedSwatches {
+    # 55% color, 85% white point and the retained tint's 217/255 opacity limit.
+    Wait-For 'Retained tint blends over white, colored and black swatches' { Read-TintSwatches } {
+        param($samples)
+        (Test-Rgb $samples.white @(226,125,38) 4) -and
+            (Test-Rgb $samples.color @(221,94,14) 4) -and
+            (Test-Rgb $samples.black @(188,87,0) 4)
+    }
+}
+
+function Test-RetainedTint([string]$Backend, [bool]$SupportsCompositor, $Report) {
+    $Report.included = Wait-RetainedSwatches
+    $popup = Open-FromTray
+    Invoke-Control (Wait-Control $popup 'OpenSettings')
+    Invoke-Control (Wait-Control $popup 'Settings-diagnostics')
+
+    Invoke-Control (Wait-Control $popup 'ExcludeCompositorFromCapture')
+    $Report.excludedOutput = (Wait-TintBackend $Backend $true).outputReports
+    $Report.excluded = Wait-For 'Capture exclusion shows the original swatches' { Read-TintSwatches } {
+        param($samples)
+        (Test-Rgb $samples.white $results.capture.baseline 2) -and
+            (Test-Rgb $samples.color $results.capture.colorPatch 2) -and
+            (Test-Rgb $samples.black @(0,0,0) 2)
+    }
+    Invoke-Control (Wait-Control $popup 'ExcludeCompositorFromCapture')
+    $null = Wait-TintBackend $Backend $false
+    $Report.includedAgain = Wait-RetainedSwatches
+
+    if ($SupportsCompositor) {
+        Invoke-Control (Wait-Control $popup 'UseMonitorCompositor')
+        $Report.explicitCompositor = (Wait-TintBackend 'Windows per-display compositor' $false).outputReports
+        $Report.explicitCompositorBlack = Wait-For 'The per-display compositor preserves black' { Read-Swatch $swatch 12 } {
+            param($pixel) Test-Rgb $pixel @(0,0,0) 8
+        }
+        Invoke-Control (Wait-Control $popup 'UseMonitorCompositor')
+        $restored = Wait-TintBackend $Backend $false
+        Assert-True ($null -eq $restored.outputPreferences.useMonitorCompositor) 'Expected automatic output after releasing the compositor preference.'
+        $Report.restoredAutomaticOutput = $restored.outputReports
+        $Report.restoredAutomatic = Wait-RetainedSwatches
+    } else {
+        $Report.explicitCompositorSkipped = 'The primary display did not expose per-display compositor capabilities.'
+    }
+    if ($Backend -eq 'DirectComposition tint overlay') {
+        Invoke-Control (Wait-Control $popup 'UseLayeredTintOnly')
+        $layered = Wait-TintBackend $layeredBackend $false
+        Assert-Equal $layered.outputPreferences.useMonitorCompositor $false 'Layered-only preference'
+        $Report.layeredOnlyOutput = $layered.outputReports
+        $Report.layeredOnly = Wait-RetainedSwatches
+        Invoke-Control (Wait-Control $popup 'UseAutomaticCompositor')
+        $Report.restoredAfterLayeredOnly = (Wait-TintBackend $Backend $false).outputReports
+        $null = Wait-RetainedSwatches
+    }
+    Press-TrayEscape $popup
+}
+
 function Measure-Idle($HostProcess, $ShellProcess) {
     if ($CollectDiagnostics) { $gpuBefore = Get-GpuEngineSample $HostProcess $ShellProcess }
     $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -734,6 +818,8 @@ $competing = @(Get-Process -Name Redlight.Host, RedlightShell -ErrorAction Silen
 Assert-True ($competing.Count -eq 0) 'Exit any existing Redlight host and shell in this session before testing.'
 
 $windows = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+$layeredBackend = 'Win32 layered overlay'
+$automaticTintBackend = if ($ExpectedTintBackend -eq 'DirectComposition') { 'DirectComposition tint overlay' } else { $layeredBackend }
 $results = [ordered]@{
     passed = $false
     windows = $windows.DisplayVersion
@@ -776,6 +862,9 @@ try {
     $display = @($initial.displays)[0]
     $results.responsiveMs = $cold.ElapsedMilliseconds
     $results.initial = $initial
+    if ($ExpectedTintBackend) {
+        Assert-True ($null -eq $initial.outputPreferences.useMonitorCompositor) 'Retained tint checks require automatic output.'
+    }
     if ($RequireAutomaticCompositor) {
         Assert-True ($null -ne $initial.outputPreferences.PSObject.Properties['useMonitorCompositor'] -and
             $null -eq $initial.outputPreferences.useMonitorCompositor) 'Expected a fresh profile with automatic output.'
@@ -784,6 +873,9 @@ try {
             $primaryInitialOutput.supportsSaturation -and $primaryInitialOutput.supportsInvert) 'Native automatic output did not expose saturation and inversion.'
     }
     $supportsCaptureExclusion = [int]$windows.CurrentBuildNumber -ge 19041
+    if ($ExpectedTintBackend) {
+        Assert-True $supportsCaptureExclusion 'Retained tint checks require Windows capture exclusion support.'
+    }
     Assert-Equal $initial.outputPreferences.excludeCompositorFromCapture $supportsCaptureExclusion 'New profile capture preference'
     if ($supportsCaptureExclusion) {
         # The remaining baseline measurements intentionally sample the filtered desktop.
@@ -945,9 +1037,12 @@ try {
         $results.selfTest = Invoke-Redlight @('self-test')
     }
     $primaryOutput = $tinted.outputReports | Where-Object { $_.key -eq $display.key }
+    if ($ExpectedTintBackend) {
+        Assert-Equal $primaryOutput.backend $automaticTintBackend 'Requested retained tint backend'
+    }
     if ($RequireAutomaticCompositor) {
-        Assert-Equal $primaryOutput.backend 'Win32 layered overlay' 'Automatic tint backend'
-        Assert-True ($primaryOutput.supportsSaturation -and $primaryOutput.supportsInvert) 'Layered tint lost the on-demand controls.'
+        Assert-Equal $primaryOutput.backend $automaticTintBackend 'Automatic tint backend'
+        Assert-True ($primaryOutput.supportsSaturation -and $primaryOutput.supportsInvert) 'Automatic tint lost the on-demand controls.'
     }
     $gammaActive = [RedlightAcceptance.Native]::PrimaryGamma()
     $results.capture.gammaReadable = $null -ne $gammaBaseline -and $null -ne $gammaActive
@@ -989,11 +1084,44 @@ try {
         $results.capture.trayFilter = [ordered]@{ backend=$primaryOutput.backend; capture='GDI CAPTUREBLT with inclusion enabled' }
         Test-TrayFilteredPixels $swatch $results.capture.trayFilter
     }
+    if ($ExpectedTintBackend) {
+        $results.capture.retainedTint = [ordered]@{
+            expectedBackend = $automaticTintBackend
+            optIn = $env:REDLIGHT_WINDOWS_GPU_TINT -eq '1'
+            forcedLayered = $env:REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY -eq '1'
+        }
+        Assert-True (!$results.capture.gammaChanged) 'The retained tint must leave the system gamma ramp unchanged.'
+        $null = Wait-TintBackend $automaticTintBackend $false
+        Test-RetainedTint $automaticTintBackend ($primaryOutput.supportsSaturation -and $primaryOutput.supportsInvert) $results.capture.retainedTint
+    }
     if ($TrayFilterOnly) {
         Assert-True $results.capture.trayFilter.passed 'Expected a composited output path visible to CAPTUREBLT.'
+        if ($ExpectedTintBackend) {
+            $runtime.Kill()
+            Assert-True ($runtime.WaitForExit(1000 * $TimeoutSeconds)) 'The scoped tint host did not exit.'
+            $results.capture.retainedTint.afterHostTermination = Wait-For 'Terminating the active tint host restores desktop pixels' { Read-TintSwatches } {
+                param($samples)
+                (Test-Rgb $samples.white $results.capture.baseline 2) -and
+                    (Test-Rgb $samples.color $results.capture.colorPatch 2) -and
+                    (Test-Rgb $samples.black @(0,0,0) 2)
+            }
+            $runtime.Dispose()
+            $runtime = $null
+            $null = Invoke-Redlight @('display', 'list')
+            $runtime = Get-Process -Name Redlight.Host | Where-Object SessionId -eq $session
+            Assert-True (@($runtime).Count -eq 1) 'Expected one tint host after restarting.'
+            $null = Invoke-Redlight @('on')
+            $results.capture.retainedTint.restartedOutput = (Wait-TintBackend $automaticTintBackend $false).outputReports
+            $results.capture.retainedTint.afterRestart = Wait-RetainedSwatches
+        }
         $null = Invoke-Redlight @('quit')
         Assert-True ($runtime.WaitForExit(1000 * $TimeoutSeconds)) 'Focused tray test host did not exit.'
         Assert-True ($shell.WaitForExit(1000 * $TimeoutSeconds)) 'Focused tray test shell did not exit.'
+        if ($ExpectedTintBackend) {
+            $results.capture.retainedTint.afterQuit = Wait-For 'Quitting with an active tint restores the white swatch' { Read-Swatch $swatch } {
+                param($pixel) Test-Rgb $pixel $results.capture.baseline 2
+            }
+        }
         $results.passed = $true
         return
     }
@@ -1160,7 +1288,7 @@ try {
             $returned = Wait-For 'Automatic output releases the compositor at neutral saturation' { Invoke-Redlight @('status') } {
                 param($s) $s.saturationEnabled -and $s.saturation.target -eq 100 -and !$s.fading -and !$s.outputError -and
                     @($s.outputReports | Where-Object {
-                        $_.key -eq $display.key -and $_.backend -eq 'Win32 layered overlay' -and $_.state -eq 'inactive'
+                        $_.key -eq $display.key -and $_.backend -eq $layeredBackend -and $_.state -eq 'inactive'
                     }).Count -eq 1
             }
             $results.capture.automaticNeutralOutput = $returned.outputReports
@@ -1655,12 +1783,12 @@ try {
         $results.capture.includedAgainAtUtc = [DateTimeOffset]::UtcNow.ToString('O')
         if ($RequireAutomaticCompositor) {
             Invoke-Control (Wait-Control $window 'UseMonitorCompositor')
-            $results.capture.restoredAutomatic = Wait-For 'Restoring automatic output rebuilds the active layered tint' {
+            $results.capture.restoredAutomatic = Wait-For 'Restoring automatic output rebuilds the active retained tint' {
                 Invoke-Redlight @('status')
             } {
                 param($s) $null -eq $s.outputPreferences.useMonitorCompositor -and $s.on -and !$s.outputError -and
                     @($s.outputReports | Where-Object {
-                        $_.key -eq $display.key -and $_.backend -eq 'Win32 layered overlay' -and $_.state -eq 'active'
+                        $_.key -eq $display.key -and $_.backend -eq $automaticTintBackend -and $_.state -eq 'active'
                     }).Count -eq 1
             }
             $null = Wait-For 'Restoring automatic output preserves the warm swatch' { Read-Swatch $swatch } {

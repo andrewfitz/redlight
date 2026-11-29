@@ -9,12 +9,25 @@ using static Redlight.Output.NativeMethods;
 [SupportedOSPlatform("windows10.0.15063")]
 internal static class LiveOutputChecks
 {
-    internal static void Run(bool useCompositor, bool testCaptureExclusion, bool testMultipleDisplays)
+    internal static void Run(bool useCompositor, bool testCaptureExclusion, bool testMultipleDisplays,
+        bool gpuTintWarp, bool gpuTintUnavailable)
     {
+        bool testGpuTint = gpuTintWarp || gpuTintUnavailable;
+        Require(!(gpuTintWarp && gpuTintUnavailable) && !(useCompositor && testGpuTint),
+            "Select one output backend for each run.");
+        int presenterAttempts = 0;
+        Func<DirectCompositionTint>? createTestTint = testGpuTint ? () =>
+        {
+            presenterAttempts++;
+            if (gpuTintUnavailable)
+                throw new COMException("Simulated hardware device unavailable.", unchecked((int)0x887A0004));
+            return new DirectCompositionTint(useWarp: true);
+        } : null;
+        bool? compositorPreference = testGpuTint ? null : useCompositor;
         using var swatch = new DesktopSwatch();
         Require(swatch.WaitFor(pixel => pixel == 0xffffff) == 0xffffff, "The baseline white patch was obscured.");
         using var output = new WindowsDisplayOutput(preferSdrGamma: false, allowDesktopColorTransform: false,
-            useMonitorCompositor: useCompositor, excludeCompositorFromCapture: false);
+            useMonitorCompositor: compositorPreference, excludeCompositorFromCapture: false, createTestTint: createTestTint);
         var screen = output.GetDisplays().FirstOrDefault(screen => screen.Primary) ??
             throw new InvalidOperationException("A primary display is required.");
         DisplayEffect[] active = [new(screen.Key, true, 70, 85, 100, false)];
@@ -24,8 +37,14 @@ internal static class LiveOutputChecks
         var activeReports = output.GetReports();
         var report = activeReports.Single(entry => entry.Key == screen.Key);
         Require(report.State == "active", report.Detail);
-        string expectedBackend = useCompositor ? "Windows per-display compositor" : "Win32 layered overlay";
+        string expectedBackend = gpuTintWarp ? WindowsDisplayOutput.GpuTintBackend
+            : useCompositor ? "Windows per-display compositor" : "Win32 layered overlay";
         Require(report.Backend == expectedBackend, $"Expected {expectedBackend}. Actual backend: {report.Backend}. {report.Detail}");
+        if (testGpuTint)
+            Require(presenterAttempts == 1, "Expected one GPU presenter creation attempt before first output.");
+        if (gpuTintUnavailable)
+            Require(report.Detail.Contains("DirectComposition tint fallback", StringComparison.Ordinal),
+                "The output report did not identify the simulated device failure.");
         uint treatment = swatch.WaitFor(pixel =>
         {
             uint red = pixel & 255, green = pixel >> 8 & 255, blue = pixel >> 16 & 255;
@@ -58,6 +77,30 @@ internal static class LiveOutputChecks
         swatch.WaitFor(pixel => Matches(pixel, 0xffffff));
         Console.WriteLine("A newly shown topmost window stayed filtered without changing foreground focus.");
 
+        if (testGpuTint)
+        {
+            var changedEffect = active[0] with { Color = 55 };
+            var changedTint = OverlayTint.For(changedEffect);
+            output.Apply([changedEffect]);
+            uint updated = swatch.WaitFor(pixel => MatchesBlend(pixel, 0xffffff, changedTint));
+            var dimmed = active[0] with { Color = 100, Whitepoint = 60 };
+            var darker = dimmed with { Whitepoint = 40 };
+            foreach (var value in new[] { dimmed, darker })
+            {
+                var opacityOnly = OverlayTint.For(value);
+                Require(opacityOnly.ColorRef == 0, "The opacity-only fixture must use black tint.");
+                output.Apply([value]);
+                swatch.WaitFor(pixel => MatchesBlend(pixel, 0xffffff, opacityOnly));
+            }
+            Require(output.GetReports().Single(entry => entry.Key == screen.Key).Backend == expectedBackend,
+                "Changing tint color and opacity unexpectedly changed the output backend.");
+            Require(presenterAttempts == 1, "Changing tint color and opacity recreated or retried the GPU presenter.");
+            output.Apply(active);
+            swatch.WaitFor(pixel => Matches(pixel, 0xffffff));
+            activeReports = output.GetReports();
+            Console.WriteLine($"{expectedBackend} updated the tint to {Rgb(updated)} without recreating its presenter.");
+        }
+
         var clock = Stopwatch.StartNew();
         for (int iteration = 0; iteration < 25_000; iteration++)
             output.Apply(active);
@@ -74,16 +117,17 @@ internal static class LiveOutputChecks
 
         if (testCaptureExclusion)
         {
-            output.Configure(false, false, useCompositor, excludeCompositorFromCapture: true);
+            output.Configure(false, false, compositorPreference, excludeCompositorFromCapture: true);
             swatch.WaitFor(pixel => pixel == 0xffffff);
             swatch.SetColor(bluePatch);
             swatch.WaitFor(pixel => pixel == bluePatch);
             output.SetDesktopAvailable(false);
             output.SetDesktopAvailable(true);
-            Require(output.GetReports().Single(entry => entry.Key == screen.Key).State == "active",
-                "The filter did not resume with capture exclusion enabled.");
+            var resumed = output.GetReports().Single(entry => entry.Key == screen.Key);
+            Require(resumed.State == "active" && resumed.Backend == expectedBackend,
+                "The expected filter did not resume with capture exclusion enabled.");
             swatch.WaitFor(pixel => pixel == bluePatch);
-            output.Configure(false, false, useCompositor, excludeCompositorFromCapture: false);
+            output.Configure(false, false, compositorPreference, excludeCompositorFromCapture: false);
             swatch.WaitFor(pixel => Matches(pixel, bluePatch));
             swatch.SetColor(0xffffff);
             swatch.WaitFor(pixel => Matches(pixel, 0xffffff));
