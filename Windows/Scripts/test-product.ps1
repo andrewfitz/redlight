@@ -900,7 +900,9 @@ try {
         # WinUI can replace the first top-level window before its controls are ready.
         $windowsForProcess = [Windows.Automation.AutomationElement]::RootElement.FindAll(
             [Windows.Automation.TreeScope]::Children, $shellPid)
-        foreach ($candidate in $windowsForProcess) {
+        $candidates = @((Get-ShellWindow $shell)) + @($windowsForProcess | ForEach-Object { $_ })
+        foreach ($candidate in $candidates) {
+            if (!$candidate) { continue }
             try {
                 $info = $candidate.Current
                 if ($info.Name -ne 'Redlight' -or $info.IsOffscreen) { continue }
