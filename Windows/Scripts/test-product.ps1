@@ -123,7 +123,7 @@ function Get-ShellWindow($Process) {
     }
 }
 
-function Find-TrayButton([string]$Pattern) {
+function Find-TrayButton([string]$Pattern, [switch]$DescribeCandidates) {
     foreach ($explorer in @(Get-Process -Name explorer | Where-Object SessionId -eq $session)) {
         $condition = [Windows.Automation.PropertyCondition]::new(
             [Windows.Automation.AutomationElement]::ProcessIdProperty, $explorer.Id)
@@ -134,12 +134,26 @@ function Find-TrayButton([string]$Pattern) {
         foreach ($surface in $surfaces) {
             try {
                 $surfaceInfo = $surface.Current
-                if ($surfaceInfo.IsOffscreen) { continue }
+                if ($surfaceInfo.IsOffscreen -and !$DescribeCandidates) { continue }
                 $surfaceWindow = [IntPtr]::new($surfaceInfo.NativeWindowHandle)
                 foreach ($button in $surface.FindAll([Windows.Automation.TreeScope]::Descendants, $buttons)) {
                     $info = $button.Current
-                    if ($info.IsOffscreen -or "$($info.AutomationId)|$($info.Name)" -notmatch $Pattern) { continue }
+                    if ("$($info.AutomationId)|$($info.Name)" -notmatch $Pattern) { continue }
+                    if ($info.IsOffscreen -and !$DescribeCandidates) { continue }
                     $bounds = $info.BoundingRectangle
+                    if ($DescribeCandidates) {
+                        $hit = if (!$bounds.IsEmpty) {
+                            [RedlightAcceptance.Native]::DescribeWindow([RedlightAcceptance.Native]::HitWindow(
+                                [int]($bounds.Left + $bounds.Width / 2), [int]($bounds.Top + $bounds.Height / 2)))
+                        }
+                        [pscustomobject]@{
+                            Name = $info.Name; Id = $info.AutomationId; Bounds = $bounds.ToString()
+                            Offscreen = $info.IsOffscreen -or $surfaceInfo.IsOffscreen
+                            Surface = [RedlightAcceptance.Native]::DescribeWindow($surfaceWindow)
+                            Hit = $hit
+                        }
+                        continue
+                    }
                     if (!$bounds.IsEmpty -and $bounds.Width -gt 0 -and $bounds.Height -gt 0) {
                         $x = [int]($bounds.Left + $bounds.Width / 2)
                         $y = [int]($bounds.Top + $bounds.Height / 2)
@@ -174,9 +188,17 @@ function Get-RedlightIcon {
 function Open-FromTray {
     $icon = Get-RedlightIcon
     if (!$icon) {
-        $overflow = Wait-For 'Explorer notification overflow button' {
-            Find-TrayButton '^SystemTray(?:\.Overflow|Overflow)|HiddenIcons|\|Show hidden icons$'
-        } { param($button) $null -ne $button }
+        $overflowPattern = '^SystemTray(?:\.Overflow|Overflow)|HiddenIcons|\|Show hidden icons$'
+        try {
+            $overflow = Wait-For 'Explorer notification overflow button' {
+                Find-TrayButton $overflowPattern
+            } { param($button) $null -ne $button }
+        } catch {
+            $candidates = @(Find-TrayButton "($overflowPattern)|\|Redlight(?:\b|$)" -DescribeCandidates)
+            $description = ConvertTo-Json -InputObject $candidates -Depth 3 -Compress
+            $foreground = [RedlightAcceptance.Native]::DescribeWindow([RedlightAcceptance.Native]::GetForegroundWindow())
+            throw "$($_.Exception.Message) Candidates: $description Foreground: $foreground."
+        }
         Click-TrayButton $overflow
         $icon = Wait-For 'Redlight notification icon in Explorer overflow' {
             Get-RedlightIcon
