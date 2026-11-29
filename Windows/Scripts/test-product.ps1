@@ -2018,9 +2018,9 @@ try {
     $results.failure = $_.ToString()
     $results.scriptStackTrace = $_.ScriptStackTrace
     $hostErrorLog = Join-Path $profileRoot 'host-error.log'
-    if (Test-Path -LiteralPath $hostErrorLog) { $results.hostError = Get-Content -Raw -LiteralPath $hostErrorLog }
+    if (Test-Path -LiteralPath $hostErrorLog) { $results.hostError = [IO.File]::ReadAllText($hostErrorLog) }
     $shellErrorLog = Join-Path $profileRoot 'shell-error.log'
-    if (Test-Path -LiteralPath $shellErrorLog) { $results.shellError = Get-Content -Raw -LiteralPath $shellErrorLog }
+    if (Test-Path -LiteralPath $shellErrorLog) { $results.shellError = [IO.File]::ReadAllText($shellErrorLog) }
     throw
 } finally {
     if ($secondarySwatch) { $secondarySwatch.Dispose() }
