@@ -974,8 +974,8 @@ try {
                     Offscreen = $info.IsOffscreen
                     Bounds = $info.BoundingRectangle.ToString()
                     MasterFound = $null -ne $master
-                    MasterEnabled = if ($master) { $master.Current.IsEnabled }
-                    EngineStatus = if ($engine) { $engine.Current.Name }
+                    MasterEnabled = $(if ($master) { $master.Current.IsEnabled })
+                    EngineStatus = $(if ($engine) { $engine.Current.Name })
                 })
             } catch [Windows.Automation.ElementNotAvailableException] {
                 # Query the replacement window on the next poll.
