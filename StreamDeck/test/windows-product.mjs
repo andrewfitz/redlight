@@ -22,13 +22,22 @@ const expected = process.env.REDLIGHT_CLI_PATH || path.join(process.env.LOCALAPP
 assert.equal(executable.toLowerCase(), expected.toLowerCase());
 console.log(JSON.stringify({ node: process.version, architecture: process.arch, executable }));
 
-if (process.argv.includes("--offline")) {
-  const status = await runtime.client.status();
-  assert.equal(status.running, false);
-  assert.equal((await runtime.client.command(["peek", "on"])).running, false);
-  assert.equal((await runtime.client.status()).running, false);
-  console.log("Offline status and passive Peek passed");
-} else {
+try {
+  await smoke();
+} finally {
+  runtime.client.close();
+}
+
+async function smoke() {
+  if (process.argv.includes("--offline")) {
+    const status = await runtime.client.status();
+    assert.equal(status.running, false);
+    assert.equal((await runtime.client.command(["peek", "on"])).running, false);
+    assert.equal((await runtime.client.status()).running, false);
+    console.log("Offline status and passive Peek passed");
+    return;
+  }
+
   const initial = await runtime.status.refresh();
   if (useWarmProfile) {
     assert.equal(initial.activePreset, "warm");

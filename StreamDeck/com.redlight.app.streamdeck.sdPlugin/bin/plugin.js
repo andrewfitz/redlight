@@ -15,6 +15,7 @@ import { cwd } from 'node:process';
 import fs, { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { access, constants as constants$1, stat } from 'node:fs/promises';
 import os from 'node:os';
 
@@ -9184,17 +9185,32 @@ class RedlightClient {
     environment;
     timeoutMs;
     platform;
+    stdio;
     constructor(options = {}) {
         this.executablePath = options.executablePath;
         this.environment = { ...process.env, ...options.environment };
         this.timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
         this.platform = options.platform ?? process.platform;
+        if (this.platform === "win32") {
+            this.stdio = new StdioTransport(async () => {
+                const executable = await this.resolveExecutable();
+                return spawn(executable, ["--stdio"], {
+                    cwd: path.win32.dirname(executable),
+                    windowsHide: true,
+                    env: this.environment,
+                    stdio: "pipe",
+                });
+            }, this.timeoutMs);
+        }
     }
     async command(args) {
-        return this.run([...args, "--json"]);
+        return this.stdio?.send(args) ?? this.run([...args, "--json"]);
     }
     async status() {
-        return this.run(["status", "--json"]);
+        return this.command(["status"]);
+    }
+    close() {
+        this.stdio?.close();
     }
     async resolveExecutable() {
         if (this.executablePath) {
@@ -9213,7 +9229,7 @@ class RedlightClient {
         const executable = await this.resolveExecutable();
         return new Promise((resolve, reject) => {
             const child = spawn(executable, args, {
-                cwd: (this.platform === "win32" ? path.win32 : path).dirname(executable),
+                cwd: path.dirname(executable),
                 windowsHide: true,
                 env: this.environment,
                 stdio: ["ignore", "pipe", "pipe"],
@@ -9269,6 +9285,103 @@ class RedlightClient {
                 }
             });
         });
+    }
+}
+const stdioIdleMs = 10_000;
+class StdioTransport {
+    start;
+    timeoutMs;
+    session;
+    queue = Promise.resolve();
+    constructor(start, timeoutMs) {
+        this.start = start;
+        this.timeoutMs = timeoutMs;
+    }
+    send(args) {
+        const request = this.queue.then(() => this.sendNext(args));
+        this.queue = request.catch(() => undefined);
+        return request;
+    }
+    close() {
+        // Let already queued commands finish before closing stdin.
+        this.queue = this.queue.then(() => {
+            if (this.session)
+                this.disconnect(this.session);
+        });
+    }
+    async sendNext(args) {
+        const session = this.session ?? await this.connect();
+        clearTimeout(session.idle);
+        return new Promise((resolve, reject) => {
+            const timeout = setTimeout(() => {
+                this.disconnect(session, new RedlightError("Redlight command timed out."));
+            }, this.timeoutMs);
+            session.pending = (result) => {
+                clearTimeout(timeout);
+                session.pending = undefined;
+                if (this.session === session) {
+                    session.idle = setTimeout(() => this.disconnect(session), stdioIdleMs);
+                }
+                if (result instanceof RedlightError)
+                    reject(result);
+                else
+                    resolve(result);
+            };
+            session.child.stdin.write(JSON.stringify(args) + "\n");
+        });
+    }
+    async connect() {
+        const child = await this.start();
+        const session = { child, stderr: "" };
+        this.session = session;
+        const failed = (error) => this.disconnect(session, new RedlightError(error.message));
+        child.on("error", failed);
+        child.stdin.on("error", failed);
+        child.stderr.setEncoding("utf8").on("data", (chunk) => {
+            session.stderr = (session.stderr + chunk).slice(-4096);
+        });
+        child.on("close", (code) => {
+            this.disconnect(session, new RedlightError(session.stderr.trim() || "The Redlight CLI session ended.", { exitCode: code ?? undefined, stderr: session.stderr }));
+        });
+        createInterface({ input: child.stdout, crlfDelay: Infinity })
+            .on("error", failed)
+            .on("line", (line) => this.receive(session, line));
+        return session;
+    }
+    receive(session, line) {
+        if (!session.pending)
+            return;
+        try {
+            const reply = JSON.parse(line);
+            if (typeof reply.status?.running === "boolean") {
+                session.pending(reply.status);
+            }
+            else if (typeof reply.exitCode === "number" && typeof reply.diagnostic?.error?.message === "string") {
+                session.pending(new RedlightError(reply.diagnostic.error.message, {
+                    exitCode: reply.exitCode,
+                    stderr: JSON.stringify(reply.diagnostic),
+                }));
+            }
+            else {
+                throw new Error("Missing status or diagnostic.");
+            }
+        }
+        catch (error) {
+            this.disconnect(session, new RedlightError(`Redlight returned an invalid CLI response: ${String(error)}`));
+        }
+    }
+    disconnect(session, error) {
+        if (this.session !== session)
+            return;
+        this.session = undefined;
+        clearTimeout(session.idle);
+        if (error) {
+            session.child.kill("SIGKILL");
+            session.pending?.(error);
+        }
+        else {
+            session.child.stdin.end();
+        }
     }
 }
 function executableCandidates(platform, environment, home) {

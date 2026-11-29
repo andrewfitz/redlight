@@ -28,7 +28,7 @@ screen's true colours (see [Screenshots, recordings and screen sharing](#screens
 
 ## tl;dr
 
-Free open source blue light filter mac app that:
+Free, source-available blue light filter mac app that:
 - goes total red (way past Night Shift limits)
 - white point reduction (dim without flickering)
 - b&w grayscale and saturation control
@@ -105,7 +105,7 @@ Free open source blue light filter mac app that:
 - **Learn my adjustments**: Auto learns how you set each slider at each time of day
 - **Clear by**: a wake time for Auto, alongside Deepest by
 - **Keep Night Shift off**, so the two tints do not stack
-- **Stream Deck** plugin with Toggle, Pause / Peek, Preset, Adjust and Status keys
+- **Stream Deck** plugin with Toggle, Hold to Peek, Pause, Resume, Preset, Adjust and Status keys
 - White Point now runs from 0 to 100%, and Auto works at any latitude
 
 See the [changelog](CHANGELOG.md) for everything, and for earlier releases.
@@ -404,19 +404,20 @@ for next time.
 
 The Stream Deck plugin is in [`StreamDeck/`](StreamDeck). Double-click
 `StreamDeck/dist/com.redlight.app.streamdeck.streamDeckPlugin` to install it in the Stream
-Deck app (7.1 or later, on macOS 14 or later), then drag Redlight's actions onto keys:
+Deck app (7.1 or later on macOS 14 or Windows 11 24H2 and later), then drag Redlight's actions onto keys.
 
 - **Toggle Redlight**: on or off; the key shows the state and the current values
-- **Pause / Peek**: tap to pause or resume; hold to see true colours until you let go, like
-  the Pause shortcut
+- **Hold to Peek**: hold to see true colours until you let go
+- **Pause Redlight** and **Resume Redlight**: start and end a timed pause
 - **Redlight Preset**: Day, Warm, Sunset, Night or Late, chosen in the key's settings
 - **Adjust Redlight**: Color Temp or White Point by a set step per press; on Stream Deck +,
   turn a dial to adjust and press it to reset
-- **Redlight Status**: a live readout of Color Temp (in kelvin where it has one), White Point,
-  Auto, Pause and the app in front
+- **Redlight Status** gives a live readout of Color Temp (in kelvin where available), White Point,
+  Auto and Pause.
 
-It works through the `redlight` command, so the command line must be installed (see
-[Command line](#command-line)). To build it: `cd StreamDeck && npm install && npm run build && npm run pack`.
+It uses the `redlight` command. On macOS, install it using the steps under [Command line](#command-line).
+On Windows, the per-user installer includes the CLI. To build the plugin, run
+`npm ci && npm run build && npm run validate && npm run pack` in `StreamDeck/`.
 
 ## Screenshots, recordings and screen sharing
 
@@ -530,4 +531,6 @@ metadata, versions, extension entry point, entitlements and code signatures.
 
 ## License
 
-MIT
+[PolyForm Shield 1.0.0](LICENSE.md). Use Redlight at home or at work, modify it for your own use,
+or contribute changes back. The license restricts using Redlight or its code to provide a
+competing product.

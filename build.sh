@@ -110,6 +110,7 @@ VOLUME="$STAGE/volume"
 APP="$VOLUME/Redlight.app"
 CONTENTS="$APP/Contents"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
+cp "$ROOT/LICENSE.md" "$CONTENTS/Resources/LICENSE.md"
 
 cp "$BIN_DIR/Redlight" "$CONTENTS/MacOS/Redlight"
 
@@ -148,7 +149,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
     <key>NSHumanReadableCopyright</key>
-    <string>© ${YEAR} Andrew Fitzgerald. MIT License.</string>
+    <string>© ${YEAR} Andrew Fitzgerald. PolyForm Shield License 1.0.0.</string>
     <key>CFBundleVersion</key>
     <string>${BUILD_NUMBER}</string>
     <key>CFBundleShortVersionString</key>

@@ -122,11 +122,6 @@
       ]
     }
   ],
-  "ApplicationsToMonitor": {
-    "mac": [
-      "com.redlight.app"
-    ]
-  },
   "Author": "Redlight",
   "Category": "Redlight",
   "CategoryIcon": "imgs/list/category",
@@ -152,5 +147,5 @@
     "MinimumVersion": "7.1"
   },
   "UUID": "com.redlight.app.streamdeck",
-  "Version": "0.2.1.0"
+  "Version": "0.2.2.0"
 }

@@ -1,6 +1,6 @@
 {
   "name": "redlight-streamdeck",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "Redlight controls and live status for Stream Deck",
   "type": "module",

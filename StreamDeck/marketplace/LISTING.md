@@ -13,9 +13,9 @@ Requires Redlight 2.0.0 and Stream Deck software 7.1 or later. Install and open 
 
 AI assisted with plugin development, listing copy, and supporting artwork. The previews illustrate the plugin’s controls with example readings.
 
-## Release notes for 0.2.1
+## Release notes for 0.2.2
 
-Adds Windows support and updates the action-list and plugin icons, including distinct artwork for Peek, Pause, and Resume. Existing key and dial assignments carry over.
+Adds Windows support and updates the action-list and plugin icons, including distinct artwork for Peek, Pause, and Resume. On Windows, live status and key and dial actions share a background CLI session. Existing assignments carry over.
 
 ## Maker Console files
 
