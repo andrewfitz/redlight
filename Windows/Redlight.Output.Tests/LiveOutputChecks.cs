@@ -87,8 +87,10 @@ internal static class LiveOutputChecks
             var changedTint = OverlayTint.For(changedEffect);
             output.Apply([changedEffect]);
             uint updated = swatch.WaitFor(pixel => MatchesBlend(pixel, 0xffffff, changedTint));
-            var dimmed = active[0] with { Color = 100, Whitepoint = 60 };
-            var darker = dimmed with { Whitepoint = 40 };
+            var dimmed = active[0] with { Color = 100, Whitepoint = 30 };
+            var darker = dimmed with { Whitepoint = 20 };
+            Require(OverlayTint.For(dimmed).Alpha != OverlayTint.For(darker).Alpha,
+                "The opacity-only fixture must use different opacity values.");
             foreach (var value in new[] { dimmed, darker })
             {
                 var opacityOnly = OverlayTint.For(value);
