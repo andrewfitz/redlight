@@ -14,26 +14,47 @@ internal static class LiveOutputChecks
         using var output = new WindowsDisplayOutput(preferSdrGamma: false, allowDesktopColorTransform: true);
         var keys = output.GetDisplays().Select(display => display.Key).ToArray();
         Require(keys.Length > 0, "The live desktop check needs an active SDR display.");
-        using var observer = new WindowsDesktopColorTransform();
-        uint session = observer.LocalSession() ?? throw new InvalidOperationException("An unlocked native Windows session is required.");
-        string? blocked = observer.BlockReason(session, keys);
-        Require(blocked is null, blocked ?? "");
         var identity = new ColorTransformDemand(100, false).Matrix();
-        Require(observer.Read()?.SequenceEqual(identity) == true, "The baseline Windows matrix must be identity.");
+        Require(ReadDesktopMatrix(keys).SequenceEqual(identity), "The baseline Windows matrix must be identity.");
         var effects = keys.Select(key => new DisplayEffect(key, true, 55, 80, 100, false)).ToArray();
         output.Apply(effects);
         var reports = output.GetReports();
         Require(reports.Count == keys.Length && reports.All(report => report is
             { State: "active", Backend: "Windows desktop-wide color transform" }),
             string.Join(" | ", reports.Select(report => report.Backend + ": " + report.Detail)));
-        Require(observer.Read()?.SequenceEqual(ColorTransformDemand.For(effects[0]).Matrix()) == true,
+        Require(ReadDesktopMatrix(keys).SequenceEqual(ColorTransformDemand.For(effects[0]).Matrix()),
             "Windows must confirm the same warmth and white point in an independent readback.");
         Console.WriteLine("Full desktop warmth and dimming active.");
         // Allow the operator to compare the open Start menu before and after the effect.
         Thread.Sleep(TimeSpan.FromSeconds(8));
         output.Apply([]);
-        Require(observer.Read()?.SequenceEqual(identity) == true, "Removing the effect must restore the original matrix.");
+        Require(ReadDesktopMatrix(keys).SequenceEqual(identity), "Removing the effect must restore the original matrix.");
         Console.WriteLine("The Windows desktop-wide color matrix returned to its baseline.");
+    }
+
+    private static float[] ReadDesktopMatrix(string[] keys)
+    {
+        var exe = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate the readback executable.");
+        var start = new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        if (Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            start.ArgumentList.Add(typeof(LiveOutputChecks).Assembly.Location);
+        start.ArgumentList.Add("--read-desktop-matrix");
+        foreach (var key in keys)
+            start.ArgumentList.Add(key);
+        using var reader = Process.Start(start) ?? throw new InvalidOperationException("Cannot start readback.");
+        var timeout = TimeSpan.FromSeconds(15);
+        string data = reader.StandardOutput.ReadToEndAsync().WaitAsync(timeout).GetAwaiter().GetResult();
+        Require(reader.WaitForExit(timeout) && reader.ExitCode == 0, "Windows desktop matrix readback failed: " + data);
+        return System.Text.Json.JsonSerializer.Deserialize<float[]>(data) ?? throw new InvalidOperationException("Invalid readback.");
+    }
+
+    internal static void PrintDesktopMatrix(string[] keys)
+    {
+        using var observer = new WindowsDesktopColorTransform();
+        uint session = observer.LocalSession() ?? throw new InvalidOperationException("A local Windows session is required.");
+        string? blocked = observer.BlockReason(session, keys);
+        Require(blocked is null, blocked ?? "");
+        Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(observer.Read()));
     }
 
     internal static void Run(bool useCompositor, bool testCaptureExclusion, bool testMultipleDisplays,

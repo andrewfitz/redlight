@@ -193,7 +193,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         compositorAccessibilityInactive = enabled && matrixNative?.WindowedAccessibilityInactive() == true;
         if (enabled && compositor is null)
         {
-            compositor = new MonitorColorOutput(excludeCompositorFromCapture);
+            compositor = new MonitorColorOutput(excludeCompositorFromCapture, matrixNative!.Initialize);
             compositor.RefreshFailed += () => PostMessage(watcher, ReconcileOutputs);
         }
         else if (enabled)
@@ -377,6 +377,8 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             try { CloseCompositor(source); }
             catch (Exception error) { errors.Add(error.Message); }
         }
+        try { compositor?.Dispose(); }
+        catch (Exception error) { errors.Add(error.Message); }
         try
         {
             if (matrix?.HasPendingRecovery == true)
@@ -385,8 +387,6 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             if (matrix?.Error is { } error)
                 errors.Add(error);
         }
-        catch (Exception error) { errors.Add(error.Message); }
-        try { compositor?.Dispose(); }
         catch (Exception error) { errors.Add(error.Message); }
         try
         {

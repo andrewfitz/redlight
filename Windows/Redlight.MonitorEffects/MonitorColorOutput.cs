@@ -48,9 +48,12 @@ public sealed class MonitorColorOutput : IDisposable
 
     private sealed record Retry(int DelayMs, long NotBefore, string Detail);
 
-    public MonitorColorOutput(bool excludeFromCapture = false)
+    private readonly Func<bool>? initializeMagnification;
+
+    public MonitorColorOutput(bool excludeFromCapture = false, Func<bool>? initializeMagnification = null)
     {
         this.excludeFromCapture = excludeFromCapture;
+        this.initializeMagnification = initializeMagnification;
         procedure = WindowProc;
     }
 
@@ -251,7 +254,7 @@ public sealed class MonitorColorOutput : IDisposable
             DestroyWindow(refreshWindow);
         if (registered)
             UnregisterClass(hostClass, instance);
-        if (initialized)
+        if (initialized && initializeMagnification is null)
             MagUninitialize();
         disposed = true;
     }
@@ -275,7 +278,7 @@ public sealed class MonitorColorOutput : IDisposable
         }
         if (!initialized)
         {
-            Require(MagInitialize(), "Initialize Windows Magnification");
+            Require(initializeMagnification?.Invoke() ?? MagInitialize(), "Initialize Windows Magnification");
             initialized = true;
         }
         if (!registered)

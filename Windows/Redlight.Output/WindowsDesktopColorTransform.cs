@@ -73,9 +73,12 @@ internal sealed class WindowsDesktopColorTransform : IDesktopColorTransformNativ
             return displayError;
         if (!AccessibilityInactive() || !MagnifierAbsent(session))
             return "Turn off Windows Magnifier, contrast themes, and color filters to use Redlight's desktop-wide color transforms.";
-        if (!Initialize() || !MagGetFullscreenTransform(out float zoom, out int x, out int y) ||
-            zoom != 1f || x != 0 || y != 0)
-            return "The Windows fullscreen color transform is unavailable while magnification is active or unknown.";
+        if (!Initialize())
+            return "Windows could not initialize desktop magnification for the color filter.";
+        if (!MagGetFullscreenTransform(out float zoom, out int x, out int y))
+            return "Windows could not read the fullscreen magnification settings.";
+        if (zoom != 1f || x != 0 || y != 0)
+            return "Windows fullscreen magnification is active.";
 
         return null;
     }
@@ -139,7 +142,7 @@ internal sealed class WindowsDesktopColorTransform : IDesktopColorTransformNativ
         }
     }
 
-    private bool Initialize()
+    internal bool Initialize()
     {
         try
         {

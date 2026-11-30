@@ -10,6 +10,14 @@ if (args is ["--swatch-click-target", var filterProcess])
     return;
 }
 
+if (args is ["--read-desktop-matrix", .. var keys])
+{
+    if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100))
+        throw new PlatformNotSupportedException("The desktop readback requires Windows 11 24H2.");
+    LiveOutputChecks.PrintDesktopMatrix(keys);
+    return;
+}
+
 DesktopColorTransformTests.Run();
 DisplayConfigurationTests.Run();
 MonitorColorMatrixTests.Run();
