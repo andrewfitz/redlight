@@ -2,7 +2,7 @@
 //
 // make-icon.swift — builds the Redlight app icon set from its master artwork.
 //
-// The master is `Resources/AppIcon.png`: the face of a beige 1990s CRT monitor with a red sun
+// The master is `Resources/AppIcon.png`: the face of a 1990s CRT monitor in warm, matte ceramic white, with a red sun
 // setting over the sea on its screen, 1024×1024 and already on the macOS icon grid (an 824 px
 // rounded-square tile with a 100 px transparent margin), prepared from generated artwork by
 // cropping its tile and masking the corners.
@@ -10,6 +10,9 @@
 //
 //   swift Tools/make-icon.swift [output.iconset] [master.png]
 //   iconutil -c icns output.iconset -o Redlight.icns
+//
+// From the repository root, refresh the Windows app icon from the same master with ImageMagick:
+//   magick Resources/AppIcon.png -strip -define icon:auto-resize=256,128,96,64,48,40,32,24,20,16 Windows/Packaging/Redlight.ico
 //
 import AppKit
 
