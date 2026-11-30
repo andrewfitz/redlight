@@ -30,6 +30,17 @@ internal static class DesktopPreferenceTests
                 if (legacy.Current.ExcludeCompositorFromCapture != exclude)
                     throw new Exception("Loading a saved capture preference must preserve the explicit choice.");
             }
+            foreach (bool allow in new[] { false, true })
+            {
+                File.WriteAllText(outputPath, JsonSerializer.Serialize(new { allowDesktopColorTransform = allow }));
+                legacy.Load();
+                if (legacy.Current.AllowDesktopColorTransform != allow)
+                    throw new Exception("An explicit desktop filter preference must survive upgrade.");
+            }
+            File.WriteAllText(outputPath, "{}");
+            legacy.Load();
+            if (!legacy.Current.AllowDesktopColorTransform)
+                throw new Exception("Profiles without a desktop filter preference must enable shell coverage.");
             var oversizedOutput = new string(' ', 16 * 1024) + "{}";
             var oversizedShortcuts = new string(' ', 64 * 1024) + "[]";
             File.WriteAllText(outputPath, oversizedOutput);

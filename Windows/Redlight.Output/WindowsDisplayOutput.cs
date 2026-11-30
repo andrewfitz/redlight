@@ -66,7 +66,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private DesktopColorTransform? matrix;
     private WindowsDesktopColorTransform? matrixNative;
     private MonitorColorOutput? compositor;
-    private bool preferSdrGamma, allowDesktopColorTransform, compositorAvailable, compositorAccessibilityInactive, matrixAvailable;
+    private bool preferSdrGamma, allowDesktopColorTransform, compositorAvailable, compositorAccessibilityInactive, matrixAvailable, desktopWideAvailable;
     private bool? useMonitorCompositor;
     private bool excludeCompositorFromCapture;
     private DisplayEffect[] desired = [];
@@ -129,7 +129,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     {
         this.createTestTint = createTestTint;
         this.preferSdrGamma = preferSdrGamma ?? (Environment.GetEnvironmentVariable(NativeGammaOutput.OptInVariable) != "0");
-        this.allowDesktopColorTransform = allowDesktopColorTransform ?? (Environment.GetEnvironmentVariable(MatrixOptIn) == "1");
+        this.allowDesktopColorTransform = allowDesktopColorTransform ?? (Environment.GetEnvironmentVariable(MatrixOptIn) != "0");
         this.useMonitorCompositor = useMonitorCompositor;
         this.excludeCompositorFromCapture = excludeCompositorFromCapture;
         procedure = WindowProc;
@@ -143,7 +143,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
 
     public OutputCapabilities Capabilities => new(Saturation: Volatile.Read(ref compositorAvailable),
         PerDisplayInvert: Volatile.Read(ref compositorAvailable), PerDisplayFilter: true,
-        DesktopWideColorTransform: Volatile.Read(ref allowDesktopColorTransform) && Volatile.Read(ref matrixAvailable));
+        DesktopWideColorTransform: Volatile.Read(ref desktopWideAvailable));
     public bool SupportsFastTransitions
     {
         get
@@ -168,7 +168,11 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             this.useMonitorCompositor == useMonitorCompositor && this.excludeCompositorFromCapture == excludeCompositorFromCapture)
             return;
         if (this.preferSdrGamma != preferSdrGamma)
+        {
             gamma?.ClearRejections();
+            if (preferSdrGamma && matrix?.IsActive == true)
+                matrix.Apply([], displayKeys);
+        }
         this.preferSdrGamma = preferSdrGamma;
         Volatile.Write(ref this.allowDesktopColorTransform, allowDesktopColorTransform);
         this.excludeCompositorFromCapture = excludeCompositorFromCapture;
@@ -634,7 +638,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             Interlocked.Exchange(ref refreshPending, 0);
     }
 
-    private bool HasMatrixDemand => allowDesktopColorTransform && matrixAvailable &&
+    private bool MatrixAllowed => allowDesktopColorTransform && !forceOverlay && useMonitorCompositor != true;
+
+    private bool HasMatrixDemand => MatrixAllowed && matrixAvailable &&
         desired.Any(effect => !ColorTransformDemand.For(effect).IsNeutral);
 
     private bool CompositorNeedsAccessibilityCheck => CompositorAllowed && desired.Any(MonitorColorMatrix.IsNeeded);
@@ -1096,7 +1102,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         var effects = new Dictionary<string, DisplayEffect>(effective.Length, StringComparer.OrdinalIgnoreCase);
         foreach (var effect in effective)
             effects.TryAdd(effect.Key, effect);
-        bool wantsMatrix = allowDesktopColorTransform &&
+        bool wantsMatrix = MatrixAllowed && matrixAvailable &&
             effective.Any(effect => !ColorTransformDemand.For(effect).IsNeutral);
         bool allSdr = screens.All(screen => screen.Sdr && !screen.Mirrored && !screen.Overlapping);
         bool matrixUniform = wantsMatrix && allSdr && screens.Length == effective.Length &&
@@ -1127,7 +1133,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         }
         var gammaRestoreErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         HashSet<string>? gammaEligible = null;
-        if (recoveredMatrix && !matrixUniform && !forceOverlay && preferSdrGamma && useMonitorCompositor != true)
+        if (recoveredMatrix && !forceOverlay && preferSdrGamma && useMonitorCompositor != true)
         {
             foreach (var screen in screens)
             {
@@ -1138,6 +1144,22 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             }
         }
 
+        // Prefer the calibrated hardware curve when it can render the complete request on every
+        // display. If any driver declines, release all accepted ramps before trying the global matrix.
+        Dictionary<string, string>? acceptedGamma = null;
+        if (matrixUniform && !matrix!.HasPendingRestore && recoveredMatrix && hdrRestoreErrors.Count == 0 &&
+            gammaEligible?.Count == screens.Length)
+        {
+            acceptedGamma = new(StringComparer.OrdinalIgnoreCase);
+            foreach (var screen in screens)
+            {
+                if (!TryGamma(screen.Source, effects[screen.Descriptor.Key], out string detail))
+                    break;
+                acceptedGamma.Add(screen.Source, detail);
+            }
+        }
+        bool useMatrix = matrixUniform && acceptedGamma?.Count != screens.Length;
+
         foreach (var screen in screens)
         {
             if (gammaEligible?.Contains(screen.Source) != true)
@@ -1146,14 +1168,14 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
 
         foreach (string source in gammaSources.ToArray())
         {
-            if (gammaEligible?.Contains(source) != true && !gamma!.Restore(source, out string detail))
+            if ((useMatrix || gammaEligible?.Contains(source) != true) && !gamma!.Restore(source, out string detail))
                 gammaRestoreErrors[source] = detail;
             if (!gamma!.HasRetainedLease(source))
                 gammaSources.Remove(source);
         }
 
         // Restore the previous backend before another global/native path can take ownership.
-        if (recoveredMatrix && matrixUniform && gammaRestoreErrors.Count == 0 && hdrRestoreErrors.Count == 0)
+        if (recoveredMatrix && useMatrix && gammaRestoreErrors.Count == 0 && hdrRestoreErrors.Count == 0)
             matrix!.Apply(effective, activeDisplayKeys);
         else if (matrix!.HasPendingRestore)
             matrix.Apply([], activeDisplayKeys);
@@ -1206,16 +1228,23 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                 }
             }
 
+            if (matrixActive || matrixRestorePending)
+            {
+                updated.Add(Report(screen, matrixActive ? "active" : "error", matrixActive
+                    ? "Windows confirmed the desktop-wide color transform for the active SDR displays."
+                    : matrix.Error ?? "Waiting for Windows to restore the desktop-wide filter.", MatrixBackend,
+                    canComposite: matrixActive, canTint: matrixActive));
+                continue;
+            }
+
             var tint = effect is null ? default : OverlayTint.For(effect);
-            bool canComposite = recoveredMatrix && compositorReady && screen.Sdr && !matrix.HasPendingRestore && !matrixActive;
+            bool canComposite = compositorReady && screen.Sdr;
             string? gammaDetail = gammaRestoreErrors.GetValueOrDefault(screen.Source);
             if (gammaDetail is null && effect is not null && !matrix.HasPendingRestore && gammaEligible?.Contains(screen.Source) == true)
             {
-                var gammaEffect = effect.Enabled ? effect : effect with { Enabled = true, Color = 100, Whitepoint = 100 };
-                bool success = gamma!.TryApply(screen.Source, gammaEffect, out gammaDetail);
-                // A recovered journal can introduce leases for more than this source.
-                gammaSources.Clear();
-                gammaSources.UnionWith(gamma.RetainedSources);
+                bool success = !useMatrix && acceptedGamma is not null && acceptedGamma.TryGetValue(screen.Source, out gammaDetail);
+                if (!success)
+                    success = TryGamma(screen.Source, effect, out gammaDetail);
                 if (success)
                 {
                     CloseCompositor(screen.Source);
@@ -1223,7 +1252,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                         gammaDetail + " Hardware optical output has not been measured.", screen.DisplayMode));
                     continue;
                 }
-                gammaRetryPending |= !gamma.IsRejected(screen.Source, gammaEffect);
+                gammaRetryPending |= !gamma!.IsRejected(screen.Source, GammaEffect(effect));
             }
             if (gammaRestoreErrors.ContainsKey(screen.Source) || gamma!.HasPendingRestore(screen.Source))
             {
@@ -1254,6 +1283,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                         compositorDetail += " SDR gamma fallback. " + gammaDetail;
                     if (wantsMatrix && matrixError is not null)
                         compositorDetail += " " + matrixError;
+                    compositorDetail += " " + WindowCoverageDetail;
                     if (screen.Mirrored)
                         compositorDetail += " One effect applies to every duplicate of this desktop source.";
                     updated.Add(new(key, compositor.HasCaptureError(screen.Source) ? "partial" : "active",
@@ -1264,8 +1294,8 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             }
             CloseCompositor(screen.Source);
 
-            bool invert = !matrixActive && effect?.Inverted == true;
-            bool saturation = !matrixActive && effect is { Enabled: true, Saturation: < 100 };
+            bool invert = effect?.Inverted == true;
+            bool saturation = effect is { Enabled: true, Saturation: < 100 };
             string? unsupported = (invert, saturation) switch
             {
                 (true, true) => "Per-display inversion and saturation are unavailable.",
@@ -1273,9 +1303,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                 (false, true) => "Per-display saturation is unavailable.",
                 _ => null
             };
-            if ((wantsMatrix || matrixRestorePending) && matrixError is not null)
+            if (wantsMatrix && (invert || saturation) && matrixError is not null)
                 unsupported = matrixError;
-            string? reportDetail = unsupported;
+            string? reportDetail = unsupported ?? (wantsMatrix && tint.Alpha > 0 ? matrixError : null);
             if (screen.Mirrored)
                 reportDetail = (reportDetail is null ? "" : reportDetail + " ") + "One effect applies to every duplicate of this desktop source.";
             if (inventoryRetryPending)
@@ -1288,15 +1318,12 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                 reportDetail = (reportDetail is null ? "" : reportDetail + " ") + "Per-display compositor fallback. " + compositorDetail;
             if (tint.Alpha == 0)
             {
-                string state = matrixRestorePending ? "error" : matrixActive ? "active" :
-                    unsupported is null ? "inactive" : "unsupported";
-                string detail = reportDetail ?? (matrixActive
-                    ? "Verified desktop-wide color effect readback."
-                    : suspended || !desktopAvailable
+                string state = unsupported is null ? "inactive" : "unsupported";
+                string detail = reportDetail ?? (suspended || !desktopAvailable
                         ? "Display effects are suspended while the Windows desktop is unavailable."
                         : "No tint is active.");
                 updated.Add(Report(screen, state, detail,
-                    matrixActive ? MatrixBackend : hdr.Target is not null ? HdrProfileBackend :
+                    hdr.Target is not null ? HdrProfileBackend :
                         useMonitorCompositor == true && canComposite ? CompositorBackend : Backend,
                     canComposite || hdr.Target is not null, screen.Hdr && !screen.Mirrored ? hdr.State : null));
                 continue;
@@ -1314,16 +1341,14 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                     ? "Composited scRGB HDR tint and dimming."
                     : screen.Mode is DisplayConfiguration.ColorMode.Hdr or DisplayConfiguration.ColorMode.AdvancedColor
                         ? "Composited layered tint and dimming. Advanced Color tone mapping may vary."
-                        : matrixActive
-                            ? "Composited tint and dimming with verified desktop-wide color effect readback."
-                            : "Composited tint and dimming. Tone curve and capture behavior may differ from hardware output.";
-                string detail = reportDetail is null ? tintDetail : reportDetail + " " + tintDetail;
+                        : "Composited tint and dimming. Tone curve and capture behavior may differ from hardware output.";
+                string detail = (reportDetail is null ? tintDetail : reportDetail + " " + tintDetail) + " " + WindowCoverageDetail;
                 if (effect!.Color < 100 && tint.ColorRef != 0 && tintBackend != HdrTintBackend)
                     detail += " Warm overlay tint lifts blacks and approximates the selected white point and color temperature.";
                 if (tintBackend is GpuTintBackend or HdrTintBackend)
                     detail += " DXGI adapter " + gpuTint!.Adapter + ".";
-                updated.Add(Report(screen, matrixRestorePending ? "error" : unsupported is null && captureError is null ? "active" : "partial",
-                    detail, matrixActive ? tintBackend + " + " + MatrixBackend : tintBackend, canComposite,
+                updated.Add(Report(screen, unsupported is null && captureError is null ? "active" : "partial",
+                    detail, tintBackend, canComposite,
                     screen.Hdr && !screen.Mirrored ? hdr.State : null));
             }
             catch (Win32Exception error)
@@ -1375,6 +1400,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                 hdrTintFailures.Remove(key);
         }
         UpdateWindowOrderWatch();
+        Volatile.Write(ref desktopWideAvailable, MatrixAllowed && matrixAvailable);
         Volatile.Write(ref compositorAvailable, updated.Any(report => report.SupportsSaturation));
         if (!reports.SequenceEqual(updated))
             Volatile.Write(ref reports, Array.AsReadOnly(updated.ToArray()));
@@ -1403,6 +1429,20 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             KillTimer(watcher, 1);
             nativeWatch = false;
         }
+    }
+
+    private const string WindowCoverageDetail = "Start, Search and Quick Settings can appear above this window-based filter.";
+
+    private static DisplayEffect GammaEffect(DisplayEffect effect) => effect.Enabled ? effect :
+        effect with { Enabled = true, Color = 100, Whitepoint = 100, Saturation = 100 };
+
+    private bool TryGamma(string source, DisplayEffect effect, out string detail)
+    {
+        bool success = gamma!.TryApply(source, GammaEffect(effect), out detail);
+        // Recovering the journal can introduce leases for other sources.
+        gammaSources.Clear();
+        gammaSources.UnionWith(gamma.RetainedSources);
+        return success;
     }
 
     private static bool CanUseGamma(DisplayEffect? effect) => effect is not null &&

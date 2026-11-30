@@ -76,25 +76,9 @@ internal static unsafe partial class DisplayConfiguration
                 continue;
 
             var target = new TargetName { Header = new(2, (uint)sizeof(TargetName), path.Target.Adapter, path.Target.Id) };
-            var color = new ColorInfo
-            {
-                Header = new(GetAdvancedColorInfo2, (uint)sizeof(ColorInfo), path.Target.Adapter, path.Target.Id)
-            };
             string sourceName = new(source.Name);
             bool knownTarget = DisplayConfigGetDeviceInfo(&target.Header) == 0;
-            var mode = ColorMode.Unknown;
-            if (path.Target.Available != 0)
-            {
-                if (DisplayConfigGetDeviceInfo(&color.Header) == 0)
-                    mode = ClassifyColorMode(color.Mode, color.Flags);
-                else
-                {
-                    // The legacy request cannot distinguish HDR from wide-color SDR.
-                    color.Header = new(9, (uint)sizeof(ColorInfo) - sizeof(uint), path.Target.Adapter, path.Target.Id);
-                    if (DisplayConfigGetDeviceInfo(&color.Header) == 0 && (color.Flags & (AdvancedColorActive | 4)) == 0)
-                        mode = ColorMode.Sdr;
-                }
-            }
+            var mode = path.Target.Available != 0 ? ReadColorMode(path.Target) : ColorMode.Unknown;
             if (!outputs.TryGetValue(sourceName, out var targets))
             {
                 targets = [];
@@ -106,6 +90,18 @@ internal static unsafe partial class DisplayConfiguration
                 path.Source.Adapter, path.Source.Id, path.Target.Adapter, path.Target.Id));
         }
         return outputs;
+    }
+
+    internal static ColorMode ReadColorMode(TargetPath target)
+    {
+        var color = new ColorInfo { Header = new(GetAdvancedColorInfo2, (uint)sizeof(ColorInfo), target.Adapter, target.Id) };
+        if (DisplayConfigGetDeviceInfo(&color.Header) == 0)
+            return ClassifyColorMode(color.Mode, color.Flags);
+
+        // Legacy APIs can confirm SDR only when advanced and wide color are both inactive.
+        color.Header = new(9, (uint)sizeof(ColorInfo) - sizeof(uint), target.Adapter, target.Id);
+        return DisplayConfigGetDeviceInfo(&color.Header) == 0 && (color.Flags & (AdvancedColorActive | 4)) == 0
+            ? ColorMode.Sdr : ColorMode.Unknown;
     }
 
     internal static ColorMode SourceColorMode(IReadOnlyList<Output>? targets)

@@ -28,7 +28,7 @@ internal sealed class OutputSettings(string directory)
                 bool fresh = !File.Exists(Path.Combine(directory, "settings.json")) &&
                     !File.Exists(Path.Combine(directory, "hotkeys.json"));
                 Current = new(Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_SDR_GAMMA") != "0",
-                    Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_DESKTOP_TRANSFORM") == "1",
+                    Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_DESKTOP_TRANSFORM") != "0",
                     Environment.GetEnvironmentVariable("REDLIGHT_WINDOWS_MONITOR_COMPOSITOR") switch
                     {
                         "1" => true,

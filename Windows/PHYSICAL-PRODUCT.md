@@ -36,6 +36,10 @@ The terminal prints the run folder under `%LOCALAPPDATA%\Redlight-Physical-Evide
 
 A pass covers the tested portable package, OS, graphics driver, and desktop configuration. Installer and update behavior require separate tests. The SDR swatch samples digital desktop pixels and, where applicable, gamma readback. Mark visible tint and restoration from your own observations. An optical match to macOS requires panel measurements. Physical ARM64, other display configurations, sleep or hot-plug, exclusive fullscreen, protected video and other capture paths need their own trials.
 
+## Check Start and Quick Settings
+
+Open the packaged app, select the Warm preset, and open Start, Search (Win+S), and Quick Settings (Win+A). Compare the white text and gray backgrounds with Redlight on and paused. Record which panels changed and the active backend in Redlight’s display report. Repeat on each monitor you want to qualify. On SDR, the gamma ramp and the desktop-wide color transform can cover shell panels. On HDR, look for **Windows HDR calibration profile**. A window-based fallback can leave shell panels unchanged.
+
 ## Opt-in HDR check
 
 Use the extracted kit with **Use HDR** enabled in Windows Settings for the monitor you want to qualify. Use an extended desktop if another monitor is attached, keep Night light and other screen filters off, and quit Redlight. Read the monitor list first. This command only queries Windows.

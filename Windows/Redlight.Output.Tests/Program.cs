@@ -18,6 +18,14 @@ HdrProfileSessionTests.Run();
 HdrColorProfileTests.Run();
 HdrTintTests.Run();
 
+if (args is ["--live-desktop-wide"])
+{
+    if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 26100))
+        throw new PlatformNotSupportedException("The desktop-wide live check requires Windows 11 24H2.");
+    LiveOutputChecks.VerifyDesktopWide();
+    return;
+}
+
 if (args is ["--hdr-tint-warp"])
 {
     if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 15063))

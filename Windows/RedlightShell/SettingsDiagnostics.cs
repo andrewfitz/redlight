@@ -210,10 +210,10 @@ internal sealed partial class SettingsPage
                 advanced.Children.Add(Body("Applies to the standard overlay and per-display compositor. Results depend on the capture app and graphics driver."));
             }
         }
-        advanced.Children.Add(Body("SDR hardware gamma applies color through a compatible display driver. Redlight uses its standard overlay if hardware gamma is unavailable."));
+        advanced.Children.Add(Body("SDR hardware gamma applies color through a compatible display driver. If the driver declines, Redlight checks whether it can filter the entire desktop."));
         advanced.Children.Add(Switch("Prefer SDR hardware gamma", "PreferSdrGamma",
             gammaEnabled, on => new { command = "outputPreferences", preferSdrGamma = on }));
-        advanced.Children.Add(Body("Desktop-wide color applies inversion and saturation to the entire Windows desktop. Those effects cannot differ by display with this backend."));
+        advanced.Children.Add(Body("Desktop-wide color includes Start, Search and Quick Settings. It supports warmth, white point, saturation and inversion when all active displays use SDR and share the same settings."));
         advanced.Children.Add(Switch("Allow desktop-wide color transforms", "AllowDesktopColorTransform",
             desktopTransformEnabled,
             on => new { command = "outputPreferences", allowDesktopColorTransform = on }));
@@ -235,7 +235,7 @@ internal sealed partial class SettingsPage
             return;
 
         var desktop = Card("Desktop-wide effects");
-        desktop.Children.Add(Body("All active displays must use SDR and matching inversion and saturation settings."));
+        desktop.Children.Add(Body("All active displays must use SDR and matching color, white point, saturation and inversion settings."));
         var invertedCount = displays.Count(display => Truth(display, "inverted"));
         if (invertedCount > 0 && invertedCount < displays.Length)
             desktop.Children.Add(Body("Inversion currently differs by display."));

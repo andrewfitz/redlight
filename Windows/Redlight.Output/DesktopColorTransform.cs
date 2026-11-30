@@ -1,34 +1,23 @@
 using Redlight.Engine;
+using Redlight.MonitorEffects;
 using System.Text.Json;
 
 namespace Redlight.Output;
 
-internal readonly record struct ColorTransformDemand(double Saturation, bool Inverted)
+internal readonly record struct ColorTransformDemand(double Saturation, bool Inverted, double Color = 100, double Whitepoint = 100)
 {
-    internal bool IsNeutral => Saturation == 100 && !Inverted;
+    internal bool IsNeutral => Color == 100 && Whitepoint == 100 && Saturation == 100 && !Inverted;
 
-    internal static ColorTransformDemand For(DisplayEffect effect) =>
-        new(effect.Enabled ? Math.Clamp(effect.Saturation, 0, 100) : 100, effect.Inverted);
+    internal static ColorTransformDemand For(DisplayEffect effect) => effect.Enabled
+        ? new(Math.Clamp(effect.Saturation, 0, 100), effect.Inverted, Math.Clamp(effect.Color, 0, 100),
+            Math.Clamp(effect.Whitepoint, 0, 100))
+        : new(100, effect.Inverted);
 
     internal float[] Matrix()
     {
-        float saturation = (float)(Saturation / 100);
-        float sign = Inverted ? -1f : 1f;
-        float gray = sign * (1f - saturation);
-        float red = gray * 0.2126f;
-        float green = gray * 0.7152f;
-        float blue = gray * 0.0722f;
-        float retained = sign * saturation;
-        float offset = Inverted ? 1f : 0f;
-
-        // Magnification multiplies an RGBA row vector. The last row adds the RGB offset.
-        return [
-            retained + red, red, red, 0, 0,
-            green, retained + green, green, 0, 0,
-            blue, blue, retained + blue, 0, 0,
-            0, 0, 0, 1, 0,
-            offset, offset, offset, 0, 1
-        ];
+        var matrix = new float[MonitorColorMatrix.CoefficientCount];
+        MonitorColorMatrix.Write(new DisplayEffect("", true, Color, Whitepoint, Saturation, Inverted), matrix);
+        return matrix;
     }
 }
 
@@ -149,7 +138,7 @@ internal sealed class DesktopColorTransform(IDesktopColorTransformNative native,
         if (requestedKeys.Count != effects.Count || requestedKeys.Count == 0 ||
             !requestedKeys.SetEquals(activeOutputKeys) || effects.Any(effect => ColorTransformDemand.For(effect) != demand))
         {
-            Restore("Saturation and inversion require the same settings on every active display.");
+            Restore("The desktop-wide filter requires matching effects on every active display.");
             return;
         }
 

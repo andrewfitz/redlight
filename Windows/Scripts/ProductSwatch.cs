@@ -473,6 +473,26 @@ namespace RedlightAcceptance
             }
         }
 
+        [DllImport("Magnification.dll")]
+        private static extern bool MagInitialize();
+
+        [DllImport("Magnification.dll")]
+        private static extern bool MagUninitialize();
+
+        [DllImport("Magnification.dll")]
+        private static extern bool MagGetFullscreenColorEffect([Out] float[] matrix);
+
+        public static float[] DesktopColorMatrix()
+        {
+            if (!MagInitialize()) return null;
+            try
+            {
+                var matrix = new float[25];
+                return MagGetFullscreenColorEffect(matrix) ? matrix : null;
+            }
+            finally { MagUninitialize(); }
+        }
+
         public static ushort[] PrimaryGamma()
         {
             var samples = new ushort[3 * 256];

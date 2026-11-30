@@ -9,7 +9,7 @@ using Redlight.Updates;
 
 namespace Redlight.Host;
 
-internal sealed record OutputPreferences(bool PreferSdrGamma = true, bool AllowDesktopColorTransform = false,
+internal sealed record OutputPreferences(bool PreferSdrGamma = true, bool AllowDesktopColorTransform = true,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] bool? UseMonitorCompositor = null,
     bool ExcludeCompositorFromCapture = false);
 

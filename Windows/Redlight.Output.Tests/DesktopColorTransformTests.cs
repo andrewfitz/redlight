@@ -24,6 +24,27 @@ internal static class DesktopColorTransformTests
         CheckColor(new ColorTransformDemand(50, true).Matrix(), [1, 0, 0, 0.5f],
             [0.3937f, 0.8937f, 0.8937f, 0.5f, 1]);
 
+        using (var desktop = new DesktopColorTransform(new FakeNative()))
+        {
+            var warm = Effect(first, 100) with { Color = 60, Whitepoint = 80 };
+            var secondWarm = warm with { Key = second };
+            var demand = ColorTransformDemand.For(warm);
+            Check(!demand.IsNeutral, "Warmth and white point alone require a desktop-wide effect");
+            CheckColor(demand.Matrix(), [1, 1, 1, 1], [.85f, .51f, .17f, 1, 1]);
+            CheckColor(demand.Matrix(), [0, 0, 0, .5f], [0, 0, 0, .5f, 1]);
+            desktop.Apply([warm, secondWarm], [first, second]);
+            Check(desktop.IsActive, "Matching warmth and dimming apply without saturation or inversion");
+            foreach (var different in new[] { secondWarm with { Color = 70 }, secondWarm with { Whitepoint = 90 },
+                secondWarm with { Enabled = false } })
+            {
+                desktop.Apply([warm, different], [first, second]);
+                Check(!desktop.HasPendingRestore && !desktop.IsActive && desktop.Error is not null,
+                    "Different warmth, white point or enablement must release the shared filter");
+            }
+            desktop.Apply([warm with { Enabled = false }], [first]);
+            Check(!desktop.IsActive && desktop.Error is null, "Disabling the only display removes warmth and dimming");
+        }
+
         var native = new FakeNative();
         using var output = new DesktopColorTransform(native);
         output.Apply([Effect(first, 50)], [first, second]);

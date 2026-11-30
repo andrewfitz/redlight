@@ -653,6 +653,37 @@ function Test-SolarTint($Popup) {
     }
 }
 
+function Test-DesktopMatrixBackend($Status) {
+    @($Status.outputReports | Where-Object {
+        $_.key -eq $display.key -and $_.state -eq 'active' -and $_.backend -eq 'Windows desktop-wide color transform'
+    }).Count -eq 1
+}
+
+function Wait-DesktopMatrix([double]$Color, [double]$Whitepoint, [double]$Saturation = 100, [bool]$Inverted = $false) {
+    $expected = [double[]]::new(25)
+    $white = .25 + .75 * $Whitepoint / 100
+    $gains = @($white, ($white * $Color / 100), ($white * [Math]::Max(0, 2 * $Color / 100 - 1)))
+    $luma = @(.2126, .7152, .0722)
+    foreach ($channel in 0..2) {
+        foreach ($source in 0..2) {
+            $value = $luma[$source] * (1 - $Saturation / 100)
+            if ($source -eq $channel) { $value += $Saturation / 100 }
+            if ($Inverted) { $value = -$value }
+            $expected[5 * $source + $channel] = $value * $gains[$channel]
+        }
+        if ($Inverted) { $expected[20 + $channel] = $gains[$channel] }
+    }
+    $expected[18] = $expected[24] = 1
+    Wait-For 'Independent Windows fullscreen color readback' { ,([RedlightAcceptance.Native]::DesktopColorMatrix()) } {
+        param($matrix)
+        if ($matrix.Count -ne 25) { return $false }
+        foreach ($index in 0..24) {
+            if ([Math]::Abs($matrix[$index] - $expected[$index]) -gt .0001) { return $false }
+        }
+        return $true
+    }
+}
+
 function Test-TrayFilteredPixels($Form, $Report) {
     # Compare the same input color on either side of the popup. This works for
     # both renderer transfer functions and both Ember themes without a golden PNG.
@@ -966,9 +997,13 @@ $results = [ordered]@{
 }
 $previousProfile = $env:REDLIGHT_PROFILE_DIR
 $previousGammaPreference = $env:REDLIGHT_WINDOWS_SDR_GAMMA
+$previousMatrixPreference = $env:REDLIGHT_WINDOWS_DESKTOP_TRANSFORM
 if ($ExpectedTintBackend -or $RequireAutomaticCompositor -or $TrayFilterOnly -or $ExerciseDisplayIsolation) {
     # These scenarios measure software tint in screenshots or exercise a specific presenter.
     $env:REDLIGHT_WINDOWS_SDR_GAMMA = '0'
+    if ($ExpectedTintBackend -or $RequireAutomaticCompositor -or $TrayFilterOnly) {
+        $env:REDLIGHT_WINDOWS_DESKTOP_TRANSFORM = '0'
+    }
 }
 $profileRoot = Join-Path ([IO.Path]::GetTempPath()) ("Redlight.Acceptance." + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($profileRoot)
@@ -1234,7 +1269,10 @@ try {
             Assert-True ($gammaActive[$channelStart] -le $gammaBaseline[$channelStart]) 'Hardware gamma raised the black point.'
         }
     }
-    if (!$results.capture.gammaChanged) {
+    $usesMatrix = Test-DesktopMatrixBackend $tinted
+    if ($usesMatrix) {
+        $results.capture.activeDesktopMatrix = Wait-DesktopMatrix 55 85
+    } elseif (!$results.capture.gammaChanged) {
         $results.capture.active = Wait-For 'Warm, dimmed desktop pixel' { Read-Swatch $swatch } {
             param($pixel) $pixel[0] -ge 170 -and $pixel[0] -lt 250 -and
                 $pixel[0] -gt ($pixel[1] + 40) -and $pixel[1] -gt ($pixel[2] + 40)
@@ -1268,7 +1306,7 @@ try {
         [int]$swatch.Tag
     } { param($count) $count -gt $clicks }
     $results.capture.clickThrough = $true
-    if (!$results.capture.gammaChanged) {
+    if (!$usesMatrix -and !$results.capture.gammaChanged) {
         $results.capture.trayFilter = [ordered]@{ backend=$primaryOutput.backend; capture='GDI CAPTUREBLT with inclusion enabled' }
         Test-TrayFilteredPixels $swatch $results.capture.trayFilter
     }
@@ -1321,6 +1359,7 @@ try {
     if ($results.capture.gammaChanged) {
         Assert-Equal (([RedlightAcceptance.Native]::PrimaryGamma()) -join ',') ($gammaBaseline -join ',') 'Paused gamma restoration'
     } else {
+        if ($usesMatrix) { $results.capture.pausedMatrix = Wait-DesktopMatrix 100 100 }
         $results.capture.paused = Wait-For 'Pause restores white desktop pixel' { Read-Swatch $swatch } {
             param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
         }
@@ -1333,6 +1372,7 @@ try {
     if ($results.capture.gammaChanged) {
         Assert-Equal (([RedlightAcceptance.Native]::PrimaryGamma()) -join ',') ($gammaBaseline -join ',') 'Peek gamma restoration'
     } else {
+        if ($usesMatrix) { $results.capture.peekMatrix = Wait-DesktopMatrix 100 100 }
         $results.capture.peek = Wait-For 'Peek restores white desktop pixel' { Read-Swatch $swatch } {
             param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
         }
@@ -1358,7 +1398,9 @@ try {
         $_.bundleID -eq $runnerPath -and $_.rule.hold.color -eq 42 -and $_.rule.hold.whitepoint -eq 82
     }).Count -eq 1) 'Explicit apps list did not report the selected executable and Hold levels.'
     $results.appRuleTarget = [ordered]@{ color = $hold.color.target; whitepoint = $hold.whitepoint.target }
-    if (!$results.capture.gammaChanged) {
+    if ($usesMatrix) {
+        $results.capture.holdMatrix = Wait-DesktopMatrix 42 82
+    } elseif (!$results.capture.gammaChanged) {
         $results.capture.hold = Wait-For 'Foreground Hold changes desktop output' { Read-Swatch $swatch } {
             param($pixel) $pixel[0] -gt ($pixel[1] + 40) -and $pixel[1] -lt ($results.capture.active[1] - 12)
         }
@@ -1412,6 +1454,7 @@ try {
             param($gamma) ($gamma -join ',') -eq ($gammaBaseline -join ',')
         }
     } else {
+        if ($usesMatrix) { $results.capture.appPauseMatrix = Wait-DesktopMatrix 100 100 }
         $results.capture.appPause = Wait-For 'Foreground Pause restores white desktop pixel' { Read-Swatch $swatch } {
             param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
         }
@@ -1445,10 +1488,14 @@ try {
             }
             $results.capture.automaticInvertOutput = $inverted.outputReports
         } else {
-            $null = Invoke-Redlight @('display', [string]$display.number, 'invert', 'on')
+            $inverted = Invoke-Redlight @('display', [string]$display.number, 'invert', 'on')
         }
-        $results.capture.inverted = Wait-For 'Inversion changes white to black even with tint disabled' { Read-Swatch $swatch } {
-            param($pixel) $pixel[0] -lt 16 -and $pixel[1] -lt 16 -and $pixel[2] -lt 16
+        if (Test-DesktopMatrixBackend (Invoke-Redlight @('status'))) {
+            $results.capture.invertedMatrix = Wait-DesktopMatrix 100 100 100 $true
+        } else {
+            $results.capture.inverted = Wait-For 'Inversion changes white to black even with tint disabled' { Read-Swatch $swatch } {
+                param($pixel) $pixel[0] -lt 16 -and $pixel[1] -lt 16 -and $pixel[2] -lt 16
+            }
         }
         if ($RequireAutomaticCompositor) {
             Invoke-Control (Wait-Control $window $invertId)
@@ -1476,9 +1523,14 @@ try {
             $null = Invoke-Redlight @('saturation', 'on')
             $null = Invoke-Redlight @('on')
         }
-        $results.capture.desaturated = Wait-For 'Saturation 0 produces a gray pixel' { Read-Swatch $swatch 84 } {
-            param($pixel) [Math]::Abs($pixel[0] - $pixel[1]) -le 6 -and
-                [Math]::Abs($pixel[1] - $pixel[2]) -le 6 -and $pixel[0] -gt 25 -and $pixel[0] -lt 230
+        $satStatus = Wait-For 'Saturation settles' { Invoke-Redlight @('status') } { param($s) !$s.fading -and $s.on }
+        if (Test-DesktopMatrixBackend $satStatus) {
+            $results.capture.desaturatedMatrix = Wait-DesktopMatrix 100 100 0
+        } else {
+            $results.capture.desaturated = Wait-For 'Saturation 0 produces a gray pixel' { Read-Swatch $swatch 84 } {
+                param($pixel) [Math]::Abs($pixel[0] - $pixel[1]) -le 6 -and
+                    [Math]::Abs($pixel[1] - $pixel[2]) -le 6 -and $pixel[0] -gt 25 -and $pixel[0] -lt 230
+            }
         }
         if ($RequireAutomaticCompositor) {
             Set-Slider $window 'Slider-saturation' 100
@@ -1946,7 +1998,9 @@ try {
     $null = Wait-For 'Effect settles before checking Quit restoration' { Invoke-Redlight @('status') } {
         param($s) $s.on -and !$s.fading
     }
-    if ($results.capture.gammaChanged) {
+    if ($usesMatrix) {
+        $results.capture.beforeQuitMatrix = Wait-DesktopMatrix 55 85
+    } elseif ($results.capture.gammaChanged) {
         Assert-True ((([RedlightAcceptance.Native]::PrimaryGamma()) -join ',') -ne ($gammaBaseline -join ',')) 'Expected a live effect before Quit.'
     } else {
         $null = Wait-For 'Tinted swatch before Quit' { Read-Swatch $swatch } {
@@ -2030,6 +2084,7 @@ try {
     Assert-True ($runtime.WaitForExit(1000 * $TimeoutSeconds)) 'The host stayed running after Quit with a live tint.'
     $offline = Invoke-Redlight @('status')
     Assert-True (!$offline.running) 'The host stayed available after Quit with a live tint.'
+    if ($usesMatrix) { $results.capture.afterQuitMatrix = Wait-DesktopMatrix 100 100 }
     $results.capture.afterQuit = Wait-For 'Quit restores the desktop pixel' { Read-Swatch $swatch } {
         param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
     }
@@ -2108,6 +2163,7 @@ try {
     if ($runtime) { $runtime.Dispose() }
     $env:REDLIGHT_PROFILE_DIR = $previousProfile
     $env:REDLIGHT_WINDOWS_SDR_GAMMA = $previousGammaPreference
+    $env:REDLIGHT_WINDOWS_DESKTOP_TRANSFORM = $previousMatrixPreference
     if (!$results.cleanupFailure) {
         try { [IO.Directory]::Delete($profileRoot, $true) }
         catch { $results.cleanupFailure = $_.ToString(); $results.passed = $false }

@@ -227,12 +227,7 @@ internal sealed class WindowsDesktopColorTransform : IDesktopColorTransformNativ
             if (path.Target.Available == 0 || !sources.Add((path.Source.Adapter, path.Source.Id)))
                 return unknownTargets;
 
-            var color = new ColorInfo
-            {
-                Header = new(GetAdvancedColorInfo2, (uint)sizeof(ColorInfo), path.Target.Adapter, path.Target.Id),
-            };
-            if (DisplayConfigGetDeviceInfo(&color.Header) != 0 ||
-                (color.Flags & AdvancedColorActive) != 0 || color.Mode != 0)
+            if (ReadColorMode(path.Target) != ColorMode.Sdr)
                 return "Desktop-wide color transforms require a confirmed SDR mode for every active display.";
 
             const uint targetName = 2;

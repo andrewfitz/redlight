@@ -9,6 +9,33 @@ using static Redlight.Output.NativeMethods;
 [SupportedOSPlatform("windows10.0.15063")]
 internal static class LiveOutputChecks
 {
+    internal static void VerifyDesktopWide()
+    {
+        using var output = new WindowsDisplayOutput(preferSdrGamma: false, allowDesktopColorTransform: true);
+        var keys = output.GetDisplays().Select(display => display.Key).ToArray();
+        Require(keys.Length > 0, "The live desktop check needs an active SDR display.");
+        using var observer = new WindowsDesktopColorTransform();
+        uint session = observer.LocalSession() ?? throw new InvalidOperationException("An unlocked native Windows session is required.");
+        string? blocked = observer.BlockReason(session, keys);
+        Require(blocked is null, blocked ?? "");
+        var identity = new ColorTransformDemand(100, false).Matrix();
+        Require(observer.Read()?.SequenceEqual(identity) == true, "The baseline Windows matrix must be identity.");
+        var effects = keys.Select(key => new DisplayEffect(key, true, 55, 80, 100, false)).ToArray();
+        output.Apply(effects);
+        var reports = output.GetReports();
+        Require(reports.Count == keys.Length && reports.All(report => report is
+            { State: "active", Backend: "Windows desktop-wide color transform" }),
+            string.Join(" | ", reports.Select(report => report.Backend + ": " + report.Detail)));
+        Require(observer.Read()?.SequenceEqual(ColorTransformDemand.For(effects[0]).Matrix()) == true,
+            "Windows must confirm the same warmth and white point in an independent readback.");
+        Console.WriteLine("Full desktop warmth and dimming active.");
+        // Allow the operator to compare the open Start menu before and after the effect.
+        Thread.Sleep(TimeSpan.FromSeconds(8));
+        output.Apply([]);
+        Require(observer.Read()?.SequenceEqual(identity) == true, "Removing the effect must restore the original matrix.");
+        Console.WriteLine("The Windows desktop-wide color matrix returned to its baseline.");
+    }
+
     internal static void Run(bool useCompositor, bool testCaptureExclusion, bool testMultipleDisplays,
         bool gpuTintWarp, bool gpuTintUnavailable, bool gpuTintHardware)
     {
