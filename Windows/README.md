@@ -10,7 +10,7 @@ If you are switching from a portable copy, turn off **Launch at login** in that 
 
 Signed release installers use the name `Redlight-<version>-win-<architecture>-setup.exe`. The testing installer ends in `-setup-unsigned.exe` and asks you to confirm installation of the development build. Windows may show **Unknown publisher** for that build.
 
-Run the newer installer to upgrade. Setup preserves preferences and the existing launch-at-login choice. Fresh installations start Redlight at login by default. You can change **Launch at login** in Settings. To remove the app, open **Windows Settings → Apps → Installed apps → Redlight → Uninstall**.
+Run the newer installer to upgrade. Setup preserves preferences and the existing launch-at-login choice. Fresh installations start Redlight at login by default. You can change **Launch at login** in Redlight’s Settings. If Windows requires approval, open **Task Manager → Startup apps**, select **Redlight.Host** (the Redlight icon), and choose **Enable**. To remove the app, open **Windows Settings → Apps → Installed apps → Redlight → Uninstall**.
 
 For portable use, extract the matching **win-x64** or **win-arm64** ZIP and open **RedlightShell.exe**. Installed and portable copies use the same preferences. For scripted deployment of a signed ZIP, run the following command in Windows PowerShell from the extracted folder.
 
