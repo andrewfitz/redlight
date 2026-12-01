@@ -162,11 +162,12 @@ try {
     Press 0x50
     Start-Sleep -Milliseconds 120
     Release 0x50
+    $pauseHudTitle = 'Paused ' + [char]0xb7 + ' 30 min'
     Until 'pause HUD' {
-        $window = [ShortcutInput]::FindWindow('Redlight.ValueHud', ("Paused " + [char]0xb7 + " 30 minutes"))
+        $window = [ShortcutInput]::FindWindow('Redlight.ValueHud', $pauseHudTitle)
         $window -ne [IntPtr]::Zero -and [ShortcutInput]::IsWindowVisible($window)
     }
-    $window = [ShortcutInput]::FindWindow('Redlight.ValueHud', ("Paused " + [char]0xb7 + " 30 minutes"))
+    $window = [ShortcutInput]::FindWindow('Redlight.ValueHud', $pauseHudTitle)
     if ([ShortcutInput]::GetForegroundWindow() -ne $foreground) { throw 'HUD took foreground focus.' }
     [uint32]$affinity = 0
     $checks.captureAffinitySupported = [ShortcutInput]::GetWindowDisplayAffinity($window, [ref]$affinity)
