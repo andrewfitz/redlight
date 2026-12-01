@@ -6,6 +6,8 @@ Redlight runs in the Windows notification area. The panel gives you a switch for
 
 Redlight supports Windows 11 version 24H2 (build 26100) and later. On an AMD or Intel PC, open the **win-x64 setup EXE**. On a Windows on Arm PC, open the **win-arm64 setup EXE**. Run it from your normal Windows account and follow the wizard. The installer includes the app, so installation works offline. Open **Redlight** from the Finish page or the Start menu. Click the sun in the notification area to open the controls.
 
+If you are switching from a portable copy, turn off **Launch at login** in that copy if you enabled it, then choose **Settings → Quit** before opening the installer. Your display preferences carry over.
+
 Signed release installers use the name `Redlight-<version>-win-<architecture>-setup.exe`. The testing installer ends in `-setup-unsigned.exe` and asks you to confirm installation of the development build. Windows may show **Unknown publisher** for that build.
 
 Run the newer installer to upgrade. Setup preserves preferences and the existing launch-at-login choice. Fresh installations start Redlight at login by default. You can change **Launch at login** in Settings. To remove the app, open **Windows Settings → Apps → Installed apps → Redlight → Uninstall**.
