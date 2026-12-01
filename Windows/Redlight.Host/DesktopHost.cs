@@ -592,9 +592,10 @@ internal sealed partial class DesktopHost : IDisposable
                 var reply = name switch
                 {
                     "checkUpdates" => CheckUpdates(),
+                    "downloadUpdate" => DownloadUpdate(command),
                     "automaticUpdates" => AutomaticUpdates(command),
                     "checkAutomatically" => CheckAutomatically(command),
-                    "installUpdate" => InstallUpdate(),
+                    "installUpdate" => InstallUpdate(command),
                     "quit" => new(true),
                     "maintenanceQuit" => new(true),
                     "hotkeys" => new CommandReply(true, engine.Snapshot()),
@@ -668,6 +669,15 @@ internal sealed partial class DesktopHost : IDisposable
 
     private void RequestUpdate() => _ = updates.RequestCheck();
 
+    private CommandReply DownloadUpdate(JsonElement command)
+    {
+        if (!command.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.String)
+            return new(false, Error: new("invalidInput", "Supply the available Redlight update version."));
+        return updates.RequestDownload(version.GetString())
+            ? new(true, engine.Snapshot())
+            : new(false, Error: new("system", "That Redlight update is no longer ready to download."));
+    }
+
     private CommandReply AutomaticUpdates(JsonElement command)
     {
         updates.SetAutomatic(command.GetProperty("value").GetBoolean());
@@ -680,9 +690,18 @@ internal sealed partial class DesktopHost : IDisposable
         return new(true, engine.Snapshot());
     }
 
-    private CommandReply InstallUpdate() => updates.TryInstallNow()
-        ? new(true)
-        : new(false, Error: new("system", "No Redlight update is ready to install."));
+    private CommandReply InstallUpdate(JsonElement command)
+    {
+        string? version = null;
+        if (command.TryGetProperty("version", out var expected))
+        {
+            if (expected.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(version = expected.GetString()))
+                return new(false, Error: new("invalidInput", "Supply the staged Redlight update version."));
+        }
+        return updates.TryInstallNow(version)
+            ? new(true)
+            : new(false, Error: new("system", "That Redlight update is no longer ready to install."));
+    }
 
     private CommandReply ChangeHotkeys(JsonElement command, bool single = false)
     {

@@ -9,6 +9,10 @@ public sealed record WindowsUpdateState(string? Status, string CurrentVersion, s
     public bool CanCheckAutomatically { get; init; }
     public bool CheckAutomatically { get; init; }
     public string? ReleaseNotes { get; init; }
+    public bool HasUpdateManifest { get; init; }
+    public bool Downloading { get; init; }
+    public bool CanDownload => CanInstallOnQuit && !Automatic && !Checking && !Downloading &&
+        StagedVersion is null && Status == "available" && HasUpdateManifest && AvailableVersion is not null;
     public bool CanInstallNow => StagedVersion is not null && CanInstallOnQuit;
 }
 
@@ -19,6 +23,7 @@ public sealed class BackgroundUpdates : IDisposable
     private const string CustomProfile = "Automatic installation is available only with the default Redlight profile.";
     private const string Unverified = "Automatic installation requires a verified signature. You can still check for updates.";
     private const string StageFailed = "The update could not be downloaded and verified. Redlight will wait before retrying.";
+    private const string ManualStageFailed = "The update could not be downloaded and verified. You can try again.";
     private readonly object gate = new();
     private readonly CancellationTokenSource stop = new();
     private readonly Timer timer;
@@ -33,11 +38,12 @@ public sealed class BackgroundUpdates : IDisposable
     private readonly TimeProvider clock;
     private readonly ReleaseChecker? checker;
     private WindowsUpdateState state;
-    private bool automatic, checkAutomatically, disposed, cleanupPending, installStarted;
+    private bool automatic, checkAutomatically, disposed, cleanupPending, recheckPending, installStarted;
     private bool eligible;
     private DateTimeOffset probeExpires;
     private readonly Dictionary<string, StageRetry> stageRetries;
     private Task? pending;
+    private CancellationTokenSource? stageCancellation;
 
     public BackgroundUpdates(string directory, bool defaultProfile)
         : this(directory, defaultProfile, null, InstalledUpdater.RunAsync, InstalledUpdater.Install,
@@ -86,19 +92,65 @@ public sealed class BackgroundUpdates : IDisposable
         }
     }
 
-    public Task RequestCheck()
+    public Task RequestCheck() => RequestCheck(requireAutomatic: false);
+
+    private Task RequestCheck(bool requireAutomatic)
     {
         lock (gate)
         {
             if (disposed || installStarted) return Task.CompletedTask;
-            if (state.Checking) return pending!;
+            if (state.Checking || state.Downloading) return pending!;
             var previous = pending;
             state = state with { Checking = true };
             return pending = Task.Run(async () =>
             {
                 if (previous is not null) await previous.ConfigureAwait(false);
+                if (requireAutomatic)
+                {
+                    lock (gate)
+                    {
+                        if (disposed || installStarted || !automatic || !checkAutomatically)
+                        {
+                            state = state with { Checking = false };
+                            FinishOperation();
+                            return;
+                        }
+                    }
+                }
                 await CheckAsync().ConfigureAwait(false);
             });
+        }
+    }
+
+    public bool RequestDownload(string? version)
+    {
+        lock (gate)
+        {
+            if (disposed || installStarted || version is null || !state.CanDownload || version != state.AvailableVersion)
+                return false;
+
+            var previous = pending;
+            var stage = BeginStage();
+            state = state with { Downloading = true };
+            pending = Task.Run(async () =>
+            {
+                try
+                {
+                    if (previous is not null) await previous.ConfigureAwait(false);
+                    await StageAsync(version, stage, manual: true).ConfigureAwait(false);
+                }
+                finally
+                {
+                    lock (gate)
+                    {
+                        state = state with { Downloading = false };
+                        FinishOperation();
+                        if (!disposed && !installStarted && checkAutomatically)
+                            timer.Change(TimeSpan.FromDays(1), Timeout.InfiniteTimeSpan);
+                    }
+                }
+            });
+            return true;
         }
     }
 
@@ -146,6 +198,7 @@ public sealed class BackgroundUpdates : IDisposable
             var result = await check(token).ConfigureAwait(false);
             bool available = await ProbeAsync(token).ConfigureAwait(false);
             var version = result.AvailableVersion;
+            CancellationTokenSource stage;
             lock (gate)
             {
                 if (disposed || installStarted) return;
@@ -159,7 +212,9 @@ public sealed class BackgroundUpdates : IDisposable
                     AvailableVersion = preserve ? state.AvailableVersion : version,
                     ReleasePage = preserve ? state.ReleasePage : result.ReleasePage,
                     ReleaseNotes = preserve ? state.ReleaseNotes : result.ReleaseNotes,
-                    StagedVersion = preserve || version == state.StagedVersion ? state.StagedVersion : null
+                    HasUpdateManifest = preserve ? state.HasUpdateManifest : result.HasUpdateManifest,
+                    StagedVersion = preserve || result.Status == UpdateStatus.Available &&
+                        result.HasUpdateManifest && version == state.StagedVersion ? state.StagedVersion : null
                 };
                 failed = result.Status == UpdateStatus.Failed;
                 if (!available || !automatic || result.Status != UpdateStatus.Available ||
@@ -170,29 +225,10 @@ public sealed class BackgroundUpdates : IDisposable
                     state = state with { Message = UpdateFailureMessage(version) };
                     return;
                 }
+                stage = BeginStage();
             }
 
-            bool ready = await helper("Stage", version, token).ConfigureAwait(false);
-            lock (gate)
-            {
-                if (disposed || !automatic) return;
-                if (ready)
-                {
-                    if (stageRetries.Remove(version))
-                        SaveRetries();
-                    state = state with { StagedVersion = version };
-                }
-                else
-                {
-                    int attempts = stageRetries.TryGetValue(version, out var retry) ? Math.Min(retry.Attempts + 1, 4) : 1;
-                    // A persistent publisher or download failure must not fetch the archive every hour.
-                    stageRetries[version] = new(attempts, clock.GetUtcNow() + TimeSpan.FromDays(1 << (attempts - 1)));
-                    if (stageRetries.Count > 16)
-                        stageRetries.Remove(stageRetries.MinBy(entry => entry.Value.NextAttempt).Key);
-                    SaveRetries();
-                    state = state with { Message = UpdateFailureMessage(version) };
-                }
-            }
+            await StageAsync(version, stage, manual: false).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception error) when (error is IOException or HttpRequestException or UnauthorizedAccessException)
@@ -205,11 +241,76 @@ public sealed class BackgroundUpdates : IDisposable
             lock (gate)
             {
                 state = state with { Checking = false };
-                pending = cleanupPending && !disposed ? Task.Run(CleanupAsync) : null;
+                FinishOperation();
                 if (!disposed && !installStarted && checkAutomatically)
                     timer.Change(failed ? TimeSpan.FromHours(1) : TimeSpan.FromDays(1), Timeout.InfiniteTimeSpan);
             }
         }
+    }
+
+    private CancellationTokenSource BeginStage() =>
+        stageCancellation = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+
+    private async Task StageAsync(string version, CancellationTokenSource stage, bool manual)
+    {
+        try
+        {
+            bool ready;
+            try
+            {
+                stage.Token.ThrowIfCancellationRequested();
+                ready = await helper("Stage", version, stage.Token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is IOException or HttpRequestException or UnauthorizedAccessException)
+            {
+                ready = false;
+            }
+
+            lock (gate)
+            {
+                if (disposed || stage.IsCancellationRequested) return;
+                if (ready)
+                {
+                    if (stageRetries.Remove(version))
+                        SaveRetries();
+                    state = state with
+                    {
+                        StagedVersion = version,
+                        Message = manual ? $"Redlight {version} is ready to install." : state.Message
+                    };
+                }
+                else if (manual)
+                    state = state with { Message = UpdateFailureMessage(version, manual: true) };
+                else
+                {
+                    int attempts = stageRetries.TryGetValue(version, out var retry) ? Math.Min(retry.Attempts + 1, 4) : 1;
+                    // A persistent publisher or download failure must not fetch the archive every hour.
+                    stageRetries[version] = new(attempts, clock.GetUtcNow() + TimeSpan.FromDays(1 << (attempts - 1)));
+                    if (stageRetries.Count > 16)
+                        stageRetries.Remove(stageRetries.MinBy(entry => entry.Value.NextAttempt).Key);
+                    SaveRetries();
+                    state = state with { Message = UpdateFailureMessage(version) };
+                }
+            }
+        }
+        catch (OperationCanceledException) when (stage.IsCancellationRequested) { }
+        finally
+        {
+            lock (gate)
+            {
+                stageCancellation = null;
+                stage.Dispose();
+            }
+        }
+    }
+
+    private void FinishOperation()
+    {
+        pending = cleanupPending && !disposed ? Task.Run(CleanupAsync) : null;
+        bool recheck = recheckPending;
+        recheckPending = false;
+        if (recheck && automatic && checkAutomatically && !disposed && !installStarted)
+            RequestCheck(requireAutomatic: true);
     }
 
     private async Task CleanupAsync()
@@ -218,6 +319,7 @@ public sealed class BackgroundUpdates : IDisposable
             cleanupPending = false;
         try { await helper("Cleanup", null, stop.Token).ConfigureAwait(false); }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
     public void SetAutomatic(bool value)
@@ -226,15 +328,24 @@ public sealed class BackgroundUpdates : IDisposable
         {
             if (!state.CanInstallOnQuit)
                 throw new InvalidOperationException(unavailable);
+            if (automatic == value)
+                return;
             WriteSetting(automaticPreference, value ? "on" : "off");
             automatic = value;
             state = state with { Automatic = value, StagedVersion = value ? state.StagedVersion : null };
             if (value && checkAutomatically)
-                RequestCheck();
+            {
+                if ((state.Checking || state.Downloading) && cleanupPending)
+                    recheckPending = true;
+                else
+                    RequestCheck(requireAutomatic: true);
+            }
             if (!value)
             {
+                recheckPending = false;
+                stageCancellation?.Cancel();
                 cleanupPending = true;
-                if (!state.Checking)
+                if (!state.Checking && !state.Downloading)
                 {
                     var previous = pending;
                     pending = Task.Run(async () =>
@@ -265,13 +376,15 @@ public sealed class BackgroundUpdates : IDisposable
 
     public bool TryInstallOnQuit() => TryInstall(false);
 
-    public bool TryInstallNow() => TryInstall(true);
+    public bool TryInstallNow(string? expectedVersion = null) => TryInstall(true, expectedVersion);
 
-    private bool TryInstall(bool relaunch)
+    private bool TryInstall(bool relaunch, string? expectedVersion = null)
     {
         lock (gate)
         {
-            if (disposed || installStarted || !automatic || !state.CanInstallNow || state.StagedVersion is not { } version)
+            if (disposed || installStarted || (!relaunch && !automatic) ||
+                !state.CanInstallNow || state.StagedVersion is not { } version ||
+                (expectedVersion is not null && expectedVersion != version))
                 return false;
             if (!install(version, relaunch))
             {
@@ -284,10 +397,14 @@ public sealed class BackgroundUpdates : IDisposable
         }
     }
 
-    private static string UpdateFailureMessage(string version) =>
-        InstalledUpdater.FailureLog(version) is { } log
-            ? $"The previous update installation failed. See {log} for details."
-            : StageFailed;
+    private static string UpdateFailureMessage(string version, bool manual = false)
+    {
+        if (InstalledUpdater.FailureLog(version, recentOnly: manual) is { } log)
+            return manual
+                ? $"A recent update installation failed. Redlight waits an hour after the failure before retrying. See {log} for details."
+                : $"The previous update installation failed. See {log} for details.";
+        return manual ? ManualStageFailed : StageFailed;
+    }
 
     private static bool ReadPreference(string path)
     {

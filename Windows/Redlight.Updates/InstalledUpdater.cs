@@ -13,7 +13,7 @@ internal static class InstalledUpdater
 {
     private const string ReadyMessage = "Redlight updater ready";
 
-    internal static string? FailureLog(string version)
+    internal static string? FailureLog(string version, bool recentOnly = false)
     {
         if (!OperatingSystem.IsWindows() || !Version.TryParse(version, out var parsed) || parsed.Build < 0 || parsed.Revision != -1 || parsed.ToString() != version)
             return null;
@@ -26,7 +26,8 @@ internal static class InstalledUpdater
         if (architecture is null)
             return null;
         string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Redlight", "Updates");
-        return File.Exists(Path.Combine(root, $"Redlight-{version}-win-{architecture}", "install.failed"))
+        string failure = Path.Combine(root, $"Redlight-{version}-win-{architecture}", "install.failed");
+        return File.Exists(failure) && (!recentOnly || File.GetLastWriteTimeUtc(failure) > DateTime.UtcNow.AddHours(-1))
             ? Path.Combine(root, "install.log") : null;
     }
 
@@ -126,7 +127,13 @@ internal static class InstalledUpdater
             try { await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false); }
             catch (OperationCanceledException)
             {
-                Stop(process);
+                try { Stop(process); }
+                finally
+                {
+                    // The helper owns the update lock until Windows finishes ending it.
+                    try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+                    catch (TimeoutException) { }
+                }
                 token.ThrowIfCancellationRequested();
                 return false;
             }

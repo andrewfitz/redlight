@@ -1,4 +1,5 @@
 using Redlight.Updates;
+using System.Collections.Concurrent;
 
 internal static class BackgroundUpdateTests
 {
@@ -58,6 +59,7 @@ internal static class BackgroundUpdateTests
             {
                 await portable.RequestCheck();
                 Assert(portable.Snapshot.Status == "available" && !portable.Snapshot.CanInstallOnQuit &&
+                    !portable.RequestDownload(release.AvailableVersion) &&
                     portable.Snapshot.EligibilityReason?.Contains("portable copy", StringComparison.Ordinal) == true &&
                     operations.Count == 0, "Portable copies discover releases without probing or staging updates.");
             }
@@ -66,6 +68,7 @@ internal static class BackgroundUpdateTests
             {
                 await host.RequestCheck();
                 Assert(host.Snapshot.AvailableVersion == release.AvailableVersion && !host.Snapshot.CanInstallOnQuit &&
+                    !host.RequestDownload(release.AvailableVersion) &&
                     !host.TryInstallOnQuit() && operations.SequenceEqual(["Probe"]) &&
                     host.Snapshot.EligibilityReason?.Contains("verified signature", StringComparison.Ordinal) == true,
                     "Unsigned installed builds discover updates without staging.");
@@ -110,6 +113,17 @@ internal static class BackgroundUpdateTests
             using (var host = New(true))
             {
                 await host.RequestCheck();
+                Assert(host.Snapshot.CanInstallNow, "A verified update is ready before withdrawal.");
+                current = release with { HasUpdateManifest = false };
+                await host.RequestCheck();
+                Assert(!host.Snapshot.CanInstallNow && !host.TryInstallOnQuit() && !host.TryInstallNow(release.AvailableVersion),
+                    "A successful check which no longer lists the manifest disarms the same staged version.");
+                current = release;
+            }
+
+            using (var host = New(true))
+            {
+                await host.RequestCheck();
                 Assert(host.Snapshot.CanInstallNow, "Automatic staging exposes the install action.");
                 host.SetAutomatic(false);
                 host.SetCheckAutomatically(false);
@@ -129,6 +143,120 @@ internal static class BackgroundUpdateTests
                 Assert(!restarted.Snapshot.Automatic && restarted.Snapshot.AvailableVersion == release.AvailableVersion &&
                     operations.SequenceEqual(["Probe"]), "Disabling automatic staging still allows an explicit update check.");
             }
+        }
+        finally { root.Delete(recursive: true); }
+        await ManualDownload(release);
+        await DownloadAfterOptOut(release);
+        await DownloadAfterOptOut(release, reenable: true);
+    }
+
+    private static async Task ManualDownload(UpdateResult release)
+    {
+        var root = Directory.CreateTempSubdirectory("Redlight-ManualUpdate-");
+        try
+        {
+            File.WriteAllText(Path.Combine(root.FullName, "automatic-updates.txt"), "off");
+            File.WriteAllText(Path.Combine(root.FullName, "check-updates.txt"), "off");
+            var current = release with { HasUpdateManifest = false };
+            var staging = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int checks = 0, stages = 0, installs = 0;
+            using var host = new BackgroundUpdates(root.FullName, true,
+                _ =>
+                {
+                    ++checks;
+                    return Task.FromResult(current);
+                },
+                (mode, version, token) =>
+                {
+                    if (mode == "Probe") return Task.FromResult(true);
+                    Assert(mode == "Stage" && version == release.AvailableVersion, "Only the verified release may be staged.");
+                    ++stages;
+                    entered.TrySetResult();
+                    return staging.Task.WaitAsync(token);
+                },
+                (version, relaunch) =>
+                {
+                    ++installs;
+                    return version == release.AvailableVersion && relaunch;
+                });
+
+            await host.RequestCheck();
+            Assert(!host.Snapshot.CanDownload && !host.RequestDownload(release.AvailableVersion) && stages == 0,
+                "A release without a confirmed update manifest must remain a link.");
+            current = release;
+            await host.RequestCheck();
+            Assert(host.Snapshot.CanDownload && stages == 0 && !host.RequestDownload("0.0.1"),
+                "Discovery alone does not stage, and a stale requested version is rejected.");
+            Assert(host.RequestDownload(release.AvailableVersion), "An eligible installation can explicitly download.");
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var first = host.RequestCheck();
+            Assert(host.Snapshot.Downloading && !host.RequestDownload(release.AvailableVersion),
+                "Overlapping checks or downloads must share the pending work.");
+            staging.SetResult(false);
+            await first;
+            Assert(stages == 1 && checks == 2 && host.Snapshot.CanDownload && !host.TryInstallNow() &&
+                host.Snapshot.Message.Contains("try again"), "A failed manual download remains retryable and cannot install.");
+            staging = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Assert(host.RequestDownload(release.AvailableVersion), "An explicit retry is accepted without toggling settings.");
+            var retry = host.RequestCheck();
+            staging.SetResult(true);
+            await retry;
+            Assert(stages == 2 && checks == 2 && host.Snapshot.CanInstallNow && !host.Snapshot.Automatic &&
+                !host.TryInstallOnQuit() && installs == 0, "An explicit download must not arm ordinary Quit.");
+            Assert(!host.TryInstallNow("0.0.1") && installs == 0, "A stale Install button cannot install a different staged version.");
+            Assert(host.TryInstallNow(release.AvailableVersion) && installs == 1,
+                "An explicit install can apply the verified manual download and relaunch.");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    private static async Task DownloadAfterOptOut(UpdateResult release, bool reenable = false)
+    {
+        var root = Directory.CreateTempSubdirectory("Redlight-OptOutUpdate-");
+        try
+        {
+            var operations = new ConcurrentQueue<string>();
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var cleanup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var downloaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int stages = 0;
+            using var host = new BackgroundUpdates(root.FullName, true, _ => Task.FromResult(release),
+                async (mode, _, token) =>
+                {
+                    operations.Enqueue(mode);
+                    if (mode == "Cleanup")
+                        await cleanup.Task.WaitAsync(token);
+                    if (mode == "Stage")
+                    {
+                        if (++stages > 1)
+                            return await downloaded.Task.WaitAsync(token);
+                        started.TrySetResult();
+                        await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                    }
+                    return true;
+                }, (_, _) => throw new InvalidOperationException("Do not install on ordinary Quit."));
+            var automatic = host.RequestCheck();
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            host.SetAutomatic(false);
+            if (reenable)
+                host.SetAutomatic(true);
+            await automatic.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(!host.Snapshot.CanInstallNow, "Opting out cancels automatic staging.");
+            if (!reenable)
+                Assert(host.RequestDownload(release.AvailableVersion), "Opting out permits a user-authorized download.");
+            else
+                Assert(host.Snapshot.Checking, "Re-enabling automatic downloads queues a fresh metadata check.");
+            var next = host.RequestCheck();
+            Assert(stages == 1, "Staging must wait for cleanup.");
+            cleanup.SetResult();
+            downloaded.SetResult(true);
+            await next.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert(operations.SequenceEqual(["Probe", "Stage", "Cleanup", "Stage"]) &&
+                host.Snapshot.CanInstallNow && host.Snapshot.Automatic == reenable,
+                "Cleanup and the new download run once in order and respect the current setting.");
+            if (!reenable)
+                Assert(!host.TryInstallOnQuit(), "Quit stays disarmed after the manual download.");
         }
         finally { root.Delete(recursive: true); }
     }

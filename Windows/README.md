@@ -51,7 +51,7 @@ The CLI, panel, tray, and global shortcuts control a single background host in y
 
 Settings looks for releases that match the Windows architecture. A Windows on Arm PC checks for ARM64 packages even if the running copy is x64. Use **Check for updates automatically** to control scheduled checks. You can still check from Settings or with `redlight.exe update`.
 
-On an eligible signed per-user installation, **Update automatically** enables background download and verification. When an update is ready, choose **Install version … and restart** to apply it and reopen Redlight. A normal **Quit** also applies a staged update. Portable and unsigned builds provide a release-page link for manual upgrades.
+On an eligible signed per-user installation, **Update automatically** enables background download and verification. A normal **Quit** applies a staged update while that setting is on. With it off, **Check for updates** retrieves release information. Choose **Download version …** to download and verify an available signed update, then **Install version … and restart** to apply it and reopen Redlight. Portable and unsigned builds provide a release-page link for manual upgrades.
 
 ### Diagnostics and self-test
 

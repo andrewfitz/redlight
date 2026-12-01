@@ -107,12 +107,13 @@ internal sealed partial class SettingsPage
 
         void Refresh()
         {
-            var busy = managed ? Truth(updates, "checking") : checking;
+            var downloading = managed && Truth(updates, "downloading");
+            var busy = managed ? Truth(updates, "checking") || downloading : checking;
             var available = managed ? version is not null || staged is not null : availableRelease is not null;
             check.Content = available ? "Update available" : "Check for updates";
             AutomationProperties.SetName(check, (string)check.Content);
             check.IsEnabled = !busy;
-            var message = busy ? "Checking for updates…" :
+            var message = downloading ? "Downloading and verifying the update…" : busy ? "Checking for updates…" :
                 managed ? Value(updates, "message") ?? "" : lastCheck?.Message ?? "";
             var changed = EmberControls.SetLiveText(resultMessage, message);
             resultMessage.Visibility = message.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -187,8 +188,11 @@ internal sealed partial class SettingsPage
         Children.Add(resultMessage);
         Children.Add(notes);
         Children.Add(open);
+        if (Truth(updates, "canDownload"))
+            Children.Add(CommandButton($"Download version {version}", "DownloadUpdate",
+                () => new { command = "downloadUpdate", version }));
         if (Truth(updates, "canInstallNow"))
             Children.Add(CommandButton($"Install version {staged} and restart", "InstallUpdate",
-                () => new { command = "installUpdate" }));
+                () => new { command = "installUpdate", version = staged }));
     }
 }
