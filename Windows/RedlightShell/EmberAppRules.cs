@@ -433,6 +433,7 @@ internal sealed class EmberAppRules : UserControl
             var button = RowButton("", $"AppRuleAdd-{app.Id}", $"Add {app.Name}, paused", 0, 28);
             button.HorizontalAlignment = HorizontalAlignment.Stretch;
             button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            button.Padding = new Thickness(8, 2, 8, 2);
             var row = Line(8, GridLength.Auto, Star, GridLength.Auto);
             EmberControls.Column(row, AppIcon(app.Id, app.Path), 0);
             EmberControls.Column(row, NameLabel(app.Name), 1);

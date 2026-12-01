@@ -1655,6 +1655,21 @@ try {
 
     Invoke-Control (Wait-Control $window 'OpenSettings')
     $null = Wait-Control $window 'Settings-diagnostics'
+    $presetLink = Wait-Control $window 'Settings-presets'
+    $presetLink.SetFocus()
+    $null = Wait-For 'Settings row highlight leaves space around its label and chevron' {
+        $button = Wait-Control $window 'Settings-presets'
+        $bounds = $button.Current.BoundingRectangle
+        $scale = [RedlightAcceptance.Native]::GetDpiForWindow([IntPtr]::new($window.Current.NativeWindowHandle)) / 96.0
+        $text = $button.FindAll([Windows.Automation.TreeScope]::Descendants,
+            [Windows.Automation.Condition]::TrueCondition)
+        $label = $text | Where-Object { $_.Current.Name -eq 'Presets' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Text } | Select-Object -First 1
+        $arrow = $text | Where-Object { $_.Current.Name -eq [string][char]0x203a } | Select-Object -First 1
+        if (!$label -or !$arrow -or $button.Current.IsOffscreen) { return $false }
+        ($label.Current.BoundingRectangle.Left - $bounds.Left) -ge 6 * $scale -and
+            ($bounds.Right - $arrow.Current.BoundingRectangle.Right) -ge 6 * $scale
+    } { param($inset) $inset }
+    $results.tray.settingsRowPadding = $true
     Invoke-Control (Wait-Control $window 'SettingsBack')
     $null = Wait-Control $window 'OpenSettings'
     $results.tray.settingsNavigation = $true

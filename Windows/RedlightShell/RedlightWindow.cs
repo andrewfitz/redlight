@@ -242,7 +242,6 @@ internal sealed partial class RedlightWindow : Window
         save.FontSize = 12;
         save.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
         save.MinHeight = 24;
-        save.Padding = new Thickness(0);
         save.Click += (_, _) =>
         {
             savingPreset = !savingPreset;

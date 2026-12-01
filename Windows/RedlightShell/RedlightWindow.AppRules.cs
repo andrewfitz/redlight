@@ -26,7 +26,6 @@ internal sealed partial class RedlightWindow
         appRuleEdit = EmberControls.Button(palette, "", "SwitchRuleSliderTarget");
         appRuleEdit.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
         appRuleEdit.Foreground = palette.Muted;
-        appRuleEdit.Padding = new Thickness(0);
         appRuleEdit.FontSize = 12;
         appRuleEdit.MinHeight = 24;
         appRuleEdit.Click += (_, _) =>

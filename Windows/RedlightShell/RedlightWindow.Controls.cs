@@ -164,7 +164,7 @@ internal sealed partial class RedlightWindow
 
         var detail = EmberControls.Button(palette, "", $"DisplayDetails-{display.Number}", $"Settings for {display.Name}");
         detail.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        detail.Padding = new Thickness(0);
+        detail.Padding = new Thickness(6, 2, 6, 2);
         detail.MinWidth = 0;
         detail.HorizontalAlignment = HorizontalAlignment.Stretch;
         detail.HorizontalContentAlignment = HorizontalAlignment.Left;

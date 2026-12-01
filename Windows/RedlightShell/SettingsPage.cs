@@ -176,7 +176,6 @@ internal sealed partial class SettingsPage : StackPanel
         var backButton = ActionButton("‹ Back", "SettingsBack", NavigateBack, "Back");
         backButton.Background = Transparent;
         backButton.Foreground = palette.Muted;
-        backButton.Padding = new Thickness(0);
         backButton.MinHeight = 24;
         backButton.MinWidth = 24;
         backButton.HorizontalAlignment = HorizontalAlignment.Left;
@@ -396,7 +395,9 @@ internal sealed partial class SettingsPage : StackPanel
     {
         var button = ActionButton("", $"Settings-{key}", () => ShowSection(key), label);
         button.Background = Transparent;
-        button.Padding = new Thickness(0);
+        // Extend the highlight into the card gutter so labels still align with adjacent rows.
+        button.Margin = new Thickness(-8, 0, -8, 0);
+        button.Padding = new Thickness(8, 2, 8, 2);
         button.MinHeight = 30;
         button.HorizontalAlignment = HorizontalAlignment.Stretch;
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
