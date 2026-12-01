@@ -306,6 +306,84 @@ function Wait-Control($Window, [string]$AutomationId, [switch]$AllowDisabled) {
     throw "Could not find UI Automation control '$AutomationId'. Observed $($names -join ' | ')"
 }
 
+function Test-VisibleRectangle($Rect) {
+    if (!$Rect -or $Rect.IsEmpty -or $Rect.Width -le 0 -or $Rect.Height -le 0) { return $false }
+    foreach ($edge in @($Rect.Left, $Rect.Top, $Rect.Right, $Rect.Bottom)) {
+        if ([double]::IsNaN($edge) -or [double]::IsInfinity($edge)) { return $false }
+    }
+    return $true
+}
+
+function Get-TextRectangle($Element) {
+    if (!$Element -or $Element.Current.IsOffscreen) { return }
+    $bounds = $Element.Current.BoundingRectangle
+    if (Test-VisibleRectangle $bounds) { return $bounds }
+    $pattern = $null
+    if ($Element.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+        $lines = @($pattern.DocumentRange.GetBoundingRectangles())
+        if ($lines.Count -eq 1 -and (Test-VisibleRectangle $lines[0])) { return $lines[0] }
+    }
+}
+
+function Test-PresetRowPadding($Process) {
+    $handle = [RedlightAcceptance.Native]::VisibleWindow($Process.Id, 'Redlight')
+    Assert-True ($handle -ne [IntPtr]::Zero) 'Could not find the visible native Redlight popup.'
+    $dpi = [RedlightAcceptance.Native]::GetDpiForWindow($handle)
+    Assert-True ($dpi -gt 0) "Windows returned no DPI for popup HWND $handle."
+    $scale = $dpi / 96.0
+    $popup = [Windows.Automation.AutomationElement]::FromHandle($handle)
+    $monitor = [Windows.Forms.Screen]::FromHandle($handle).Bounds
+    $row = Wait-Control $popup 'Settings-presets'
+    $row.SetFocus()
+    $ancestor = $row
+    $scroll = $null
+    while ($ancestor -and !$ancestor.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll)) {
+        $ancestor = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($ancestor)
+    }
+    Assert-True ($null -ne $ancestor) 'Could not find the Presets row scroll viewport.'
+    if ($scroll.Current.VerticallyScrollable) {
+        # Presets is in the last settings group. Show that group before reading its geometry.
+        $scroll.SetScrollPercent([Windows.Automation.ScrollPattern]::NoScroll, 100)
+    }
+    Wait-For 'Presets is visible with measurable padding on all four sides' {
+        try {
+            $row = Wait-Control $popup 'Settings-presets'
+            $bounds = $row.Current.BoundingRectangle
+            $viewport = $ancestor.Current.BoundingRectangle
+            $windowBounds = $popup.Current.BoundingRectangle
+            if ($row.Current.IsOffscreen -or !(Test-VisibleRectangle $bounds) -or
+                !(Test-VisibleRectangle $viewport) -or !(Test-VisibleRectangle $windowBounds)) { return }
+            if (!$viewport.Contains($bounds) -or !$windowBounds.Contains($bounds) -or
+                $bounds.Left -lt $monitor.Left -or $bounds.Right -gt $monitor.Right -or
+                $bounds.Top -lt $monitor.Top -or $bounds.Bottom -gt $monitor.Bottom) { return }
+            $x = [int]($bounds.Left + $bounds.Width / 2)
+            $y = [int]($bounds.Top + $bounds.Height / 2)
+            if (![RedlightAcceptance.Native]::IsSameRootAtPoint($handle, $x, $y)) { return }
+
+            $text = $row.FindAll([Windows.Automation.TreeScope]::Descendants,
+                [Windows.Automation.Condition]::TrueCondition)
+            $label = $text | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::Text -and $_.Current.Name -eq 'Presets' } | Select-Object -First 1
+            $arrow = $text | Where-Object { $_.Current.Name -eq [string][char]0x203a } | Select-Object -First 1
+            $labelBox = Get-TextRectangle $label
+            $arrowBox = Get-TextRectangle $arrow
+            if (!$labelBox -or !$arrowBox -or !$bounds.Contains($labelBox) -or !$bounds.Contains($arrowBox) -or
+                $labelBox.Left -ge $arrowBox.Left) { return }
+
+            [pscustomobject]@{
+                dpi = $dpi
+                left = ($labelBox.Left - $bounds.Left) / $scale
+                right = ($bounds.Right - $arrowBox.Right) / $scale
+                top = ($labelBox.Top - $bounds.Top) / $scale
+                bottom = ($bounds.Bottom - $labelBox.Bottom) / $scale
+            }
+        } catch [Windows.Automation.ElementNotAvailableException] { }
+    } {
+        param($g)
+        $g -and $g.left -ge 6 -and $g.left -le 24 -and $g.right -ge 6 -and $g.right -le 24 -and
+            $g.top -ge 4 -and $g.top -le 24 -and $g.bottom -ge 4 -and $g.bottom -le 24
+    }
+}
+
 function Get-DisclosureState($Element) {
     $Element.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState
 }
@@ -1655,23 +1733,7 @@ try {
 
     Invoke-Control (Wait-Control $window 'OpenSettings')
     $null = Wait-Control $window 'Settings-diagnostics'
-    $presetLink = Wait-Control $window 'Settings-presets'
-    $presetLink.SetFocus()
-    $null = Wait-For 'Settings row highlight leaves space around its label and chevron' {
-        $button = Wait-Control $window 'Settings-presets'
-        $bounds = $button.Current.BoundingRectangle
-        $scale = [RedlightAcceptance.Native]::GetDpiForWindow([IntPtr]::new($window.Current.NativeWindowHandle)) / 96.0
-        $text = $button.FindAll([Windows.Automation.TreeScope]::Descendants,
-            [Windows.Automation.Condition]::TrueCondition)
-        $label = $text | Where-Object { $_.Current.Name -eq 'Presets' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Text } | Select-Object -First 1
-        $arrow = $text | Where-Object { $_.Current.Name -eq [string][char]0x203a } | Select-Object -First 1
-        if (!$label -or !$arrow -or $button.Current.IsOffscreen) { return $false }
-        ($label.Current.BoundingRectangle.Left - $bounds.Left) -ge 6 * $scale -and
-            ($bounds.Right - $arrow.Current.BoundingRectangle.Right) -ge 6 * $scale -and
-            ($label.Current.BoundingRectangle.Top - $bounds.Top) -ge 4 * $scale -and
-            ($bounds.Bottom - $label.Current.BoundingRectangle.Bottom) -ge 4 * $scale
-    } { param($inset) $inset }
-    $results.tray.settingsRowPadding = $true
+    $results.tray.settingsRowPadding = Test-PresetRowPadding $shell
     Invoke-Control (Wait-Control $window 'SettingsBack')
     $null = Wait-Control $window 'OpenSettings'
     $results.tray.settingsNavigation = $true
