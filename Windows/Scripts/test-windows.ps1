@@ -114,7 +114,14 @@ function Test-PackagedCli {
         $env:REDLIGHT_PROFILE_DIR = Join-Path $buildRoot ("cli-profile-" + [Guid]::NewGuid().ToString('N'))
         $env:Path = "$env:SystemRoot/System32;$env:SystemRoot"
         $actualVersion = (Invoke-Checked $cli @('--version') | Out-String).Trim()
-        if ($actualVersion -ne $Version) { throw "Expected CLI version $Version, got $actualVersion." }
+        $assemblyVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $PackageRoot 'redlight.dll')).ProductVersion
+        $parts = $assemblyVersion -split '\+', 2
+        if ($parts[0] -cne $Version) { throw "Expected package version $Version, got $assemblyVersion." }
+        $expectedLabel = $Version
+        if ($parts.Count -eq 2 -and $parts[1]) {
+            $expectedLabel += ' (' + $parts[1].Substring(0, [Math]::Min(12, $parts[1].Length)) + ')'
+        }
+        if ($actualVersion -cne $expectedLabel) { throw "Expected CLI version $expectedLabel, got $actualVersion." }
         foreach ($command in @(@('status'), @('peek', 'on'), @('status'))) {
             $status = Invoke-Checked $cli ($command + '--json') | Out-String | ConvertFrom-Json -AsHashtable
             if ($status['running'] -isnot [bool] -or $status['running']) {

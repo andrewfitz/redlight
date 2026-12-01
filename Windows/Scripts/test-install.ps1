@@ -178,7 +178,9 @@ try {
         finally { [IO.File]::WriteAllBytes($inventoryPath, $inventory) }
     }
     $portableVersion = (& $portableCli --version | Out-String).Trim()
-    Assert-True ($LASTEXITCODE -eq 0 -and $portableVersion -eq $version) "Portable CLI version was '$portableVersion'."
+    # A Git build shows the abbreviated commit alongside the release version.
+    $versionPattern = '\A' + [regex]::Escape($version) + '(?: \([0-9a-f]{12}\))?\z'
+    Assert-True ($LASTEXITCODE -eq 0 -and $portableVersion -cmatch $versionPattern) "Portable CLI version was '$portableVersion'."
 
     if (-not $Headless) {
         $portable = Start-Process -FilePath $portableHost -WorkingDirectory $package -PassThru
@@ -232,7 +234,7 @@ try {
     Assert-True (($defaultUserPath | ConvertTo-Json -Compress) -ceq ($previousUserPath | ConvertTo-Json -Compress)) 'Setup changed PATH without opt-in.'
     Assert-True (Test-Path -LiteralPath $cli -PathType Leaf) 'CLI is missing from the Stream Deck discovery path.'
     $installedVersion = (& $cli --version | Out-String).Trim()
-    Assert-True ($LASTEXITCODE -eq 0 -and $installedVersion -eq $version) "Installed CLI version was '$installedVersion'."
+    Assert-True ($LASTEXITCODE -eq 0 -and $installedVersion -ceq $portableVersion) "Installed CLI version was '$installedVersion'."
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
     Assert-True ($link.TargetPath -eq $shell) 'Start menu shortcut points to the wrong executable.'
     $shellFolder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path -Parent $shortcut))
@@ -281,7 +283,7 @@ try {
         $command = Get-Command redlight.exe -CommandType Application
         Assert-True ($command.Source -eq $cli) 'PATH resolved redlight.exe to a different executable.'
         $pathVersion = (& redlight.exe --version | Out-String).Trim()
-        Assert-True ($LASTEXITCODE -eq 0 -and $pathVersion -eq $version) 'PATH-discovered CLI returned an unexpected version.'
+        Assert-True ($LASTEXITCODE -eq 0 -and $pathVersion -ceq $portableVersion) 'PATH-discovered CLI returned an unexpected version.'
     }
     finally {
         $env:Path = $originalProcessPath
