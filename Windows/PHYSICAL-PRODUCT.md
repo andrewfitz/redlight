@@ -38,7 +38,7 @@ A pass covers the tested portable package, OS, graphics driver, and desktop conf
 
 ## Compare a per-user installation with the kit
 
-After quitting the installed Redlight, use the optional `-ObserveInstallation` switch to include a read-only comparison in your regular portable test.
+The double-click launcher includes a read-only comparison with the current user’s installed copy. If you use PowerShell directly, add `-ObserveInstallation` to include the same comparison. The kit also works on a PC that has only used the portable app.
 
 ```powershell
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -ObserveInstallation

@@ -1,6 +1,6 @@
 @echo off
 setlocal
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0Test-RedlightPhysical.ps1"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0Test-RedlightPhysical.ps1" -ObserveInstallation
 set "REDLIGHT_PHYSICAL_EXIT=%ERRORLEVEL%"
 echo.
 if "%REDLIGHT_PHYSICAL_EXIT%"=="0" (
