@@ -26,6 +26,18 @@ Before distribution, verify both native builds on clean supported Windows instal
 
 This verifies the signed ZIP manifest, both checksum layers, the payload and the embedded publisher signatures. Use a signing identity confirmed independently of the archive. Exercise extraction, installation, first launch and login on a clean client account and keep that evidence with the exact package.
 
+## Standalone setup
+
+Install [Inno Setup 6.7.3](https://github.com/jrsoftware/issrc/releases/tag/is-6_7_3) on the Windows signing runners. Set the `WINDOWS_ISCC_PATH` environment variable in the GitHub signing environment to the compiler's full path, or make `ISCC.exe` available on the runner's PATH.
+
+Build and sign a Setup EXE from the signed ZIP. The command verifies the archive, embeds it unchanged, and signs and verifies the EXE with the same release publisher and RFC 3161 timestamp service.
+
+```powershell
+./Windows/Scripts/package-setup.ps1 -Archive ./out/Redlight-2.0.0-win-arm64.zip -OutputDirectory ./out -Iscc $iscc -SigningCertificateThumbprint $thumbprint -TimestampServer $timestampServer -SignTool $signTool
+```
+
+Use `-UnsignedDevelopment` in place of the signing options for a stock unsigned validation ZIP. The resulting `-setup-unsigned.exe` requires explicit consent in the wizard or the `/ALLOWUNSIGNED` switch during silent setup. Validation exercises the standalone installer on each native architecture. Automatic updates continue to use the signed ZIP and its detached manifest.
+
 ## Shared macOS and Windows release
 
 `Tools/release.sh` owns creation of the shared release and publishes the DMG, release notes and Sparkle appcast. Commit the canonical three-part version in `VERSION` before creating a release that will carry Windows builds. Tag the exact reviewed revision.

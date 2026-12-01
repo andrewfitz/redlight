@@ -15,10 +15,16 @@ and stop Redlight, choose Settings > Quit or run .\redlight.exe quit.
 
 Install or upgrade
 ------------------
-Download the release from https://github.com/andrewfitz/redlight/releases
-and extract the entire ZIP into a new folder. Open Windows PowerShell in
-that folder. Use this command to verify the signature and confirm the
-publisher is Andrew Fitzgerald.
+Download the matching -setup.exe from
+https://github.com/andrewfitz/redlight/releases, confirm Andrew Fitzgerald
+in the Digital Signatures tab of its file properties, and open Setup.
+Follow the installer to install or upgrade for your Windows account.
+The unsigned development installer is labeled as such and asks for
+explicit consent before it installs.
+
+For manual installation from a signed ZIP, extract the complete archive
+into a new folder and open Windows PowerShell there. Use this command
+to verify the setup script signature and confirm the publisher.
 
     Get-AuthenticodeSignature -LiteralPath .\Install-Redlight.ps1 | Format-List Status,SignerCertificate
 
@@ -39,8 +45,8 @@ its entry on uninstall. An earlier redlight.exe on PATH takes precedence.
 
 Redlight starts at login after a new installation. Pass -NoStartAtLogin
 to opt out, or change the preference in Settings. Upgrades keep your
-existing preference. For a manual upgrade, extract the matching release
-into a new folder and run the same signed setup command.
+existing preference. Open the newer Setup to upgrade, or extract the
+matching release ZIP into a new folder and run the signed setup command.
 If Windows interrupts an upgrade, the next sign-in repairs the
 installation and keeps your launch-at-login preference.
 

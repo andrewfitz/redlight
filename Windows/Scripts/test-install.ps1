@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)]
     [string]$Archive,
     [string]$EvidencePath,
+    [string]$SetupExe,
     [switch]$Headless
 )
 
@@ -15,6 +16,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop') {
     $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Archive', $archivePath)
     if ($EvidencePath) { $arguments += @('-EvidencePath', $EvidencePath) }
+    if ($SetupExe) { $arguments += @('-SetupExe', (Resolve-Path -LiteralPath $SetupExe).Path) }
     if ($Headless) { $arguments += '-Headless' }
     & $windowsPowerShell @arguments
     if ($LASTEXITCODE -ne 0) { throw "Installer verification exited with $LASTEXITCODE." }
@@ -60,6 +62,18 @@ $results = [ordered]@{
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
+}
+
+function Invoke-StandaloneSetup([bool]$AllowUnsigned, [int]$ExpectedExitCode, [string]$LogName) {
+    $log = Join-Path $testRoot $LogName
+    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"")
+    if ($AllowUnsigned) { $arguments += '/ALLOWUNSIGNED' }
+    $process = Start-Process -FilePath $SetupExe -ArgumentList $arguments -Wait -PassThru
+    if ($process.ExitCode -ne $ExpectedExitCode) {
+        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Out-Host }
+        throw "Standalone setup returned $($process.ExitCode), expected $ExpectedExitCode."
+    }
+    return $log
 }
 
 function Invoke-Cli([string]$Path, [string[]]$Arguments) {
@@ -155,7 +169,8 @@ try {
     $portableHost = Join-Path $package 'Redlight.Host.exe'
     $portableSetup = Join-Path $package 'Install-Redlight.ps1'
     $setupOptions = @{}
-    if (-not (Test-Path -LiteralPath (Join-Path $package 'package-authenticity.psd1'))) {
+    $unsigned = -not (Test-Path -LiteralPath (Join-Path $package 'package-authenticity.psd1'))
+    if ($unsigned) {
         $rejected = $false
         try { & $portableSetup }
         catch { $rejected = $_.Exception.Message -like '*could not verify the Authenticode signature*' }
@@ -224,7 +239,18 @@ try {
     # A process can reserve the old global name with a different kernel object type.
     $squatter = [Threading.EventWaitHandle]::new($false, 'ManualReset', "Global\Redlight.Setup.$identity")
     try {
-        & $portableSetup @setupOptions
+        if ($SetupExe) {
+            if ($unsigned) {
+                $log = Invoke-StandaloneSetup $false 7 'setup-consent.log'
+                Assert-True ((Get-Content -LiteralPath $log -Raw) -like '*require explicit consent*') 'Setup rejected the unsigned build for the wrong reason.'
+                Assert-True (-not (Test-Path -LiteralPath $installed)) 'The standalone installer accepted unsigned payload without consent.'
+                $results.standaloneRejectedUnsigned = $true
+            }
+            $null = Invoke-StandaloneSetup $unsigned 0 'setup-install.log'
+            $results.standaloneInstall = $true
+        } else {
+            & $portableSetup @setupOptions
+        }
         $ownsInstallation = $true
     }
     finally { $squatter.Dispose() }
@@ -250,6 +276,14 @@ try {
     $hostCommand = '"{0}"' -f $hostExe
     Assert-True ((Get-OptionalRegistryValue $runKey) -eq $hostCommand) 'The login Run entry is incorrect.'
     $results.install = $true
+    if ($SetupExe) {
+        $duplicate = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Cinesomatic.Redlight_is1'
+        Assert-True (-not (Test-Path -LiteralPath $duplicate)) 'The standalone installer registered a duplicate Installed Apps entry.'
+        $null = Invoke-StandaloneSetup $unsigned 0 'setup-upgrade.log'
+        Assert-True ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion) -eq $version) 'Standalone upgrade changed the Installed Apps version.'
+        Assert-True ((Get-OptionalRegistryValue $runKey) -eq $hostCommand) 'Standalone upgrade lost the login preference.'
+        $results.standaloneUpgrade = $true
+    }
 
     $unownedFile = Join-Path $installed 'user-file.txt'
     [IO.File]::WriteAllText($unownedFile, 'keep this')

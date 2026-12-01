@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$AutomationLibrary,
     [Parameter(Mandatory)][string]$SwiftRuntimeDirectory,
     [Parameter(Mandatory)][string]$TestDirectory,
-    [Parameter(Mandatory)][uri]$TimestampServer
+    [Parameter(Mandatory)][uri]$TimestampServer,
+    [string]$Iscc
 )
 
 Set-StrictMode -Version Latest
@@ -109,9 +110,17 @@ try {
     $packager = Join-Path $PSScriptRoot '../package-redlight.ps1'
     & $packager @options -OutputDirectory $old -PackageVersion '0.0.1'
     & $packager @options -OutputDirectory $new -PackageVersion $version
-    & (Join-Path $PSScriptRoot '../verify-signed-package.ps1') -Archive (Join-Path $new $name) `
-        -SigningCertificateThumbprint $certificate.Thumbprint
-    & (Join-Path $PSScriptRoot '../test-install.ps1') -Archive (Join-Path $new $name) -Headless
+    $archive = Join-Path $new $name
+    $installTestOptions = @{ Archive = $archive; Headless = $true }
+    if ($Iscc) {
+        $installer = & (Join-Path $PSScriptRoot '../package-setup.ps1') -Archive $archive -OutputDirectory $new `
+            -Iscc $Iscc -SigningCertificateThumbprint $certificate.Thumbprint -TimestampServer $TimestampServer -SignTool $signTool
+        $installTestOptions.SetupExe = $installer.FullName
+    } else {
+        & (Join-Path $PSScriptRoot '../verify-signed-package.ps1') -Archive $archive `
+            -SigningCertificateThumbprint $certificate.Thumbprint
+    }
+    & (Join-Path $PSScriptRoot '../test-install.ps1') @installTestOptions
     $fixtureSetup = Join-Path $old "Redlight-0.0.1-win-$Architecture/Install-Redlight.ps1"
     $fixtureUpdater = Join-Path $install 'Update-Redlight.ps1'
     Invoke-WindowsPowerShell $fixtureSetup @()

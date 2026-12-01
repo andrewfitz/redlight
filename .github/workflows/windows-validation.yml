@@ -90,12 +90,21 @@ jobs:
         run: |
           ./Windows/Scripts/tests/test-gpu-engine-counters.ps1
           python -m unittest discover -s Windows/Scripts/tests -p 'test_*.py'
-      - name: Smoke test the per-user installer
+      - name: Provision the pinned Inno Setup compiler
+        id: inno
+        run: |
+          $compiler = ./Windows/Scripts/tests/initialize-inno-setup.ps1 -WorkDirectory $env:RUNNER_TEMP
+          "compiler=$compiler" >> $env:GITHUB_OUTPUT
+      - name: Build and smoke test the standalone per-user installer
+        id: setup
         env:
           PRODUCT_ARCHIVE: ${{ steps.validation.outputs.product-archive }}
+          ISCC: ${{ steps.inno.outputs.compiler }}
         run: |
+          $setup = ./Windows/Scripts/package-setup.ps1 -Archive $env:PRODUCT_ARCHIVE -OutputDirectory $env:RUNNER_TEMP -Iscc $env:ISCC -UnsignedDevelopment
+          "installer=$($setup.FullName)" >> $env:GITHUB_OUTPUT
           $env:Path = "$env:SystemRoot/System32;$env:SystemRoot"
-          ./Windows/Scripts/test-install.ps1 -Archive $env:PRODUCT_ARCHIVE -Headless
+          ./Windows/Scripts/test-install.ps1 -Archive $env:PRODUCT_ARCHIVE -SetupExe $setup.FullName -Headless
       - name: Test package signing preflight and update trust
         run: |
           $kits = Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' KitsRoot10
@@ -110,9 +119,10 @@ jobs:
           AUTOMATION_LIBRARY: ${{ steps.validation.outputs.automation-library }}
           SWIFT_RUNTIME: ${{ steps.validation.outputs.swift-runtime }}
           CI_TIMESTAMP_SERVER: ${{ vars.WINDOWS_CI_TIMESTAMP_SERVER }}
+          ISCC: ${{ steps.inno.outputs.compiler }}
         run: |
           if (!$env:CI_TIMESTAMP_SERVER) { throw 'Configure the WINDOWS_CI_TIMESTAMP_SERVER repository variable.' }
-          ./Windows/Scripts/tests/test-signed-update.ps1 -Architecture $env:ARCHITECTURE -AutomationLibrary $env:AUTOMATION_LIBRARY -SwiftRuntimeDirectory $env:SWIFT_RUNTIME -TestDirectory $env:RUNNER_TEMP -TimestampServer $env:CI_TIMESTAMP_SERVER
+          ./Windows/Scripts/tests/test-signed-update.ps1 -Architecture $env:ARCHITECTURE -AutomationLibrary $env:AUTOMATION_LIBRARY -SwiftRuntimeDirectory $env:SWIFT_RUNTIME -TestDirectory $env:RUNNER_TEMP -TimestampServer $env:CI_TIMESTAMP_SERVER -Iscc $env:ISCC
       - name: Upload native Redlight package and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -120,6 +130,8 @@ jobs:
           path: |
             ${{ steps.validation.outputs.product-archive }}
             ${{ steps.validation.outputs.product-archive }}.sha256
+            ${{ steps.setup.outputs.installer }}
+            ${{ steps.setup.outputs.installer }}.sha256
           if-no-files-found: error
           compression-level: 0
       - name: Retain crash symbols separately

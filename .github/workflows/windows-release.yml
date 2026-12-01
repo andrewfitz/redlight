@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Attach the signed Windows ZIPs to the existing shared release
+        description: Attach signed Windows installers and ZIPs to the existing shared release
         type: boolean
         default: false
 
@@ -72,13 +72,16 @@ jobs:
           SWIFT_RUNTIME: ${{ steps.validation.outputs.swift-runtime }}
           SIGNER_THUMBPRINT: ${{ vars.WINDOWS_SIGNER_THUMBPRINT }}
           TIMESTAMP_SERVER: ${{ vars.WINDOWS_TIMESTAMP_SERVER }}
+          ISCC: ${{ vars.WINDOWS_ISCC_PATH }}
         run: |
           $kits = Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' KitsRoot10
           $signTool = Join-Path $kits "bin/10.0.26100.0/$env:ARCHITECTURE/signtool.exe"
           $output = Join-Path $env:RUNNER_TEMP "release-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           ./Windows/Scripts/package-redlight.ps1 -Architecture $env:ARCHITECTURE -OutputDirectory $output -AutomationLibrary $env:AUTOMATION_LIBRARY -SwiftRuntimeDirectory $env:SWIFT_RUNTIME -IncludeSymbols -SignRelease -SigningCertificateThumbprint $env:SIGNER_THUMBPRINT -TimestampServer $env:TIMESTAMP_SERVER -SignTool $signTool
           $archive = Join-Path $output "Redlight-$env:VERSION-win-$env:ARCHITECTURE.zip"
-          ./Windows/Scripts/verify-signed-package.ps1 -Archive $archive -SigningCertificateThumbprint $env:SIGNER_THUMBPRINT
+          $compiler = if ($env:ISCC) { $env:ISCC } else { 'ISCC.exe' }
+          $installer = ./Windows/Scripts/package-setup.ps1 -Archive $archive -OutputDirectory $output -Iscc $compiler -SigningCertificateThumbprint $env:SIGNER_THUMBPRINT -TimestampServer $env:TIMESTAMP_SERVER -SignTool $signTool
+          "installer=$($installer.FullName)" >> $env:GITHUB_OUTPUT
           "base=$(Join-Path $output "Redlight-$env:VERSION-win-$env:ARCHITECTURE")" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -87,6 +90,8 @@ jobs:
             ${{ steps.package.outputs.base }}.zip
             ${{ steps.package.outputs.base }}.zip.psd1
             ${{ steps.package.outputs.base }}.zip.sha256
+            ${{ steps.package.outputs.installer }}
+            ${{ steps.package.outputs.installer }}.sha256
           if-no-files-found: error
           compression-level: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -130,8 +135,9 @@ jobs:
           existing=$(mktemp -d)
           for arch in x64 arm64; do
             archive="Redlight-$VERSION-win-$arch.zip"
-            (cd assets && sha256sum --strict -c "$archive.sha256")
-            for file in "$archive" "$archive.sha256" "$archive.psd1"; do
+            installer="Redlight-$VERSION-win-$arch-setup.exe"
+            (cd assets && sha256sum --strict -c "$archive.sha256" "$installer.sha256")
+            for file in "$archive" "$archive.sha256" "$archive.psd1" "$installer" "$installer.sha256"; do
               if grep -Fxq "$file" <<< "$published"; then
                 gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir "$existing"
                 cmp "$existing/$file" "assets/$file"
