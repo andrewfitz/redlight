@@ -103,6 +103,33 @@ private final class Session {
         == nudge(observed, time: next, state: interposed, value: 80)["state"] as? String)
 }
 
+@Test func leavingAutoEndsTheSliderGestureBeforeTheNextNudge() throws {
+    func upperLimitAfterSecondNudge(leaveAuto: Bool) throws -> Double {
+        let session = Session()
+        let time = "2025-06-21T17:00:00Z"
+        let limits = ["color": ["min": 20.0, "max": 70.0], "whitepoint": ["min": 50.0, "max": 100.0]]
+        let first = try object(session.call("learn", time: time, limits: limits, kind: "nudge",
+                                            channel: "color", value: 90, slider: true), "learned")
+        var state = try #require(first["state"] as? String)
+        let pushed = try #require(first["limits"] as? [String: [String: Double]])
+        #expect(pushed["color"]?["max"] == 90)
+        if leaveAuto {
+            for active in [false, true] {
+                let tick = try object(session.call("learn", time: time, limits: pushed, state: state,
+                                                   kind: "tick", active: active), "learned")
+                state = try #require(tick["state"] as? String)
+            }
+        }
+        let next = try object(session.call("learn", time: "2025-06-21T17:00:01Z", limits: pushed,
+                                           state: state, kind: "nudge", channel: "color", value: 80,
+                                           slider: true), "learned")
+        return try #require(object(object(next, "limits"), "color")["max"] as? Double)
+    }
+
+    #expect(try upperLimitAfterSecondNudge(leaveAuto: false) == 80)
+    #expect(try upperLimitAfterSecondNudge(leaveAuto: true) == 90)
+}
+
 @Test func chartUsesRealLocalDayLengthAndSharedBedtimeAdmission() throws {
     let session = Session()
     for (time, hours) in [("2025-03-09T17:00:00Z", 23), ("2025-11-02T18:00:00Z", 25)] {

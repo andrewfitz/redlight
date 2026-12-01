@@ -551,6 +551,8 @@ static void AutoAndSunrise(string path)
         "A pinned channel should not follow the curve.");
     Check(Send(engine, """{"command":"color","value":55}""").Limits.Color == new BandStatus(55, 55),
         "A manual nudge must move both endpoints of a pin.");
+    var unpinned = Send(engine, """{"command":"limits","channel":"color","min":20,"max":60}""");
+    Check(unpinned.Color.Set == 20, "Unpinning the same band must restore the Auto nudge from before it was pinned.");
     var pause = Send(engine, """{"v":9,"command":{"pauseFor":{"_0":{"untilSunrise":{}}}}}""");
     Check(pause.PausedUntil == automatic.NextSunrise && pause.PauseMinutes ==
         (int)Math.Ceiling((automatic.NextSunrise!.Value - clock.GetUtcNow()).TotalMinutes),
