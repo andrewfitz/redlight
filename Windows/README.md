@@ -4,21 +4,19 @@ Redlight runs in the Windows notification area. The panel gives you a switch for
 
 ## Install and try it
 
-Redlight supports Windows 11 version 24H2 (build 26100) and later on an interactive local desktop. Use an unelevated Windows session. Choose the **win-x64** ZIP for an AMD or Intel PC and **win-arm64** for a Windows on Arm PC. Extract the entire archive into a new folder. For portable use, open **RedlightShell.exe** inside the extracted folder.
+Redlight supports Windows 11 version 24H2 (build 26100) and later. On an AMD or Intel PC, open the **win-x64 setup EXE**. On a Windows on Arm PC, open the **win-arm64 setup EXE**. Run it from your normal Windows account and follow the wizard. The installer includes the app, so installation works offline. Open **Redlight** from the Finish page or the Start menu. Click the sun in the notification area to open the controls.
 
-To install the signed release for the current user, open Windows PowerShell in the extracted folder and check the setup signature. Proceed with setup when the signature status is `Valid` and the signing publisher is **Andrew Fitzgerald**.
+Signed release installers use the name `Redlight-<version>-win-<architecture>-setup.exe`. The testing installer ends in `-setup-unsigned.exe` and asks you to confirm installation of the development build. Windows may show **Unknown publisher** for that build.
 
-```powershell
-Get-AuthenticodeSignature -LiteralPath .\Install-Redlight.ps1 | Format-List Status,SignerCertificate
-```
+Run the newer installer to upgrade. Setup preserves preferences and the existing launch-at-login choice. Fresh installations start Redlight at login by default. You can change **Launch at login** in Settings. To remove the app, open **Windows Settings → Apps → Installed apps → Redlight → Uninstall**.
+
+For portable use, extract the matching **win-x64** or **win-arm64** ZIP and open **RedlightShell.exe**. Installed and portable copies use the same preferences. For scripted deployment of a signed ZIP, run the following command in Windows PowerShell from the extracted folder.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy AllSigned -File .\Install-Redlight.ps1
 ```
 
-Setup verifies the signed package inventory and product binaries. Open **Redlight** from Start. New installations start Redlight at login by default. Add `-NoStartAtLogin` to the setup command to opt out, or change **Launch at login** in Settings. Upgrades preserve this preference. Installed and portable copies use the same preferences.
-
-Append `-AddToPath` to the setup command to run `redlight.exe` from other directories in a new terminal opened from Start. Setup appends its install directory to the user PATH and removes the entry on uninstall. Any earlier `redlight.exe` on PATH takes precedence.
+Add `-NoStartAtLogin` to opt out of login startup or `-AddToPath` to use the CLI from a new terminal. Setup removes the PATH entry it added during uninstall.
 
 On first launch, turn on a display and choose **Manual → Warm** to see the effect. Adjust **Color Temp** and **White Point** independently. **Pause** temporarily removes the tint and dimming, and **Resume** reapplies your settings. Hold the assigned Pause shortcut to **Peek** until you release it. The tray icon shows eyes during Peek. Click the sun icon to open or close the menu. Click elsewhere, press Escape, or press Alt+F4 to dismiss it. Right-click the icon for **Open Redlight**, **Settings**, and **Quit Redlight**. The filter keeps running. While the menu is open, the active display filter also covers the menu and its Settings pages. The sun icon shows more lines as the tint deepens. **Quit** in Settings stops the host and releases its display effects.
 
@@ -45,7 +43,7 @@ Run these examples in PowerShell from the installed or extracted folder. An inst
 .\redlight.exe --help
 ```
 
-The CLI, panel, tray, and global shortcuts control a single background host in your desktop session. Use the CLI from the same installation or portable folder as the active host. The Stream Deck plugin discovers the CLI at the default installation path and uses a persistent connection for status and commands. Preferences live in `%LOCALAPPDATA%\Redlight\State`. For a manual upgrade, run the same setup command from a freshly extracted release ZIP. To uninstall, use Windows **Settings → Apps → Installed apps**. Uninstall preserves your preferences.
+The CLI, panel, tray, and global shortcuts control a single background host in your desktop session. Use the CLI from the same installation or portable folder as the active host. The Stream Deck plugin discovers the CLI at the default installation path and uses a persistent connection for status and commands. Preferences live in `%LOCALAPPDATA%\Redlight\State`. Uninstall preserves your preferences.
 
 ### Updates
 
