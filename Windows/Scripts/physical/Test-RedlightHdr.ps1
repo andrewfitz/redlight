@@ -6,6 +6,7 @@
 param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$DisplaySource,
+    [string]$ExpectedPathId,
     [Parameter(Mandatory)][string]$EvidencePath,
     [Parameter(Mandatory, ParameterSetName = 'Profile')][switch]$AllowTemporaryHdrProfile,
     [Parameter(Mandatory, ParameterSetName = 'Fallback')]
@@ -14,6 +15,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'PhysicalChoices.ps1')
 if (!$Fallback -and !$AllowTemporaryHdrProfile) { throw 'Temporary HDR profile changes require explicit opt-in.' }
 if (-not ('RedlightAcceptance.HdrProfileProbe' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'HdrProfileProbe.cs')
@@ -46,7 +48,7 @@ $report = [ordered]@{
     passed = $false
     mode = if ($Fallback) { 'hdrFallback' } else { 'hdr' }
     requestedFallback = if ($Fallback) { $Fallback }
-    visualEvidence = if ($ObserveHdr) { 'operatorObservation' } else { 'notObserved' }
+    visualEvidence = 'notObserved'
     displaySource = $DisplaySource
     phases = [ordered]@{}
     commands = [Collections.Generic.List[string]]::new()
@@ -219,6 +221,9 @@ try {
         throw 'Select one unmirrored active HDR display from -ListHdrDisplays. Enable Use HDR on that display first.'
     }
     $target = $selected[0]
+    if ($ExpectedPathId -and $target.PathId -ne $ExpectedPathId) {
+        throw 'The selected HDR display changed. Reopen the launcher and select the display again.'
+    }
     $currentUserScope = $target.ScopeResult -eq 0 -and $target.Scope -eq 1
     $usableMhc2 = $target.CalibrationResult -eq 0 -and $target.SupportsMhc2 -and
         $target.CalibrationLutEntries -ge 2 -and $target.CalibrationMatrixRows -ge 3 -and $target.CalibrationMatrixColumns -ge 3
@@ -357,5 +362,15 @@ try {
     }
     $env:REDLIGHT_PROFILE_DIR = $previousProfile
     $env:REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY = $previousForcedOverlay
+    $report.visualEvidence = Get-RedlightVisualEvidence $report.phases ([bool]$ObserveHdr) ([bool]$Fallback)
     $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $EvidencePath -Encoding UTF8
+    if ($report.passed) {
+        $visualResult = switch ($report.visualEvidence) {
+            'operatorObservation' { 'all visual phases passed' }
+            'partial' { 'only some visual phases were observed' }
+            'skipped' { 'visual observations were skipped' }
+            default { 'no visual observations were recorded' }
+        }
+        Write-Host "Automated HDR checks passed; $visualResult."
+    }
 }

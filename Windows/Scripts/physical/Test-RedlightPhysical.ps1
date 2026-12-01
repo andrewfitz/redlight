@@ -13,12 +13,19 @@ param(
     [ValidateSet('Default', 'MonitorCompositor', 'GpuTint', 'Layered')]
     [string]$Backend = 'Default',
 
+    [Parameter(ParameterSetName = 'Sdr')]
+    [switch]$ConfirmSdrDesktop,
+
     [Parameter(Mandatory, ParameterSetName = 'ListHdr')]
     [switch]$ListHdrDisplays,
 
     [Parameter(Mandatory, ParameterSetName = 'Hdr')]
     [Parameter(Mandatory, ParameterSetName = 'HdrFallback')]
     [string]$HdrDisplay,
+
+    [Parameter(ParameterSetName = 'Hdr')]
+    [Parameter(ParameterSetName = 'HdrFallback')]
+    [string]$ExpectedHdrPathId,
 
     [Parameter(Mandatory, ParameterSetName = 'Hdr')]
     [switch]$AllowTemporaryHdrProfile,
@@ -157,8 +164,17 @@ try {
     if ($hdrRun) {
         $hdrOptions = if ($HdrFallback) { @{ Fallback = $HdrFallback } } else { @{ AllowTemporaryHdrProfile = $true } }
         & (Join-Path $PSScriptRoot 'Test-RedlightHdr.ps1') -Executable $shell -DisplaySource $HdrDisplay `
-            -ObserveHdr:$ObserveHdr -EvidencePath $result @hdrOptions
+            -ExpectedPathId $ExpectedHdrPathId -ObserveHdr:$ObserveHdr -EvidencePath $result @hdrOptions
     } else {
+        if ($ConfirmSdrDesktop) {
+            . (Join-Path $PSScriptRoot 'PhysicalChoices.ps1')
+            if (-not ('RedlightAcceptance.HdrProfileProbe' -as [type])) {
+                Add-Type -Path (Join-Path $PSScriptRoot 'HdrProfileProbe.cs')
+            }
+            if (!(Test-RedlightSdrDesktop @([RedlightAcceptance.HdrProfileProbe]::Read()))) {
+                throw 'Windows no longer reports an SDR desktop. Reopen the launcher and select the test again.'
+            }
+        }
         & $harness -Executable $shell -Architecture x64 -HostArchitecture x64 -EvidencePath $result `
             -CollectDiagnostics -ExerciseDisplayIsolation @tintChecks | Out-Null
     }

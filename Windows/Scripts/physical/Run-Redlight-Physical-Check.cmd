@@ -1,10 +1,12 @@
 @echo off
 setlocal
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0Test-RedlightPhysical.ps1" -ObserveInstallation
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0Start-RedlightPhysical.ps1"
 set "REDLIGHT_PHYSICAL_EXIT=%ERRORLEVEL%"
 echo.
 if "%REDLIGHT_PHYSICAL_EXIT%"=="0" (
     echo Redlight physical check passed.
+) else if "%REDLIGHT_PHYSICAL_EXIT%"=="2" (
+    echo No test ran.
 ) else (
     echo Redlight physical check did not pass. Exit code %REDLIGHT_PHYSICAL_EXIT%.
 )

@@ -1,6 +1,8 @@
 # Redlight physical AMD64 product check
 
-On a physical AMD or Intel PC with Windows 11 24H2 or newer, extract the qualification ZIP to a local folder. Keep the bundled Redlight product ZIP and its SHA256 sidecar next to the scripts. One monitor is sufficient. Start on the local, unlocked SDR desktop with Night light and other screen filters off. Note the monitor model, connection, HDR and Night light settings before testing. If Redlight is running, open its tray icon and select **Settings → Quit**, then double-click `Run-Redlight-Physical-Check.cmd` in the extracted folder. The window stays open to show the result.
+On a physical AMD or Intel PC with Windows 11 24H2 or newer, extract the qualification ZIP to a local folder. Keep the bundled Redlight product ZIP and its SHA256 sidecar next to the scripts. One monitor is sufficient. Use the local, unlocked desktop with Night light and other screen filters off. Note the monitor model, connection, HDR and Night light settings before testing. If Redlight is running, open its tray icon and select **Settings → Quit**, then double-click `Run-Redlight-Physical-Check.cmd`. The window stays open to show the result.
+
+The launcher offers SDR tests when every active display is reported as SDR. To test HDR, turn on **Use HDR** in **Settings → System → Display** before starting the launcher. Choose the monitor and test by number. The temporary Windows profile check asks you to type `YES` before it can change a profile. The launcher also offers eligible HDR fallback tests that leave profiles unchanged, and separately asks whether to record visual observations. Use `0` or press Enter at a menu to skip. The launcher does not switch Windows HDR on or off.
 
 Use a non-elevated session for the launcher and manual commands. The Redlight host rejects administrator tokens. On a test PC configured to give administrators their full token at sign-in, use a standard-user account. To run the check manually, open Windows PowerShell in the extracted folder.
 
@@ -54,7 +56,7 @@ Open the packaged app, select the Warm preset, and open Start, Search (Win+S), a
 
 ## Opt-in HDR check
 
-Use the extracted kit with **Use HDR** enabled in Windows Settings for the monitor you want to qualify. Use an extended desktop if another monitor is attached, keep Night light and other screen filters off, and quit Redlight. Read the monitor list first. This command only queries Windows.
+Use the extracted kit with **Use HDR** enabled in Windows Settings for the monitor you want to qualify. Use an extended desktop if another monitor is attached, keep Night light and other screen filters off, and quit Redlight. The double-click launcher shows the available monitor and test choices. To run the checks directly from PowerShell, read the monitor list first. This command only queries Windows.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -ListHdrDisplays
@@ -73,6 +75,8 @@ For the visual prompts, open the included `HDR-Reference.png` in an HDR-capable 
 The HDR run exercises warmth, dimming, desaturation and inversion through the packaged CLI. It requires the native HDR profile backend and reads the selected monitor’s Windows EXTENDED default and file hash independently. Windows can omit a selected HDR profile from its generic association list. The test checks the list for unexpected changes and verifies that the system and standard defaults and other monitors stay unchanged.
 
 After Pause, Peek, Off, disabling the selected display and Quit, the test verifies that the baseline defaults are restored and the generated profile files are removed. Watch the panel when prompted before Peek starts. On a multi-display desktop, use a matched pattern on a second monitor to observe visual isolation. The resulting `product.json` records Windows profile readback and any operator observations. A colorimeter or spectroradiometer is needed to verify panel response quantitatively.
+
+An automated HDR pass can have partial or skipped visual evidence. The `visualEvidence` field reports `operatorObservation` when every prompted phase received a pass, `partial` when only some did, `skipped` when the recorded answers were all skips, or `notObserved` when there were no answers. A visual failure is recorded as `failed` and fails the overall check.
 
 If the test fails and a generated profile is still active, leave the tested monitor connected, quit the packaged Redlight instance, and run `redlight.exe restore-hdr` from the extracted package directory retained with the evidence. Recheck the profile list and panel baseline before reopening Redlight or rerunning the test.
 
