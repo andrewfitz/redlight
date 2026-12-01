@@ -9,12 +9,23 @@ public enum SolarCalculator {
         public let maxElevation: Double
     }
 
+    /// As near a pole as a latitude is taken, about a kilometre off. At the pole itself the
+    /// sun keeps one height all day and longitude means nothing, so there is no noon or
+    /// midnight for Auto to follow; a point this close on the same meridian has both, and
+    /// its day is the limit of every day around the pole.
+    static let highestLatitude = 89.99
+
+    private static func offThePole(_ latitude: Double) -> Double {
+        min(highestLatitude, max(-highestLatitude, latitude))
+    }
+
     /// Computes the live position and the two culmination bounds while sharing the
     /// declination calculation. These values are consumed together by Auto's five-second
     /// tick and by learning-day sampling.
     public static func positionAndBounds(at date: Date, latitude: Double, longitude: Double)
         -> PositionAndBounds
     {
+        let latitude = offThePole(latitude)
         let t = julianCentury(date)
         let decl = solarDeclination(t)
         let latR = rad(latitude), declR = rad(decl)
@@ -76,14 +87,14 @@ public enum SolarCalculator {
     /// closed form `|latitude + declination| − 90` (independent of longitude).
     public static func elevationAtSolarMidnight(at date: Date, latitude: Double, longitude: Double) -> Double {
         let decl = solarDeclination(julianCentury(date))
-        return abs(latitude + decl) - 90
+        return abs(offThePole(latitude) + decl) - 90
     }
 
     /// Sun elevation in degrees at the day's highest point (upper culmination):
     /// closed form `90 − |latitude − declination|` (independent of longitude).
     public static func elevationAtSolarNoon(at date: Date, latitude: Double, longitude: Double) -> Double {
         let decl = solarDeclination(julianCentury(date))
-        return 90 - abs(latitude - decl)
+        return 90 - abs(offThePole(latitude) - decl)
     }
 
     // MARK: - NOAA intermediate terms (all angles in degrees)

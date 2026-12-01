@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import pathlib
 import unittest
 
@@ -73,6 +74,81 @@ class GenerateZoneCoordinatesTests(unittest.TestCase):
         for name, (lat, lon) in table.items():
             if f"    {name} " in checked_in:
                 self.assertIn(f"    {name} {zones.number(lat)} {zones.number(lon)}\n", checked_in)
+
+    def test_old_names_land_on_their_own_place_not_the_zone_sharing_their_clock(self):
+        table = zones.parse_zone_tab(
+            "FM\t+0725+15147\tPacific/Chuuk\n"
+            "PG\t-0930+14710\tPacific/Port_Moresby\n"
+            "CA\t+5333-11328\tAmerica/Edmonton\n"
+            "CI\t+0519-00402\tAfrica/Abidjan\n"
+        )
+        tzdata = (
+            "L Pacific/Port_Moresby Pacific/Chuuk\n"
+            "L Pacific/Port_Moresby Pacific/Truk\n"
+            "L America/Edmonton America/Yellowknife\n"
+            "L America/Edmonton Canada/Mountain\n"
+            "L Africa/Abidjan Iceland\n"
+        )
+        placed, links = zones.place_old_names(table, zones.parse_links(tzdata, table))
+        self.assertEqual(links, {
+            "Pacific/Truk": "Pacific/Chuuk",
+            "Canada/Mountain": "America/Edmonton",
+            # Reykjavik has no row here, so the tz database's link stands.
+            "Iceland": "Africa/Abidjan",
+        })
+        self.assertEqual(placed["America/Yellowknife"], (62.45, -114.35))
+        # Names the tz database does not have are not invented, and its own rows are kept.
+        self.assertNotIn("Asia/Harbin", placed)
+        self.assertEqual(placed["Pacific/Chuuk"], table["Pacific/Chuuk"])
+        self.assertNotIn("America/Yellowknife", table)
+
+    def test_every_rename_and_place_is_a_link_in_this_machines_tz_database(self):
+        zoneinfo = zones.DEFAULT_ZONEINFO
+        if not (zoneinfo / "zone.tab").exists():
+            self.skipTest("no tz database here")
+        table = zones.parse_zone_tab((zoneinfo / "zone.tab").read_text(encoding="utf-8"))
+        links = zones.parse_links((zoneinfo / "tzdata.zi").read_text(encoding="utf-8"), table)
+        for name in [*zones.RENAMES, *zones.PLACES]:
+            self.assertIn(name, links)
+        for target in zones.RENAMES.values():
+            self.assertTrue(target in table or target in zones.PLACES, target)
+
+    def test_old_names_land_within_a_few_degrees_of_where_macos_puts_them(self):
+        # macOS keeps its own copy of the old zone.tab rows, an independent check on both
+        # the links and the coordinates typed into PLACES.
+        database = pathlib.Path("/System/Library/PrivateFrameworks/MediaMiningKit.framework"
+                                "/Versions/A/Resources/timezonesDB.json")
+        zoneinfo = zones.DEFAULT_ZONEINFO
+        if not database.exists() or not (zoneinfo / "zone.tab").exists():
+            self.skipTest("no macOS zone database here")
+        places = {row["zone"]: (row["latitude"], row["longitude"])
+                  for row in json.loads(database.read_text(encoding="utf-8"))}
+        table = zones.parse_zone_tab((zoneinfo / "zone.tab").read_text(encoding="utf-8"))
+        links = zones.parse_links((zoneinfo / "tzdata.zi").read_text(encoding="utf-8"), table)
+        table, links = zones.place_old_names(table, links)
+        checked = 0
+        for name in [*links, *zones.PLACES]:
+            # Left on McMurdo on purpose: see RENAMES.
+            if name not in places or name == "Antarctica/South_Pole":
+                continue
+            checked += 1
+            lat, lon = table[links.get(name, name)]
+            self.assertLess(abs(lat - places[name][0]), 3, name)
+            self.assertLess(abs((lon - places[name][1] + 180) % 360 - 180), 5, name)
+        self.assertGreater(checked, 10)
+
+    def test_the_checked_in_file_is_what_the_generator_writes_from_this_machines_tz_database(self):
+        zoneinfo = zones.DEFAULT_ZONEINFO
+        version_file = zoneinfo / "+VERSION"
+        checked_in = zones.OUTPUT.read_text(encoding="utf-8")
+        if not version_file.exists():
+            self.skipTest("no tz database here")
+        version = version_file.read_text(encoding="utf-8").strip()
+        if f"tz database {version}\n" not in checked_in:
+            self.skipTest(f"the checked-in file is from another tz database than {version}")
+        table = zones.parse_zone_tab((zoneinfo / "zone.tab").read_text(encoding="utf-8"))
+        links = zones.parse_links((zoneinfo / "tzdata.zi").read_text(encoding="utf-8"), table)
+        self.assertEqual(zones.render(*zones.place_old_names(table, links), version), checked_in)
 
 
 if __name__ == "__main__":

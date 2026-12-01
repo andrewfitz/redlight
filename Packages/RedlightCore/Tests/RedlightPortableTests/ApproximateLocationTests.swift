@@ -92,6 +92,41 @@ import Testing
         }
     }
 
+    /// The tz database links EST to Panama, which keeps the same clock at 9° N. It names
+    /// US Eastern Standard, where EST5EDT lands too.
+    @Test func estIsTheUSEastNotPanama() throws {
+        let target = try #require(ZoneCoordinates.aliases["EST"])
+        let est = try #require(ZoneCoordinates.table[target])
+        #expect(abs(est.latitude - 40.71) < 0.1 && abs(est.longitude + 74.01) < 0.1)
+        if let zone = TimeZone(identifier: "EST5EDT") {
+            let withDaylightSaving = ApproximateLocation.from(zone)
+            #expect(abs(withDaylightSaving.latitude - est.latitude) < 3)
+            #expect(abs(withDaylightSaving.longitude - est.longitude) < 5)
+        }
+    }
+
+    @Test func oldZoneNamesLandOnTheirOwnPlaceNotTheZoneSharingTheirClock() throws {
+        // Since 2022 the tz database links these to another country's zone with the same
+        // clock: Truk to Port Moresby, Iceland to Abidjan, the South Pole to Auckland (it
+        // goes to McMurdo, the nearest city the tz database has).
+        for (id, latitude, longitude) in [
+            ("Pacific/Truk", 7.42, 151.78), ("Pacific/Yap", 9.52, 138.13), ("Pacific/Ponape", 6.97, 158.22),
+            ("Iceland", 64.15, -21.85), ("Atlantic/Jan_Mayen", 70.92, -8.72), ("Antarctica/South_Pole", -77.83, 166.6),
+            ("America/Yellowknife", 62.45, -114.35), ("America/Coral_Harbour", 64.13, -83.17),
+            ("America/Thunder_Bay", 48.38, -89.25), ("America/Montreal", 45.52, -73.57),
+            ("America/Argentina/ComodRivadavia", -45.87, -67.5), ("Africa/Asmera", 15.33, 38.88),
+            ("Africa/Timbuktu", 16.77, -3), ("Asia/Harbin", 45.75, 126.68), ("Asia/Chungking", 29.57, 106.58),
+            ("Asia/Kashgar", 39.48, 75.98), ("Europe/Belfast", 54.6, -5.93), ("Pacific/Johnston", 16.75, -169.52),
+        ] {
+            // The table itself, whether or not this macOS still knows the name.
+            let coord = try #require(ZoneCoordinates.table[ZoneCoordinates.aliases[id] ?? id], "\(id)")
+            #expect(abs(coord.latitude - latitude) < 0.1 && abs(coord.longitude - longitude) < 0.1, "\(id)")
+            if let zone = TimeZone(identifier: id) {
+                #expect(ApproximateLocation.from(zone) == coord, "\(id)")
+            }
+        }
+    }
+
     @Test func southernHemisphereZonesGetANegativeLatitude() {
         for id in ["Australia/Darwin", "America/La_Paz", "Africa/Maputo", "Pacific/Apia",
                    "Asia/Makassar", "Pacific/Chatham", "America/Cuiaba"] {

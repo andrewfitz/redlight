@@ -57,7 +57,9 @@ import Testing
         var checked = 0
         for presets in [Preset.defaults, custom] {
             for minElevation in stride(from: -80.0, through: 4.0, by: 6.5) {
-                for maxElevation in [-3.0, 0, 3.5, 4, 7, 12, 30, 90] where maxElevation > minElevation {
+                // A range under 10° is spread over the curve now, which it was not then.
+                for maxElevation in [-3.0, 0, 3.5, 4, 7, 12, 30, 90]
+                where maxElevation - minElevation >= SolarCurve.narrowestSlidRange {
                     for step in 0...60 {
                         let elevation = minElevation + (maxElevation - minElevation) * Double(step) / 60
                         for rising in [false, true] {

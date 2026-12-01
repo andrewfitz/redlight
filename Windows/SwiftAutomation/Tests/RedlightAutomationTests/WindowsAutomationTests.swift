@@ -155,6 +155,28 @@ private func storedModel(_ state: String) throws -> HabitModel {
     #expect(try session.call("sunrise", time: time, coordinate: (90, 0))["sunrise"] == nil)
 }
 
+@Test(arguments: [90.0, -90.0])
+func polarTimelineAndLearnedAutoReachDayAndLate(latitude: Double) throws {
+    let session = Session()
+    let time = "2025-06-21T12:00:00Z"
+    let coordinate = (latitude, 0.0)
+    let timeline = try object(session.call("calculate", time: time, zone: "Etc/UTC",
+                                           coordinate: coordinate, timeline: true), "timeline")
+    let points = try #require(timeline["points"] as? [[String: Double]])
+    let colors = points.compactMap { $0["color"] }
+    #expect(colors.count == 73)
+    #expect(try #require(colors.min()) < 1)
+    #expect(try #require(colors.max()) > 99)
+    #expect(colors.count { $0 > 2 && $0 < 98 } > colors.count / 3)
+
+    let sample = try object(object(session.call("learn", time: time, zone: "Etc/UTC",
+                                                coordinate: coordinate), "learned"), "sample")
+    let date = try #require(ISO8601DateFormatter().date(from: time))
+    let point = try #require(points.first { $0["epochSeconds"] == date.timeIntervalSince1970 })
+    #expect(sample["color"] as? Double == point["color"])
+    #expect(sample["fromAnchor"] as? Int == SolarCurve.Anchor.day.rawValue)
+}
+
 @Test func bedAndWakeUseTheLocalWallClock() throws {
     let session = Session()
     let time = "2025-06-21T09:00:00Z"
