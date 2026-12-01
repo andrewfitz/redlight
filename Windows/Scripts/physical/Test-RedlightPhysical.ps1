@@ -34,6 +34,11 @@ param(
     [Parameter(ParameterSetName = 'Sdr')]
     [Parameter(ParameterSetName = 'Hdr')]
     [Parameter(ParameterSetName = 'HdrFallback')]
+    [switch]$ObserveInstallation,
+
+    [Parameter(ParameterSetName = 'Sdr')]
+    [Parameter(ParameterSetName = 'Hdr')]
+    [Parameter(ParameterSetName = 'HdrFallback')]
     [string]$EvidenceRoot = (Join-Path $env:LOCALAPPDATA 'Redlight-Physical-Evidence')
 )
 
@@ -135,7 +140,20 @@ try {
         $tintChecks.ExpectedTintBackend = 'Layered'
     }
     Expand-Archive -LiteralPath $archive.FullName -DestinationPath $stage
-    $shell = Join-Path (Join-Path $stage $archive.BaseName) 'RedlightShell.exe'
+    $payload = Join-Path $stage $archive.BaseName
+    if ($ObserveInstallation) {
+        try {
+            . (Join-Path $PSScriptRoot 'InstalledObservation.ps1')
+            $packageVersion = $archive.BaseName -replace '^Redlight-(.+)-win-x64$', '$1'
+            $installed = Get-RedlightInstalledObservation ([Environment]::GetFolderPath('LocalApplicationData')) $payload $packageVersion
+            $installed | ConvertTo-Json -Depth 6 |
+                Set-Content -LiteralPath (Join-Path $run.FullName 'installed-observation.json') -Encoding UTF8
+            Write-Host "Installed copy observation: $($installed.status). $($installed.reason)"
+        } catch {
+            Write-Warning 'Could not record the installed copy observation. The portable checks will continue.' -WarningAction Continue
+        }
+    }
+    $shell = Join-Path $payload 'RedlightShell.exe'
     if ($hdrRun) {
         $hdrOptions = if ($HdrFallback) { @{ Fallback = $HdrFallback } } else { @{ AllowTemporaryHdrProfile = $true } }
         & (Join-Path $PSScriptRoot 'Test-RedlightHdr.ps1') -Executable $shell -DisplaySource $HdrDisplay `
@@ -153,7 +171,7 @@ try {
     foreach ($name in $backendVariables) {
         [Environment]::SetEnvironmentVariable($name, $previousEnvironment[$name], 'Process')
     }
-    $records = foreach ($file in 'inventory.json', 'product.json', 'failure.txt') {
+    $records = foreach ($file in 'inventory.json', 'product.json', 'failure.txt', 'installed-observation.json') {
         $path = Join-Path $run.FullName $file
         if (Test-Path -LiteralPath $path -PathType Leaf) { $path }
     }

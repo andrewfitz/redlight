@@ -36,6 +36,18 @@ The terminal prints the run folder under `%LOCALAPPDATA%\Redlight-Physical-Evide
 
 A pass covers the tested portable package, OS, graphics driver, and desktop configuration. Installer and update behavior require separate tests. The SDR swatch samples digital desktop pixels and, where applicable, gamma readback. Mark visible tint and restoration from your own observations. An optical match to macOS requires panel measurements. Physical ARM64, other display configurations, sleep or hot-plug, exclusive fullscreen, protected video and other capture paths need their own trials.
 
+## Compare a per-user installation with the kit
+
+After quitting the installed Redlight, use the optional `-ObserveInstallation` switch to include a read-only comparison in your regular portable test.
+
+```powershell
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -ObserveInstallation
+```
+
+`installed-observation.json` in the results ZIP reports whether the current user’s setup registration identifies the expected Redlight product, the canonical `%LOCALAPPDATA%\Programs\Redlight` directory and the kit’s version. It compares SHA-256 hashes of `Redlight.Host.exe`, `RedlightShell.exe`, `redlight.exe`, `Redlight.Host.dll`, `RedlightShell.dll`, `Redlight.Engine.dll`, `Redlight.Updates.dll`, and `SHA256SUMS.txt` with the checksum-verified extracted kit. It also verifies the AMD64 PE machine fields of the three EXEs. The observation can report `match`, `missing`, `mismatch` or `inaccessible`. It does not start the installed app, edit its registration or preferences, or change the portable test’s outcome.
+
+This comparison checks registration and the sampled files. A matching manifest does not rehash the files it lists. The portable test still exercises the extracted copy. Testing the setup wizard, remaining installed files, and the installed app’s runtime behavior requires separate evidence.
+
 ## Check Start and Quick Settings
 
 Open the packaged app, select the Warm preset, and open Start, Search (Win+S), and Quick Settings (Win+A). Compare the white text and gray backgrounds with Redlight on and paused. Record which panels changed and the active backend in Redlight’s display report. Repeat on each monitor you want to qualify. On SDR, the gamma ramp and the desktop-wide color transform can cover shell panels. On HDR, look for **Windows HDR calibration profile**. A window-based fallback can leave shell panels unchanged.
