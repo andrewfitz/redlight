@@ -137,6 +137,12 @@ Replace the example executable path with the path to the packaged shell. The bui
 
 The interactive suite opens the popup by clicking the Redlight icon in Explorer. Pin Redlight in **Taskbar settings → Other system tray icons**, then add `-RequireTrayToggle` to require coverage of a second click while the popup is open. Add `-TrayScreenshotDirectory D:\RedlightBuild\tray` to capture the same controls in light and dark appearance with the filter off.
 
+On a dedicated test desktop with no running Redlight instance, run the crash and reconnect check in unelevated Windows PowerShell. It requires the packaged app to select the **Windows desktop-wide color transform** for its active SDR display and to start with a neutral output. The explicit `-TerminateOwnedFixtureProcesses` option lets the fixture terminate only the shell and host it verifies for its temporary profile. The report records Explorer tray recovery, the transform during each interruption, saved levels after **Reconnect**, and neutral output after Settings **Quit**.
+
+```powershell
+powershell.exe -NoProfile -STA -File Windows/Scripts/test-crash-reconnect.ps1 -PackageDirectory D:\RedlightBuild\package -EvidencePath D:\RedlightBuild\crash-reconnect.json -TerminateOwnedFixtureProcesses
+```
+
 To exercise the SDR overlay path, run the focused suite with the expected tint backend. The focused test disables SDR gamma to isolate the overlay. The DirectComposition tint needs a usable hardware D3D11 adapter. The suite samples swatches, clicks the tray and an overlapping topmost window, toggles capture exclusion, switches the output preference, and verifies desktop restoration after terminating the active host. Use `-ExpectedTintBackend Layered` to verify fallback. Set `REDLIGHT_WINDOWS_GPU_TINT=0` to select the layered tint for a baseline comparison.
 
 ```powershell
