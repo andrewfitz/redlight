@@ -9,6 +9,7 @@
   <ItemGroup>
     <Compile Include="../Redlight.Host/DeviceLocationRefresh.cs" Link="DeviceLocationRefresh.cs" />
     <Compile Include="../Redlight.Services/Native.cs" Link="Native.cs" />
+    <Compile Include="../Redlight.Services/LoginStartup.cs" Link="LoginStartup.cs" />
     <Compile Include="../Redlight.Services/ShortcutKeyboard.cs" Link="ShortcutKeyboard.cs" />
     <Compile Include="../Redlight.Services/ShortcutGestures.cs" Link="ShortcutGestures.cs" />
     <Compile Include="../Redlight.Services/DesktopTypes.cs" Link="DesktopTypes.cs" />

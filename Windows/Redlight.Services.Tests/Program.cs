@@ -9,6 +9,8 @@ if (args is ["--keyboard-layouts"])
 }
 
 TrayTests.Run();
+if (OperatingSystem.IsWindows())
+    LoginStartupTests.Run();
 DeviceLocationRefreshTests.Run();
 TrayPopupPlacementTests.Run();
 PagerCurveTests.Run();
