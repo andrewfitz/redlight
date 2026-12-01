@@ -14,8 +14,10 @@ try {
         throw 'The Windows display configuration changed. Reopen the launcher and select the test again.'
     }
     $arguments = $selection.Arguments
-    if ($arguments.HdrDisplay) { $arguments.ExpectedHdrPathId = $selection.PathId }
-    else { $arguments.ConfirmSdrDesktop = $true }
+    if ($arguments.HdrDisplay) {
+        $arguments.ExpectedHdrPathId = $selection.PathId
+        $arguments.ExpectedHdrMonitorPath = $selection.MonitorPath
+    } else { $arguments.ConfirmSdrDesktop = $true }
     & (Join-Path $PSScriptRoot 'Test-RedlightPhysical.ps1') -ObserveInstallation @arguments
     exit 0
 } catch {

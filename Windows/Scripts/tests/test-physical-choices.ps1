@@ -64,6 +64,9 @@ Require (!(Choose @($native) @('1', '1', ''))) 'No temporary profile test withou
 $result = Choose @($native) @('1', '1', 'YES', 'y')
 Require ($result.Arguments.HdrDisplay -eq $native.Source -and $result.Arguments.AllowTemporaryHdrProfile -and
     $result.Arguments.ObserveHdr -and !$result.Arguments.ContainsKey('HdrFallback')) 'Explicit consent and visual evidence select the native HDR test.'
+$native.MonitorPath = 'replacement'
+Require (!(Test-RedlightPhysicalSelection $result @($native))) 'Do not retarget to a replacement monitor which reused the same display IDs.'
+$native.MonitorPath = $result.MonitorPath
 $native.PathId = 'changed'
 Require (!(Test-RedlightPhysicalSelection $result @($native))) 'Do not retarget after display IDs change.'
 

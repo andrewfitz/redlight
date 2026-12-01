@@ -107,12 +107,15 @@ function Select-RedlightPhysicalRun([object[]]$Displays, [scriptblock]$Read = { 
     }
     $observe = [string](& $Read 'Record visual HDR observations? Enter Y for the reference material prompts [y/N]')
     if ($observe.Trim() -ieq 'y') { $arguments.ObserveHdr = $true }
-    @{ Arguments = $arguments; PathId = $target.Display.PathId; Mode = $mode }
+    @{ Arguments = $arguments; PathId = $target.Display.PathId; MonitorPath = $target.Display.MonitorPath; Mode = $mode }
 }
 
 function Test-RedlightPhysicalSelection($Selection, [object[]]$Displays) {
     if (!$Selection.Arguments.HdrDisplay) { return Test-RedlightSdrDesktop $Displays }
-    $display = @($Displays | Where-Object { $_.Source -eq $Selection.Arguments.HdrDisplay -and $_.PathId -eq $Selection.PathId })
+    $display = @($Displays | Where-Object {
+        $_.Source -eq $Selection.Arguments.HdrDisplay -and $_.PathId -eq $Selection.PathId -and
+            $_.MonitorPath -eq $Selection.MonitorPath
+    })
     $display.Count -eq 1 -and (Get-RedlightHdrOptions $display[0] $Displays)[$Selection.Mode]
 }
 

@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$DisplaySource,
     [string]$ExpectedPathId,
+    [string]$ExpectedMonitorPath,
     [Parameter(Mandatory)][string]$EvidencePath,
     [Parameter(Mandatory, ParameterSetName = 'Profile')][switch]$AllowTemporaryHdrProfile,
     [Parameter(Mandatory, ParameterSetName = 'Fallback')]
@@ -221,7 +222,8 @@ try {
         throw 'Select one unmirrored active HDR display from -ListHdrDisplays. Enable Use HDR on that display first.'
     }
     $target = $selected[0]
-    if ($ExpectedPathId -and $target.PathId -ne $ExpectedPathId) {
+    if (($ExpectedPathId -and $target.PathId -ne $ExpectedPathId) -or
+        ($ExpectedMonitorPath -and $target.MonitorPath -ne $ExpectedMonitorPath)) {
         throw 'The selected HDR display changed. Reopen the launcher and select the display again.'
     }
     $currentUserScope = $target.ScopeResult -eq 0 -and $target.Scope -eq 1

@@ -27,6 +27,10 @@ param(
     [Parameter(ParameterSetName = 'HdrFallback')]
     [string]$ExpectedHdrPathId,
 
+    [Parameter(ParameterSetName = 'Hdr')]
+    [Parameter(ParameterSetName = 'HdrFallback')]
+    [string]$ExpectedHdrMonitorPath,
+
     [Parameter(Mandatory, ParameterSetName = 'Hdr')]
     [switch]$AllowTemporaryHdrProfile,
 
@@ -164,7 +168,8 @@ try {
     if ($hdrRun) {
         $hdrOptions = if ($HdrFallback) { @{ Fallback = $HdrFallback } } else { @{ AllowTemporaryHdrProfile = $true } }
         & (Join-Path $PSScriptRoot 'Test-RedlightHdr.ps1') -Executable $shell -DisplaySource $HdrDisplay `
-            -ExpectedPathId $ExpectedHdrPathId -ObserveHdr:$ObserveHdr -EvidencePath $result @hdrOptions
+            -ExpectedPathId $ExpectedHdrPathId -ExpectedMonitorPath $ExpectedHdrMonitorPath `
+            -ObserveHdr:$ObserveHdr -EvidencePath $result @hdrOptions
     } else {
         if ($ConfirmSdrDesktop) {
             . (Join-Path $PSScriptRoot 'PhysicalChoices.ps1')
