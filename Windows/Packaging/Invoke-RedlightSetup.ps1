@@ -11,6 +11,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 try {
+    # Setup starts its own Windows PowerShell process. A terminal can pass it the
+    # module path of a different PowerShell installation through the setup EXE.
+    $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
     if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $SHA256) {
         throw 'The package embedded in Redlight Setup is damaged. Download Setup again.'
     }

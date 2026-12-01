@@ -250,7 +250,15 @@ try {
                 Assert-True (-not (Test-Path -LiteralPath $installed)) 'The standalone installer accepted unsigned payload without consent.'
                 $results.standaloneRejectedUnsigned = $true
             }
-            $null = Invoke-StandaloneSetup $unsigned 0 'setup-install.log'
+            # Reproduce launching Setup from a terminal whose module path omits
+            # Windows PowerShell's inbox modules. The subsequent upgrade uses the normal path.
+            $originalModulePath = $env:PSModulePath
+            try {
+                $env:PSModulePath = Join-Path $testRoot 'terminal-modules'
+                $null = Invoke-StandaloneSetup $unsigned 0 'setup-install.log'
+            }
+            finally { $env:PSModulePath = $originalModulePath }
+            $results.standaloneInstallWithCustomModulePath = $true
             $results.standaloneInstall = $true
         } else {
             & $portableSetup @setupOptions
