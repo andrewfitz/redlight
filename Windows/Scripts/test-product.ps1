@@ -662,7 +662,7 @@ function Test-DesktopMatrixBackend($Status) {
 function Wait-DesktopMatrix([double]$Color, [double]$Whitepoint, [double]$Saturation = 100, [bool]$Inverted = $false) {
     $expected = [double[]]::new(25)
     $white = .25 + .75 * $Whitepoint / 100
-    $gains = @($white, ($white * $Color / 100), ($white * [Math]::Max(0, 2 * $Color / 100 - 1)))
+    $gains = @($white, ($white * $Color / 100), ($white * [Math]::Max(0.0, 2 * $Color / 100 - 1)))
     $luma = @(.2126, .7152, .0722)
     foreach ($channel in 0..2) {
         foreach ($source in 0..2) {
