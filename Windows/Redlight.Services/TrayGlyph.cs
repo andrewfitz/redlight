@@ -54,6 +54,10 @@ public static class TrayGlyph
         double seaReach = 7.5 + 0.5 * lines;
         double sunBottom = lines == 0 ? 0 : 5.5 + (lines - 1) * 3;
 
+        double shown = peekMix * peekMix * (3 - 2 * peekMix);
+        double sunScale = 1 / (1 - 0.4 * shown);
+        double eyeScale = 1 / (0.6 + 0.4 * shown);
+
         for (int row = 0; row < size; row++)
         for (int column = 0; column < size; column++)
         {
@@ -63,30 +67,35 @@ public static class TrayGlyph
             {
                 double x = Coordinate(column, sx);
                 double y = Coordinate(row, sy);
-                double dx = x - 9;
-                double dy = y - 9;
-
-                if (peekMix > 0)
+                double sampleOpacity = 0;
+                if (shown < 1)
                 {
-                    double eyeX = x - (x < 9 ? 5.2 : 12.8);
-                    double eyeY = y - 9;
-                    double eye = eyeX * eyeX / 9 + eyeY * eyeY / 20.25;
-                    double pupilX = eyeX - gaze * 0.7;
-                    double pupilY = eyeY + 0.6;
-                    if (eye <= 1 && pupilX * pupilX + pupilY * pupilY > 2.89)
-                        alpha += peekMix;
+                    double dx = (x - 9) * sunScale;
+                    double dy = (y - 9) * sunScale;
+                    double sunY = dy + 9;
+                    if (sunY >= sunBottom)
+                    {
+                        if (dx * dx + dy * dy <= sunRadius * sunRadius)
+                            sampleOpacity = 1 - shown;
+                    }
+                    else if ((sunY < 4 || (sunY - 4) % 3 >= 1.5)
+                        && dx * dx / (seaReach * seaReach) + dy * dy / (7.5 * 7.5) <= 1)
+                    {
+                        sampleOpacity = (1 - shown) * 0.4;
+                    }
                 }
 
-                if (peekMix < 1 && y >= sunBottom)
+                if (shown > 0)
                 {
-                    if (dx * dx + dy * dy <= sunRadius * sunRadius)
-                        alpha += 1 - peekMix;
+                    double eyeX = (x - 9) * eyeScale + (x < 9 ? 4.4 : -4.4);
+                    double eyeY = (y - 9) * eyeScale;
+                    double eye = eyeX * eyeX / (3.6 * 3.6) + eyeY * eyeY / (5.75 * 5.75);
+                    double pupilX = eyeX - gaze * 1.1;
+                    double pupilY = eyeY + 0.9;
+                    if (eye <= 1 && pupilX * pupilX + pupilY * pupilY > 1.9 * 1.9)
+                        sampleOpacity += (1 - sampleOpacity) * shown;
                 }
-                else if (peekMix < 1 && (y < 4 || (y - 4) % 3 >= 1.5)
-                    && dx * dx / (seaReach * seaReach) + dy * dy / (7.5 * 7.5) <= 1)
-                {
-                    alpha += (1 - peekMix) * 0.4;
-                }
+                alpha += sampleOpacity;
             }
 
             byte opacity = (byte)Math.Round(alpha * 255 / (Samples * Samples));

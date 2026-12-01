@@ -5,7 +5,7 @@ namespace Redlight.Services;
 public sealed partial class NativeDesktopServices
 {
     private const nuint TrayAnimationTimer = 6;
-    private const int TraySwapMilliseconds = 200, TrayGazeMilliseconds = 1800;
+    private const uint GetClientAreaAnimation = 0x1042;
     private const uint TrayCallback = 0x8001;
     private const uint NotifyAdd = 0, NotifyModify = 1, NotifyDelete = 2, NotifyVersion = 4;
 
@@ -15,9 +15,8 @@ public sealed partial class NativeDesktopServices
     private readonly Action<nint>? onTrayWindowDestroyed;
     private uint taskbarCreated, popupVisibilityMessage;
     private nint openPopup;
-    private bool peeking, animatingTray;
-    private long trayAnimationStart;
-    private double peekMix, peekMixAtStart, gaze;
+    private bool peeking, trayTimerRunning;
+    private readonly TrayPeekAnimation trayPeek = new();
     private nint icon;
     private bool ownsIcon, trayAdded, trayV4;
     private TrayLevel trayLevel;
@@ -59,46 +58,43 @@ public sealed partial class NativeDesktopServices
         if (peeking == value)
             return;
         peeking = value;
-        peekMixAtStart = peekMix;
-        trayAnimationStart = Environment.TickCount64;
-        if (!SystemParametersInfo(0x1042, 0, out bool animate, 0) || !animate // SPI_GETCLIENTAREAANIMATION
-            || Native.SetTimer(window, TrayAnimationTimer, 33, 0) == 0)
-        {
-            StopTrayAnimation();
-            peekMix = peeking ? 1 : 0;
-            gaze = 0;
+        UpdateTrayMotion();
+    }
+
+    private void UpdateTrayMotion()
+    {
+        if (!peeking && !trayTimerRunning && trayPeek.Frame.Amount == 0)
             return;
+        long now = Environment.TickCount64;
+        bool animate = SystemParametersInfo(GetClientAreaAnimation, 0, out bool enabled, 0) && enabled;
+        trayPeek.Set(peeking, animate, now);
+
+        if (trayPeek.IsRunning && !trayTimerRunning)
+        {
+            trayTimerRunning = Native.SetTimer(window, TrayAnimationTimer, 33, 0) != 0;
+            if (!trayTimerRunning)
+                trayPeek.Set(peeking, false, now);
         }
-        animatingTray = true;
+        StopTrayTimerIfIdle();
     }
 
     private void AnimateTrayIcon()
     {
-        if (!animatingTray)
+        if (!trayTimerRunning)
             return;
-        long elapsed = Environment.TickCount64 - trayAnimationStart;
-        double progress = Math.Clamp((double)elapsed / TraySwapMilliseconds, 0, 1);
-        double target = peeking ? 1 : 0;
-        peekMix = peekMixAtStart + (target - peekMixAtStart) * progress;
-        if (peeking && elapsed < TrayGazeMilliseconds)
-        {
-            double phase = (double)elapsed / TrayGazeMilliseconds;
-            gaze = Math.Round(8 * Math.Sin(phase * 2 * Math.PI) * Math.Sin(phase * Math.PI)) / 8;
-        }
-        else
-        {
-            gaze = 0;
-            if (progress == 1)
-                StopTrayAnimation();
-        }
-        if (UpdateTrayIcon())
+        var previous = trayPeek.Frame;
+        trayPeek.Tick(Environment.TickCount64);
+        StopTrayTimerIfIdle();
+        if (previous != trayPeek.Frame && UpdateTrayIcon())
             PublishTray();
     }
 
-    private void StopTrayAnimation()
+    private void StopTrayTimerIfIdle()
     {
+        if (!trayTimerRunning || trayPeek.IsRunning)
+            return;
         Native.KillTimer(window, TrayAnimationTimer);
-        animatingTray = false;
+        trayTimerRunning = false;
     }
 
     [DllImport("user32")] private static extern bool SystemParametersInfo(uint action, uint parameter,
@@ -110,6 +106,7 @@ public sealed partial class NativeDesktopServices
         uint dpi = taskbar == 0 ? 96 : Native.GetDpiForWindow(taskbar);
         int pixels = Math.Clamp(Native.GetSystemMetricsForDpi(49, dpi == 0 ? 96 : dpi), 16, 256); // SM_CXSMICON
         uint foreground = WindowsAppearance.TaskbarForeground;
+        var (peekMix, gaze) = trayPeek.Frame;
         var appearance = (trayLevel, pixels, foreground, peekMix, gaze);
         if (appearance == renderedIcon)
             return false;

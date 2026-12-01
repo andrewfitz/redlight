@@ -12,6 +12,7 @@
     <Compile Include="../Redlight.Services/ShortcutGestures.cs" Link="ShortcutGestures.cs" />
     <Compile Include="../Redlight.Services/DesktopTypes.cs" Link="DesktopTypes.cs" />
     <Compile Include="../Redlight.Services/TrayGlyph.cs" Link="TrayGlyph.cs" />
+    <Compile Include="../Redlight.Services/TrayPeekAnimation.cs" Link="TrayPeekAnimation.cs" />
     <Compile Include="../Redlight.Services/TrayNotification.cs" Link="TrayNotification.cs" />
     <Compile Include="../Redlight.Services/PresencePolicy.cs" Link="PresencePolicy.cs" />
     <Compile Include="../RedlightShell/TrayPopupPlacement.cs" Link="TrayPopupPlacement.cs" />

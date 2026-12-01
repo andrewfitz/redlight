@@ -421,8 +421,11 @@ public sealed partial class NativeDesktopServices : IDisposable
                     CancelShortcuts();
                     onChange(DesktopChange.SessionEnding);
                     return 0;
-                case 0x0015: // WM_SYSCOLORCHANGE
                 case 0x001a: // WM_SETTINGCHANGE
+                    if (enableTray)
+                        UpdateTrayMotion();
+                    goto case 0x0015;
+                case 0x0015: // WM_SYSCOLORCHANGE
                 case 0x02e0: // WM_DPICHANGED
                 case 0x031a: // WM_THEMECHANGED
                     WindowsAppearance.InvalidateTheme();

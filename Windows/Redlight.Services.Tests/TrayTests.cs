@@ -13,6 +13,9 @@ internal static class TrayTests
         })
             Check(TrayGlyph.Level(true, true, percent) == expected, $"Wrong tray level at {percent}%.");
 
+        CheckPeekAnimation();
+        CheckPeekGeometry();
+
         foreach (int size in new[] { 16, 20, 24, 32, 48 })
         {
             var off = TrayGlyph.Draw(TrayLevel.Off, size, 0xffffff);
@@ -50,6 +53,72 @@ internal static class TrayTests
         Check(TrayNotification.IsContextMenu(false, 1, 0x205), "Legacy right-button release opens the menu.");
         Check(TrayNotification.IsContextMenu(true, 0, 0x1007b), "V4 WM_CONTEXTMENU opens the menu.");
         Check(!TrayNotification.IsContextMenu(true, 0, 0x2007b), "Context menus for another icon are ignored.");
+    }
+
+    private static void CheckPeekAnimation()
+    {
+        var peek = new TrayPeekAnimation();
+        Check(!peek.IsRunning && peek.Frame == (0, 0), "An idle tray needs no animation.");
+        peek.Set(true, true, 0);
+        peek.Tick(50);
+        Check(peek.Frame == (0.25, 0.375), "At 50 ms the sun should still be visible and the pupils should be moving right.");
+        foreach (var (time, gaze) in new (long, double)[]
+        {
+            (200, 0.875), (450, 1), (900, 0), (1350, -1),
+            (1800, 0), (2250, 1), (2700, 0), (3150, -1)
+        })
+        {
+            peek.Tick(time);
+            Check(peek.IsRunning && peek.Frame == (1, gaze), $"Unexpected held Peek frame at {time} ms.");
+        }
+
+        peek.Set(false, true, 3150);
+        peek.Tick(3200);
+        Check(peek.Frame == (0.75, -1), "Release must hold the pupils' last direction through the swap.");
+        peek.Set(true, true, 3200);
+        Check(peek.Frame == (0.75, -1), "A quick reversal must preserve the visible frame.");
+        peek.Tick(3250);
+        Check(peek.Frame == (1, -1), "Re-entering from 75% must take only the remaining 50 ms.");
+        peek.Set(false, true, 3250);
+        peek.Tick(3450);
+        Check(!peek.IsRunning && peek.Frame == (0, 0), "The release must stop the timer when the sun is back.");
+        peek.Set(true, true, 3500);
+        peek.Tick(3550);
+        Check(peek.Frame == (0.25, 0.375), "A new peek should start its gaze from the center.");
+        peek.Set(false, true, 3550);
+        peek.Tick(3600);
+        Check(!peek.IsRunning && peek.Frame == (0, 0), "A partial entrance must reverse at the same speed.");
+
+        peek.Set(true, false, 3650);
+        Check(!peek.IsRunning && peek.Frame == (1, 0), "Reduce Motion should show centered eyes immediately.");
+        peek.Set(false, false, 3651);
+        Check(!peek.IsRunning && peek.Frame == (0, 0), "Reduce Motion should restore the sun immediately.");
+        peek.Set(true, true, 3700);
+        peek.Tick(4150);
+        peek.Set(true, false, 4150);
+        Check(!peek.IsRunning && peek.Frame == (1, 0), "Enabling Reduce Motion during Peek must center the pupils and stop the timer.");
+    }
+
+    private static void CheckPeekGeometry()
+    {
+        const int size = 72;
+        const uint white = 0xffffff;
+        byte[] sun = TrayGlyph.Draw(TrayLevel.Off, size, white);
+        byte[] early = TrayGlyph.Draw(TrayLevel.Off, size, white, peekMix: 0.25);
+        byte[] middle = TrayGlyph.Draw(TrayLevel.Off, size, white, peekMix: 0.5);
+        byte[] centered = TrayGlyph.Draw(TrayLevel.Off, size, white, peekMix: 1);
+        byte[] right = TrayGlyph.Draw(TrayLevel.Off, size, white, peekMix: 1, gaze: 1);
+        byte[] left = TrayGlyph.Draw(TrayLevel.Off, size, white, peekMix: 1, gaze: -1);
+        Check(Alpha(early, 36, 57) == 215 && Alpha(middle, 36, 57) == 128,
+            "The sun opacity should follow smoothstep instead of a linear crossfade.");
+        Check(Alpha(sun, 36, 63) == 255 && Alpha(middle, 36, 63) == 0,
+            "The sun should shrink inward during the swap.");
+        Check(Alpha(centered, 18, 56) == 255 && Alpha(middle, 18, 56) == 0,
+            "The eyes should grow outward during the swap.");
+        Check(Alpha(right, 28, 32) == 0 && Alpha(left, 28, 32) == 255,
+            "The transparent pupil should follow the gaze direction.");
+
+        static byte Alpha(byte[] image, int column, int row) => image[40 + (row * size + column) * 4 + 3];
     }
 
     private static void Check(bool condition, string message)
