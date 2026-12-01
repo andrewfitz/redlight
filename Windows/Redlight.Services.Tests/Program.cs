@@ -1,5 +1,13 @@
 using Redlight.Services;
 
+if (args is ["--keyboard-layouts"])
+{
+    if (!OperatingSystem.IsWindows())
+        throw new PlatformNotSupportedException("The native shortcut layout fixture requires Windows.");
+    ShortcutKeyboardLayoutTests.Run();
+    return;
+}
+
 TrayTests.Run();
 DeviceLocationRefreshTests.Run();
 TrayPopupPlacementTests.Run();
