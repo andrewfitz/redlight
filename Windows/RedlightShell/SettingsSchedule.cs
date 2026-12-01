@@ -161,7 +161,7 @@ internal sealed partial class SettingsPage
                 MakeChip(showConfirm);
                 showConfirm.Margin = new Thickness(0, 0, 0, 6);
                 confirm.Children.Add(Body("Reset what Redlight learned on both sliders? Your limits are kept. You can restore the saved learning backup here."));
-                var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                var actions = new ActionWrapPanel();
                 var cancel = ActionButton("Cancel", "LearningCancelReset", () =>
                 {
                     confirm.Visibility = Visibility.Collapsed;
@@ -281,7 +281,7 @@ internal sealed partial class SettingsPage
         panel.Children.Add(sourceRow);
 
         var segments = new SettingsSegments(palette, "LocationSource",
-            [("Automatic", "Automatic"), ("Coordinates", "Coordinates")], selected, 24);
+            [("Automatic", "Automatic"), ("Coordinates", "Coordinates")], selected);
         panel.Children.Add(segments);
 
         var coordinates = new Grid

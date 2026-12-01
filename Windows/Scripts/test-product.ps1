@@ -1667,7 +1667,9 @@ try {
         $arrow = $text | Where-Object { $_.Current.Name -eq [string][char]0x203a } | Select-Object -First 1
         if (!$label -or !$arrow -or $button.Current.IsOffscreen) { return $false }
         ($label.Current.BoundingRectangle.Left - $bounds.Left) -ge 6 * $scale -and
-            ($bounds.Right - $arrow.Current.BoundingRectangle.Right) -ge 6 * $scale
+            ($bounds.Right - $arrow.Current.BoundingRectangle.Right) -ge 6 * $scale -and
+            ($label.Current.BoundingRectangle.Top - $bounds.Top) -ge 4 * $scale -and
+            ($bounds.Bottom - $label.Current.BoundingRectangle.Bottom) -ge 4 * $scale
     } { param($inset) $inset }
     $results.tray.settingsRowPadding = $true
     Invoke-Control (Wait-Control $window 'SettingsBack')

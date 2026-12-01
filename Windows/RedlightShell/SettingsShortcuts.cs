@@ -121,7 +121,7 @@ internal sealed partial class SettingsPage
             var keyChoice = Choice("Key", savedFields[0], keyNames, keyIndex, draft: true);
             options.Children.Add(keyChoice);
 
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var actions = new ActionWrapPanel();
             var assign = EmberControls.Button(palette, "Assign", $"Hotkey-{id}-assign", $"Assign shortcut for {label}");
             assign.Click += async (_, _) =>
             {

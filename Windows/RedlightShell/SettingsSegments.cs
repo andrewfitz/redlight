@@ -18,11 +18,11 @@ internal sealed class SettingsSegments : Grid
     public event Action<int>? Selected;
 
     public SettingsSegments(EmberPalette palette, string id, (string Label, string Name)[] options,
-        int selected, double height)
+        int selected, bool compact = false)
     {
         this.palette = palette;
         Background = palette.Strong;
-        var radius = height == 14 ? 8 : 10;
+        var radius = compact ? 8 : 10;
         CornerRadius = new CornerRadius(radius);
         VerticalAlignment = VerticalAlignment.Center;
         Padding = new Thickness(2);
@@ -39,8 +39,8 @@ internal sealed class SettingsSegments : Grid
             };
             EmberControls.Style(button, palette, $"{id}-{index}", option.Name,
                 toggleBrushes: new(checkedBackground, checkedForeground));
-            button.Padding = new Thickness(0);
-            button.MinHeight = height;
+            button.Padding = compact ? new Thickness(4, 2, 4, 2) : new Thickness(8, 4, 8, 4);
+            button.MinHeight = compact ? 24 : 30;
             button.CornerRadius = new CornerRadius(radius - 2);
             void Changed(object sender, RoutedEventArgs args)
             {

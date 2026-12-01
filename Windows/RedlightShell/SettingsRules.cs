@@ -108,7 +108,7 @@ internal sealed partial class SettingsPage
                 line += $", saturation {RuleLevel(values, "saturation", "0")}%";
             saved.Children.Add(EmberControls.Label(name, palette.Text, 14, true));
             saved.Children.Add(Body(line));
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            var row = new ActionWrapPanel();
             row.Children.Add(ActionButton("Edit", $"EditRule-{id}", () =>
             {
                 identity.Text = id;

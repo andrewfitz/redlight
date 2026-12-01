@@ -114,7 +114,7 @@ internal sealed partial class SettingsPage
         }
 
         parent.Children.Add(field);
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var row = new ActionWrapPanel();
         row.Children.Add(CommandButton("Set", $"Display-{channel}-set", SetOverride, $"Set {label.ToLowerInvariant()} override", fieldId));
         if (current is not null)
             row.Children.Add(CommandButton("Use global", $"Display-{channel}-clear",
@@ -140,7 +140,7 @@ internal sealed partial class SettingsPage
             var active = Value(status, "activePreset") == id;
             panel.Children.Add(EmberControls.Label(active ? $"{name} (active)" : name, palette.Text, 14, true));
             panel.Children.Add(Body($"Color {color:0}% · White point {whitepoint:0}%"));
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var row = new ActionWrapPanel();
             row.Children.Add(CommandButton("Apply", $"Preset-{id}-apply",
                 () => new { command = "preset", value = id }, $"Apply {name} preset"));
             var confirm = new StackPanel { Spacing = 6, Visibility = Microsoft.UI.Xaml.Visibility.Collapsed };

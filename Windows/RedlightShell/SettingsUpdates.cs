@@ -182,15 +182,7 @@ internal sealed partial class SettingsPage
             }
         }
         open.Click += (_, _) => OpenRelease();
-        var bar = new Grid { ColumnSpacing = 6 };
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        bar.ColumnDefinitions.Add(new ColumnDefinition());
-        EmberControls.Column(bar, check, 0);
-        EmberControls.Column(bar, about, 1);
-        quit.HorizontalAlignment = HorizontalAlignment.Right;
-        EmberControls.Column(bar, quit, 2);
-
+        var bar = new ActionWrapPanel { TrailingAction = quit, Children = { check, about, quit } };
         Children.Add(bar);
         Children.Add(resultMessage);
         Children.Add(notes);

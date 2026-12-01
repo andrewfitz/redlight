@@ -24,7 +24,7 @@ internal sealed partial class RedlightWindow
         var button = EmberControls.Button(palette, "", "OpenSettings", "Settings");
         button.HorizontalAlignment = HorizontalAlignment.Stretch;
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        button.Padding = new Thickness(12, 0, 12, 0);
+        button.Padding = new Thickness(12, 5, 12, 5);
         button.MinHeight = 34;
         button.CornerRadius = new CornerRadius(12);
         var row = Row(6, GridLength.Auto, GridLength.Auto);
@@ -90,14 +90,14 @@ internal sealed partial class RedlightWindow
         };
         foreach (var button in new[] { open, enter })
         {
-            button.MinHeight = 26;
-            button.Padding = new Thickness(10, 2, 10, 2);
+            button.MinHeight = 32;
+            button.Padding = new Thickness(12, 5, 12, 5);
             button.CornerRadius = new CornerRadius(13);
         }
         return new StackPanel { Spacing = 10, Children =
         {
             new StackPanel { Spacing = 3, Children = { title, detail } },
-            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { open, enter } },
+            new ActionWrapPanel { Children = { open, enter } },
         }};
     }
 
@@ -164,7 +164,7 @@ internal sealed partial class RedlightWindow
 
         var detail = EmberControls.Button(palette, "", $"DisplayDetails-{display.Number}", $"Settings for {display.Name}");
         detail.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        detail.Padding = new Thickness(6, 2, 6, 2);
+        detail.Padding = new Thickness(7, 4, 7, 4);
         detail.MinWidth = 0;
         detail.HorizontalAlignment = HorizontalAlignment.Stretch;
         detail.HorizontalContentAlignment = HorizontalAlignment.Left;
@@ -180,7 +180,7 @@ internal sealed partial class RedlightWindow
             background: palette.Band, toggleBrushes: new(palette.ActionFill, palette.ActionInk, palette.Band, palette.Band));
         invert.FontSize = 11.5;
         invert.FontWeight = Microsoft.UI.Text.FontWeights.Medium;
-        invert.Padding = new Thickness(7, 0, 7, 0);
+        invert.Padding = new Thickness(8, 3, 8, 3);
         invert.MinHeight = 24;
         invert.MinWidth = 24;
         invert.CornerRadius = new CornerRadius(10);

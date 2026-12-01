@@ -342,7 +342,7 @@ internal sealed partial class SettingsPage : StackPanel
         calibrated.Margin = new Thickness(0, 0, 0, 6);
         calibrated.Visibility = ShellPreferences.UseKelvin ? Visibility.Visible : Visibility.Collapsed;
         var unitsSegments = new SettingsSegments(palette, "TemperatureUnits", [("%", "Percent"), ("K", "Kelvin")],
-            ShellPreferences.UseKelvin ? 1 : 0, 14) { Width = 64 };
+            ShellPreferences.UseKelvin ? 1 : 0, compact: true) { MinWidth = 64 };
         ToolTipService.SetToolTip(unitsSegments, "Show requested color as a percentage or a Kelvin estimate.");
         unitsSegments.Selected += index =>
         {
@@ -397,8 +397,8 @@ internal sealed partial class SettingsPage : StackPanel
         button.Background = Transparent;
         // Extend the highlight into the card gutter so labels still align with adjacent rows.
         button.Margin = new Thickness(-8, 0, -8, 0);
-        button.Padding = new Thickness(8, 2, 8, 2);
-        button.MinHeight = 30;
+        button.Padding = new Thickness(8, 5, 8, 5);
+        button.MinHeight = 38;
         button.HorizontalAlignment = HorizontalAlignment.Stretch;
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         button.Content = LabeledRow(label, EmberControls.Label("›", palette.Muted, 16));
@@ -446,7 +446,7 @@ internal sealed partial class SettingsPage : StackPanel
 
     private Grid LabeledRow(string label, FrameworkElement control)
     {
-        var row = new Grid { MinHeight = 30, ColumnSpacing = 6 };
+        var row = new Grid { MinHeight = 32, ColumnSpacing = 8 };
         row.ColumnDefinitions.Add(new ColumnDefinition());
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var text = EmberControls.Label(label, palette.Text);
@@ -465,16 +465,16 @@ internal sealed partial class SettingsPage : StackPanel
 
     private void MakePill(Button button)
     {
-        button.MinHeight = 26;
-        button.Padding = new Thickness(10, 2, 10, 2);
+        button.MinHeight = 34;
+        button.Padding = new Thickness(12, 5, 12, 5);
         button.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
-        button.CornerRadius = new CornerRadius(13);
+        button.CornerRadius = new CornerRadius(17);
     }
 
     private void MakeChip(Button button, bool prominent = false)
     {
-        button.MinHeight = 24;
-        button.Padding = new Thickness(7, 1, 7, 1);
+        button.MinHeight = 30;
+        button.Padding = new Thickness(9, 4, 9, 4);
         button.CornerRadius = new CornerRadius(7);
         button.VerticalAlignment = VerticalAlignment.Center;
         button.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;

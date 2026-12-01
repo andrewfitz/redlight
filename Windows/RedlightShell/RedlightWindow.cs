@@ -1099,7 +1099,7 @@ internal sealed partial class RedlightWindow : Window
         button.MinHeight = 24;
         button.MinWidth = 0;
         button.FontSize = 11.5;
-        button.Padding = new Thickness(8, 0, 8, 0);
+        button.Padding = new Thickness(9, 4, 9, 4);
         button.CornerRadius = new CornerRadius(11);
         ToolTipService.SetToolTip(button, label);
         button.Click += async (_, _) =>

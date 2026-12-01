@@ -272,6 +272,11 @@ internal static class EmberControls
     {
         var control = new Button { Content = visual };
         Style(control, palette, id, name ?? visual);
+        if (visual.Length > 0)
+        {
+            control.Padding = new Thickness(12, 5, 12, 5);
+            control.MinHeight = 32;
+        }
         return control;
     }
 

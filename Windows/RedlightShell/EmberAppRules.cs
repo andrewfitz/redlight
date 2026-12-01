@@ -268,7 +268,7 @@ internal sealed class EmberAppRules : UserControl
         var kind = RowButton("", $"AppRuleKind-{rule.Id}", $"Rule for {rule.Name}, {Title(rule.Kind)}", 72, 22);
         kind.Background = palette.Raised;
         kind.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        kind.Padding = new Thickness(8, 0, 8, 0);
+        kind.Padding = new Thickness(8, 4, 8, 4);
         var face = Line(4, Star, GridLength.Auto);
         EmberControls.Column(face, EmberControls.Label(Title(rule.Kind),
             rule.Kind == "pause" ? palette.Warning : palette.Text, 12), 0);
@@ -433,7 +433,7 @@ internal sealed class EmberAppRules : UserControl
             var button = RowButton("", $"AppRuleAdd-{app.Id}", $"Add {app.Name}, paused", 0, 28);
             button.HorizontalAlignment = HorizontalAlignment.Stretch;
             button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            button.Padding = new Thickness(8, 2, 8, 2);
+            button.Padding = new Thickness(9, 5, 9, 5);
             var row = Line(8, GridLength.Auto, Star, GridLength.Auto);
             EmberControls.Column(row, AppIcon(app.Id, app.Path), 0);
             EmberControls.Column(row, NameLabel(app.Name), 1);
