@@ -71,8 +71,10 @@ try {
     }
     if (!$UnsignedDevelopment) {
         $signer = (Get-Command -Name $SignTool -CommandType Application | Select-Object -First 1).Source
-        $store = if ($SigningCertificateStoreLocation -eq 'LocalMachine') { @('/sm') } else { @() }
-        & $signer sign /sha1 $SigningCertificateThumbprint @store /fd SHA256 /tr $TimestampServer.AbsoluteUri /td SHA256 $installer | Out-Host
+        $signingOptions = @('sign', '/sha1', $SigningCertificateThumbprint,
+            '/fd', 'SHA256', '/tr', $TimestampServer.AbsoluteUri, '/td', 'SHA256')
+        if ($SigningCertificateStoreLocation -eq 'LocalMachine') { $signingOptions += '/sm' }
+        & $signer @signingOptions $installer | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Signing Redlight Setup failed (exit $LASTEXITCODE)." }
         $signature = Get-AuthenticodeSignature -LiteralPath $installer
         if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or

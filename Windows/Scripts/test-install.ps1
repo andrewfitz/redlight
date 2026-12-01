@@ -69,6 +69,10 @@ function Invoke-StandaloneSetup([bool]$AllowUnsigned, [int]$ExpectedExitCode, [s
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"")
     if ($AllowUnsigned) { $arguments += '/ALLOWUNSIGNED' }
     $process = Start-Process -FilePath $SetupExe -ArgumentList $arguments -Wait -PassThru
+    if (-not $AllowUnsigned -and $ExpectedExitCode -eq 0 -and (Test-Path -LiteralPath $log)) {
+        $unsignedConsent = (Get-Content -LiteralPath $log -Raw) -like '*Unsigned development builds require explicit consent*'
+        Assert-True (-not $unsignedConsent) 'Signed Setup entered the unsigned consent path.'
+    }
     if ($process.ExitCode -ne $ExpectedExitCode) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Out-Host }
         throw "Standalone setup returned $($process.ExitCode), expected $ExpectedExitCode."

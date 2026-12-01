@@ -31,13 +31,13 @@ Filename: "{localappdata}\Programs\Redlight\RedlightShell.exe"; Description: "Op
 [Code]
 var
   InstallProgress: TOutputMarqueeProgressWizardPage;
-#if UnsignedBuild
+#if UnsignedBuild == "1"
   DevelopmentConsent: TInputOptionWizardPage;
 #endif
 
 procedure InitializeWizard;
 begin
-#if UnsignedBuild
+#if UnsignedBuild == "1"
   DevelopmentConsent := CreateInputOptionPage(wpWelcome,
     'Unsigned development build', 'Windows cannot verify this build''s publisher.',
     'Only install this build if you obtained it from a source you trust.',
@@ -48,7 +48,7 @@ begin
     'Please wait while Setup verifies and installs Redlight for your Windows account.');
 end;
 
-#if UnsignedBuild
+#if UnsignedBuild == "1"
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
@@ -87,7 +87,7 @@ var
   ExitCode: Integer;
 begin
   Result := '';
-#if UnsignedBuild
+#if UnsignedBuild == "1"
   if not HasDevelopmentConsent then
   begin
     Result := 'Unsigned development builds require explicit consent. Use the wizard or pass /ALLOWUNSIGNED.';
@@ -110,7 +110,7 @@ begin
         ExpandConstant('{tmp}\Invoke-RedlightSetup.ps1') + '" -Archive "' +
         ExpandConstant('{tmp}\payload.zip') + '" -PackageName "{#PackageName}"' +
         ' -SHA256 "{#ArchiveHash}" -FailureFile "' + FailureFile + '"';
-#if UnsignedBuild
+#if UnsignedBuild == "1"
       Arguments := Arguments + ' -AllowUnsignedPackage';
 #endif
       if not WizardSilent then
