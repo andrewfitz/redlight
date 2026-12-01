@@ -148,25 +148,29 @@ public sealed partial class ProductEngine : IDisposable
         }
     }
 
-    public void SetAutomaticLocation(double? latitude, double? longitude, int? acquiredOffset = null)
+    public void SetAutomaticLocation(double? latitude, double? longitude, int? acquiredOffset = null, DateTimeOffset? acquiredAt = null)
     {
         lock (gate)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            var offset = AutoZone().StandardOffsetSeconds;
+            var zone = AutoZone();
+            var now = Now;
+            ObserveAutoZone(zone, now);
+            var offset = zone.StandardOffsetSeconds;
             if (!settings.DeviceLocationEnabled || settings.Latitude.HasValue || !ValidLocation(latitude, longitude)
-                || acquiredOffset.HasValue && acquiredOffset != offset)
+                || acquiredOffset.HasValue && acquiredOffset != offset
+                || acquiredAt is { } timestamp && !IsCurrentDeviceFix(timestamp, now))
                 return;
             if (settings.LastLocationOffsetSeconds == offset && settings.LastLatitude == latitude && settings.LastLongitude == longitude)
             {
-                deviceFixAcquiredAt = clock.GetTimestamp();
+                RecordDeviceFix(acquiredAt ?? now, now);
                 return;
             }
             if (!TryCommitSettings(settings with { LastLatitude = latitude, LastLongitude = longitude, LastLocationOffsetSeconds = offset }))
                 return;
             InvalidateAuto(resetSunrise: true);
             RefreshCore(2, globalLevels: true);
-            deviceFixAcquiredAt = clock.GetTimestamp();
+            RecordDeviceFix(acquiredAt ?? now, now);
         }
     }
 
@@ -595,8 +599,9 @@ public sealed partial class ProductEngine : IDisposable
             LocationSource = settings.Latitude.HasValue ? "manual" :
                 HasDeviceFix(settings) ? "auto" : "timeZone",
             DeviceLocationEnabled = settings.DeviceLocationEnabled,
+            LocationRevision = locationRevision,
             DeviceLocationCached = !settings.Latitude.HasValue && HasDeviceFix(settings)
-                && (deviceFixAcquiredAt is not long acquired || clock.GetElapsedTime(acquired) >= TimeSpan.FromHours(1)),
+                && (deviceFixTime is not { } fix || fix.AgeAtReceipt + clock.GetElapsedTime(fix.ReceivedAt) >= DeviceLocationFreshness),
             Latitude = settings.Latitude,
             Longitude = settings.Longitude,
             Bedtime = settings.Bedtime,

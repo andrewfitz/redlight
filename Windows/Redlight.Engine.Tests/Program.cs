@@ -17,6 +17,7 @@ try
     SaturationDragPreview(Path.Combine(root, "saturation-preview"));
     AutoAndSunrise(Path.Combine(root, "auto"));
     DeviceLocationTravel(Path.Combine(root, "device-location"));
+    DeviceLocationChoice(Path.Combine(root, "device-choice"));
     LearnedAutomation(Path.Combine(root, "learning"));
     RefreshScheduleTests.Run(Path.Combine(root, "refresh"));
     DwellPersistence(Path.Combine(root, "dwell"));
@@ -409,6 +410,51 @@ static void DeviceLocationTravel(string path)
     Check(reopened.Snapshot().EffectiveLocation == new GeoCoordinate(52.52, 13.4), "A device fix for the new zone must take effect.");
     Send(reopened, """{"command":"location","value":"timezone"}""");
     Check(reopened.DeviceLocationRefreshOffset() == null, "Time-zone-only mode must disable device refresh.");
+}
+
+static void DeviceLocationChoice(string path)
+{
+    var clock = new ManualClock();
+    var auto = new TestAuto();
+    using var engine = new ProductEngine(path, new TestOutput(), auto, clock);
+    Send(engine, """{"command":"adaptive","value":true}""");
+
+    CommandReply SubmitDevice(Guid revision, DateTimeOffset acquiredAt) => engine.Execute(JsonSerializer.SerializeToElement(new
+    {
+        command = "location", value = "device", latitude = 52.52, longitude = 13.4,
+        locationRevision = revision, acquiredAt
+    }));
+
+    var beforeManual = engine.Snapshot().LocationRevision;
+    Send(engine, """{"command":"location","value":"manual","latitude":41.88,"longitude":-87.63}""");
+    Check(!SubmitDevice(beforeManual, clock.GetUtcNow()).Ok, "A late foreground device fix must not replace a manual choice.");
+    engine.SetAutomaticLocation(52.52, 13.4, -21600, clock.GetUtcNow());
+    Check(engine.Snapshot().LocationSource == "manual" && engine.Snapshot().Latitude == 41.88,
+        "A late background device fix must not replace a manual choice.");
+
+    var beforeEstimate = engine.Snapshot().LocationRevision;
+    Send(engine, """{"command":"location","value":"timezone"}""");
+    Check(!SubmitDevice(beforeEstimate, clock.GetUtcNow()).Ok && !engine.Snapshot().DeviceLocationEnabled,
+        "A late foreground device fix must not re-enable device location after choosing the estimate.");
+
+    var beforeTravel = engine.Snapshot().LocationRevision;
+    var oldZoneFix = clock.GetUtcNow();
+    clock.Advance(TimeSpan.FromSeconds(5));
+    auto.Zone = ("W. Europe Standard Time", 3600, false);
+    Check(!SubmitDevice(beforeTravel, clock.GetUtcNow()).Ok, "An in-flight choice from the former zone must be rejected.");
+    var current = engine.Snapshot().LocationRevision;
+    Check(!SubmitDevice(current, oldZoneFix).Ok, "A cached fix acquired before a zone change must be rejected.");
+    Check(!SubmitDevice(current, clock.GetUtcNow().AddSeconds(1)).Ok, "A fix with a future acquisition time must be rejected.");
+    Check(engine.Snapshot().LocationRevision == current, "Status and rejected attempts must preserve the current revision.");
+    Check(SubmitDevice(current, clock.GetUtcNow()).Ok && engine.Snapshot().LocationSource == "auto",
+        "A current foreground fix should activate Windows location.");
+    Check(engine.Snapshot().LocationRevision != current, "A committed device choice must supersede a concurrent chooser.");
+
+    clock.Advance(TimeSpan.FromMinutes(45));
+    engine.SetAutomaticLocation(52.52, 13.4, 3600, clock.GetUtcNow().AddMinutes(-10));
+    Check(!engine.Snapshot().DeviceLocationCached, "A valid recent cached reading should be marked current.");
+    clock.Advance(TimeSpan.FromMinutes(50));
+    Check(engine.Snapshot().DeviceLocationCached, "Freshness should expire from acquisition time, not receipt time.");
 }
 
 static void VersionedAppRule(string path)

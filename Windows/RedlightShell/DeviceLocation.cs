@@ -3,7 +3,7 @@ using Windows.Devices.Geolocation;
 
 namespace RedlightShell;
 
-internal sealed record DeviceLocationResult(double? Latitude, double? Longitude, string? Error);
+internal sealed record DeviceLocationResult(double? Latitude, double? Longitude, string? Error, DateTimeOffset? AcquiredAt = null);
 
 internal static class DeviceLocation
 {
@@ -16,7 +16,7 @@ internal static class DeviceLocation
                 return new(null, null, "Windows location access is unavailable. Check Location privacy settings.");
 
             var locator = new Geolocator { DesiredAccuracyInMeters = 3000 };
-            var position = await locator.GetGeopositionAsync(TimeSpan.FromHours(1), TimeSpan.FromSeconds(12));
+            var position = await locator.GetGeopositionAsync(TimeSpan.Zero, TimeSpan.FromSeconds(12));
             var coordinates = position.Coordinate.Point.Position;
 
             if (!double.IsFinite(coordinates.Latitude) || !double.IsFinite(coordinates.Longitude)
@@ -24,7 +24,7 @@ internal static class DeviceLocation
                 return new(null, null, "Windows returned invalid location coordinates.");
 
             // City-scale precision is enough for sunrise and sunset timing.
-            return new(Math.Round(coordinates.Latitude, 2), Math.Round(coordinates.Longitude, 2), null);
+            return new(Math.Round(coordinates.Latitude, 2), Math.Round(coordinates.Longitude, 2), null, position.Coordinate.Timestamp);
         }
         catch (UnauthorizedAccessException)
         {

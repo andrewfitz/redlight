@@ -22,7 +22,33 @@ public sealed partial class ProductEngine
     private DateTimeOffset nextTimelineRefresh;
     private DateTimeOffset timelineDay;
     private double? manualElevation;
-    private long? deviceFixAcquiredAt;
+    private static readonly TimeSpan DeviceLocationFreshness = TimeSpan.FromHours(1);
+    private (DateTimeOffset AcquiredAt, long ReceivedAt, TimeSpan AgeAtReceipt)? deviceFixTime;
+    private DateTimeOffset? locationZoneChangedAt;
+    private Guid locationRevision = Guid.NewGuid();
+
+    private void ObserveAutoZone((string Id, int StandardOffsetSeconds, bool FixedOffset) zone, DateTimeOffset now)
+    {
+        if (lastAutoZone == zone)
+            return;
+        if (lastAutoZone is { } previous)
+        {
+            locationZoneChangedAt = now;
+            locationRevision = Guid.NewGuid();
+            if (previous.StandardOffsetSeconds != zone.StandardOffsetSeconds)
+                deviceFixTime = null;
+        }
+        lastAutoZone = zone;
+        InvalidateAuto(resetSunrise: true);
+    }
+
+    private bool IsCurrentDeviceFix(DateTimeOffset acquiredAt, DateTimeOffset now) =>
+        acquiredAt <= now && now - acquiredAt < DeviceLocationFreshness
+        && (locationZoneChangedAt is not { } changedAt || acquiredAt >= changedAt)
+        && (deviceFixTime is not { } previous || acquiredAt >= previous.AcquiredAt);
+
+    private void RecordDeviceFix(DateTimeOffset acquiredAt, DateTimeOffset now) =>
+        deviceFixTime = (acquiredAt, clock.GetTimestamp(), now - acquiredAt);
     private AutoSample? plannedSample;
     private LearningStatus? plannedLearning;
 
@@ -48,8 +74,11 @@ public sealed partial class ProductEngine
     {
         lock (gate)
         {
-            return !disposed && auto != null && settings.Adaptive && settings.DeviceLocationEnabled
-                && !settings.Latitude.HasValue ? AutoZone().StandardOffsetSeconds : null;
+            if (disposed || auto == null || !settings.Adaptive || !settings.DeviceLocationEnabled || settings.Latitude.HasValue)
+                return null;
+            var zone = AutoZone();
+            ObserveAutoZone(zone, Now);
+            return zone.StandardOffsetSeconds;
         }
     }
 
@@ -99,18 +128,11 @@ public sealed partial class ProductEngine
     private void RefreshAuto(DateTimeOffset now)
     {
         animateLearningDay = false;
-        if (auto == null)
-            return;
         try
         {
-            var zone = AutoZone();
-            if (lastAutoZone != zone)
-            {
-                if (lastAutoZone is { } priorZone && priorZone.StandardOffsetSeconds != zone.StandardOffsetSeconds)
-                    deviceFixAcquiredAt = null;
-                lastAutoZone = zone;
-                InvalidateAuto(resetSunrise: true);
-            }
+            ObserveAutoZone(AutoZone(), now);
+            if (auto == null)
+                return;
             AutoInput? input = null;
             var learningActive = settings.Adaptive && settings.LearningEnabled && LearningAvailable;
             if (!learningActive && LearningAvailable && auto is ILearnedAutoCalculator idleLearning)

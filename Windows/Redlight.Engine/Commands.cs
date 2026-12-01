@@ -57,6 +57,9 @@ public sealed partial class ProductEngine
                 var wasPauseRule = ActiveRule?.Kind == "pause";
                 plannedSample = null;
                 plannedLearning = null;
+                bool deviceLocation = command == "location" && TextOrNull(args.Value) == "device";
+                var receivedAt = deviceLocation ? Now : default;
+                var acquiredAt = deviceLocation ? DeviceLocationAcquisition(args, receivedAt) : default;
                 var (candidate, transition) = Plan(command, args);
                 if (!TryCommitSettings(candidate))
                 {
@@ -74,6 +77,8 @@ public sealed partial class ProductEngine
                     learningStatus = learnedStatus;
                 var settingsChanged = candidate != formerSettings;
                 var levelNudge = command is "color" or "colorKelvin" or "whitepoint" or "step" or "shortcutStep";
+                if (command == "location")
+                    locationRevision = Guid.NewGuid();
                 if (command == "location" && settingsChanged)
                     InvalidateAuto(resetSunrise: true);
                 else if (candidate.Adaptive && (settingsChanged || Peeking != formerlyPeeking)
@@ -105,8 +110,8 @@ public sealed partial class ProductEngine
                 bool globalLevels = command is "adaptive" or "location" or "wake" or "bedtime" or "learn" or "preset";
                 RefreshCore(transition, globalLevels, immediate | ChannelMask(previewChannel),
                     snapChanges: command is "appsSet" or "apps" or "appsRemove" or "appsClear");
-                if (command == "location" && args.Value.ValueKind == JsonValueKind.String && args.Value.GetString() == "device")
-                    deviceFixAcquiredAt = clock.GetTimestamp();
+                if (deviceLocation)
+                    RecordDeviceFix(acquiredAt, receivedAt);
                 var omitStatus = command is "color" or "colorKelvin" or "whitepoint" or "saturation" or "appsAdjust"
                     && args.Get("includeStatus").ValueKind == JsonValueKind.False;
                 return new(true, omitStatus ? null : SnapshotCore());
@@ -567,6 +572,22 @@ public sealed partial class ProductEngine
 
     private Settings ReplaceRule(StoredRule old, StoredRule updated) =>
         updated == old ? settings : StoreRule(old, updated);
+
+    private DateTimeOffset DeviceLocationAcquisition(Arguments args, DateTimeOffset now)
+    {
+        var revision = args.Get("locationRevision");
+        if (revision.ValueKind == JsonValueKind.Undefined)
+            return now; // Existing location commands can submit coordinates directly.
+        if (revision.ValueKind != JsonValueKind.String || !revision.TryGetGuid(out var requestedRevision))
+            throw Invalid("A valid location revision is required.");
+        if (requestedRevision != locationRevision)
+            throw Invalid("Location settings or the Windows time zone changed. Try again to use Windows location.");
+        var timestamp = args.Get("acquiredAt");
+        if (timestamp.ValueKind != JsonValueKind.String || !timestamp.TryGetDateTimeOffset(out var acquiredAt)
+            || !IsCurrentDeviceFix(acquiredAt, now))
+            throw Invalid("Windows returned an out-of-date location. Try again.");
+        return acquiredAt;
+    }
 
     private Settings PlanLocation(Arguments args)
     {

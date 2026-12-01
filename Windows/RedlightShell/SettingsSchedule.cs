@@ -410,6 +410,12 @@ internal sealed partial class SettingsPage
         var device = EmberControls.Button(palette, "Use Windows location", "UseWindowsLocation");
         device.Click += async (_, _) =>
         {
+            var locationRevision = Value(status, "locationRevision");
+            if (locationRevision is null)
+            {
+                Report("Reconnect to Redlight before using Windows location.");
+                return;
+            }
             device.IsEnabled = false;
             Report(null);
             try
@@ -417,8 +423,9 @@ internal sealed partial class SettingsPage
                 await RunExternalDialog(async () =>
                 {
                     var result = await DeviceLocation.ReadAsync();
-                    if (result.Latitude is double lat && result.Longitude is double lon)
-                        await Execute(new { command = "location", value = "device", latitude = lat, longitude = lon }, LocationFields);
+                    if (result is { Latitude: double lat, Longitude: double lon, AcquiredAt: DateTimeOffset acquiredAt })
+                        await Execute(new { command = "location", value = "device", latitude = lat, longitude = lon,
+                            locationRevision, acquiredAt }, LocationFields);
                     else
                         Report(result.Error ?? "Windows could not determine your location.");
                 });

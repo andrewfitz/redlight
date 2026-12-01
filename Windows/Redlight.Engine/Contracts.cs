@@ -104,6 +104,7 @@ public record ProductStatus
     public DateTimeOffset? NextSunset { get; init; }
     public IReadOnlyList<SolarSampleStatus> SolarTimeline { get; init; } = [];
     public bool DeviceLocationEnabled { get; init; }
+    public Guid LocationRevision { get; init; }
     public bool DeviceLocationCached { get; init; }
 }
 

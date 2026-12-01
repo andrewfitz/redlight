@@ -49,6 +49,11 @@ internal sealed partial class DesktopHost : IDisposable
 
     public DesktopHost(string directory)
     {
+        deviceLocation = new(WatchDeviceLocationAccess, ReadDeviceLocationAsync, () =>
+        {
+            if (!stop.IsCancellationRequested)
+                RequestRefresh();
+        });
         outputSettings = new(directory);
         outputSettings.Load();
         automation = LoadAutomation(out var automationUnavailable);
@@ -217,7 +222,7 @@ internal sealed partial class DesktopHost : IDisposable
                 case DesktopChange.Suspend: suspended = true; break;
                 case DesktopChange.Resume:
                     suspended = false;
-                    deviceLocationDue = 0;
+                    deviceLocation.Invalidate();
                     engine.NotifyWake();
                     break;
                 case DesktopChange.DisplaySleeping: displaySleeping = true; break;
@@ -326,6 +331,7 @@ internal sealed partial class DesktopHost : IDisposable
     {
         quitting = true;
         normalQuit = true;
+        deviceLocation.Dispose();
         quitDeadline = Environment.TickCount64 + 2000;
         try { engine.BeginQuit(); }
         catch (Exception error) when (error is not OutOfMemoryException)
@@ -601,6 +607,9 @@ internal sealed partial class DesktopHost : IDisposable
                     _ => engine.Execute(request)
                 };
 
+                if (reply.Ok && name is ("adaptive" or "location") && reply.Status is { } status
+                    && (!status.Adaptive || !status.DeviceLocationEnabled || status.Latitude.HasValue))
+                    deviceLocation.CloseSession();
                 if (name == "quit" && reply.Ok)
                 {
                     StartQuit();
@@ -609,6 +618,7 @@ internal sealed partial class DesktopHost : IDisposable
                 if (name is ("maintenanceQuit" or "installUpdate") && reply.Ok)
                 {
                     quitting = true;
+                    deviceLocation.Dispose();
                     return new(EncodeQuitReply(), StopHost);
                 }
                 if (name is not ("status" or "displayList" or "appsList" or "hotkeys"))
@@ -805,6 +815,8 @@ internal sealed partial class DesktopHost : IDisposable
     private void DisposeDesktop()
     {
         stop.Cancel();
+        lock (writer)
+            deviceLocation.Dispose();
         output.DisplaysChanged -= OnDisplayInventory;
         try { services.Dispose(); }
         finally

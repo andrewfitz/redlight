@@ -7,6 +7,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Redlight.Host/DeviceLocationRefresh.cs" Link="DeviceLocationRefresh.cs" />
     <Compile Include="../Redlight.Services/Native.cs" Link="Native.cs" />
     <Compile Include="../Redlight.Services/ShortcutKeyboard.cs" Link="ShortcutKeyboard.cs" />
     <Compile Include="../Redlight.Services/ShortcutGestures.cs" Link="ShortcutGestures.cs" />

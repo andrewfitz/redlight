@@ -1,6 +1,7 @@
 using Redlight.Services;
 
 TrayTests.Run();
+DeviceLocationRefreshTests.Run();
 TrayPopupPlacementTests.Run();
 PagerCurveTests.Run();
 PauseCountdownTests.Run();
