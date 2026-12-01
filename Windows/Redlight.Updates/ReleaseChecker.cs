@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -86,8 +87,12 @@ public sealed class ReleaseChecker : IDisposable
             // Releases are returned in GitHub's order, which is independent of version.
             for (int page = 1; page <= PageLimit; ++page)
             {
-                using var response = await client.GetAsync(
-                    $"{ReleaseApi}?per_page={PageSize}&page={page}", timeout.Token).ConfigureAwait(false);
+                using var response = await FetchPageAsync(page, timeout.Token).ConfigureAwait(false);
+                if (response.StatusCode == HttpStatusCode.TooManyRequests ||
+                    response.StatusCode == HttpStatusCode.Forbidden &&
+                    (response.Headers.RetryAfter is not null ||
+                        response.Headers.TryGetValues("X-RateLimit-Remaining", out var remaining) && remaining.Contains("0")))
+                    return WithoutUpdate(UpdateStatus.Failed, "GitHub is limiting update requests. Try again later.");
                 response.EnsureSuccessStatusCode();
                 using var content = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
                 var releases = await JsonSerializer.DeserializeAsync<Release?[]>(content, cancellationToken: timeout.Token)
@@ -119,7 +124,7 @@ public sealed class ReleaseChecker : IDisposable
                     return newest switch
                     {
                         null => WithoutUpdate(UpdateStatus.NoCompatibleRelease,
-                            $"No published Redlight release includes a Windows {assetArchitecture} package."),
+                            $"Redlight for Windows ({assetArchitecture}) has no published release on GitHub."),
                         _ when newest <= currentVersion => WithoutUpdate(UpdateStatus.UpToDate,
                             $"Redlight {installedVersion} is up to date."),
                         _ => new(UpdateStatus.Available, installedVersion, newest.ToString(), ReleasePageFor(newest),
@@ -138,15 +143,41 @@ public sealed class ReleaseChecker : IDisposable
         }
         catch (HttpRequestException exception)
         {
-            return WithoutUpdate(UpdateStatus.Failed, exception.StatusCode is { } code
-                ? $"GitHub returned HTTP {(int)code} while checking for Redlight updates."
-                : "Could not reach GitHub to check for Redlight updates.");
+            return WithoutUpdate(UpdateStatus.Failed, RequestFailure(exception));
         }
         catch (JsonException)
         {
             return WithoutUpdate(UpdateStatus.Failed, "GitHub returned an unreadable Redlight release list.");
         }
     }
+
+    private async Task<HttpResponseMessage> FetchPageAsync(int page, CancellationToken token)
+    {
+        var url = $"{ReleaseApi}?per_page={PageSize}&page={page}";
+        try { return await client.GetAsync(url, token).ConfigureAwait(false); }
+        catch (HttpRequestException error) when (error.HttpRequestError is
+            HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(250), token).ConfigureAwait(false);
+            return await client.GetAsync(url, token).ConfigureAwait(false);
+        }
+    }
+
+    private static string RequestFailure(HttpRequestException error)
+    {
+        if (error.StatusCode is { } status)
+            return $"GitHub returned HTTP {(int)status} while checking for Redlight updates.";
+
+        return error.HttpRequestError switch
+        {
+            HttpRequestError.NameResolutionError => "Windows could not look up GitHub. Check your internet connection or DNS settings.",
+            HttpRequestError.ProxyTunnelError => "Windows could not reach GitHub through the network proxy.",
+            HttpRequestError.SecureConnectionError => "Windows could not establish a secure connection to GitHub.",
+            _ => "Could not connect to GitHub. Check your internet connection and try again."
+        };
+    }
+
+    public static void OpenReleaseHistory() => OpenBrowser(Releases);
 
     public static void OpenReleasePage(UpdateResult result)
     {
@@ -155,7 +186,12 @@ public sealed class ReleaseChecker : IDisposable
             result.ReleasePage?.OriginalString != ReleasePageFor(version).AbsoluteUri)
             throw new InvalidOperationException("There is no verified Redlight release page to open.");
 
-        using var browser = Process.Start(new ProcessStartInfo(ReleasePageFor(version).AbsoluteUri)
+        OpenBrowser(ReleasePageFor(version).AbsoluteUri);
+    }
+
+    private static void OpenBrowser(string address)
+    {
+        using var browser = Process.Start(new ProcessStartInfo(address)
         {
             UseShellExecute = true
         });

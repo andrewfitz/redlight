@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -36,6 +37,26 @@ internal static class InstalledUpdater
         var host = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Programs", "Redlight", "Redlight.Host.exe");
         return string.Equals(Environment.ProcessPath, host, StringComparison.OrdinalIgnoreCase) ? host : null;
+    }
+
+    internal static bool IsRegisteredInstallation()
+    {
+        if (!OperatingSystem.IsWindows() || InstalledHost() is not { } host)
+            return false;
+
+        const string keyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\Redlight";
+        const string productId = "Redlight.Windows.PerUser.37f92d88-6913-4915-b902-9dcc504215fa";
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(keyPath);
+            return key?.GetValue("ProductId") is string id && id == productId &&
+                key.GetValue("InstallLocation") is string location &&
+                string.Equals(location, Path.GetDirectoryName(host), StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false;
+        }
     }
 
     private static Process? Launch(InstalledUpdateFiles files, string mode, string? version, bool relaunch = false)

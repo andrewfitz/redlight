@@ -101,6 +101,10 @@ internal sealed partial class SettingsPage
                 ReleaseNotes = Value(updates, "releaseNotes")
             }
             : null;
+        bool CanOpenHistory() => managed
+            ? Value(updates, "status") is "failed" or "noCompatibleRelease"
+            : lastCheck?.Status is UpdateStatus.Failed or UpdateStatus.NoCompatibleRelease;
+
         void Refresh()
         {
             var busy = managed ? Truth(updates, "checking") : checking;
@@ -116,7 +120,10 @@ internal sealed partial class SettingsPage
             var release = managed ? hostRelease : availableRelease;
             notes.Text = release?.ReleaseNotes ?? "";
             notes.Visibility = notes.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            open.Visibility = release is null ? Visibility.Collapsed : Visibility.Visible;
+            var link = release is null ? "View releases on GitHub" : "Read full release notes on GitHub";
+            open.Content = link;
+            AutomationProperties.SetName(open, link);
+            open.Visibility = release is not null || !busy && CanOpenHistory() ? Visibility.Visible : Visibility.Collapsed;
         }
         Refresh();
         check.Loaded += (_, _) =>
@@ -162,10 +169,13 @@ internal sealed partial class SettingsPage
         };
         void OpenRelease()
         {
-            if ((managed ? hostRelease : availableRelease) is not { } result)
-                return;
-
-            try { ReleaseChecker.OpenReleasePage(result); }
+            try
+            {
+                if ((managed ? hostRelease : availableRelease) is { } result)
+                    ReleaseChecker.OpenReleasePage(result);
+                else if (CanOpenHistory())
+                    ReleaseChecker.OpenReleaseHistory();
+            }
             catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
             {
                 Report("Windows could not open the Redlight release page.");

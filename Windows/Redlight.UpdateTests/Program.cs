@@ -92,6 +92,50 @@ var noRelease = await Check(Architecture.X64, Release("4.0.0", "arm64"),
 Assert(noRelease.Status == UpdateStatus.NoCompatibleRelease && noRelease.ReleasePage is null,
     "Ignore nonmatching platforms, versions, unpublished assets and foreign origins.");
 
+var macOnly = await Check(Architecture.X64, new
+{
+    tag_name = "v4.0.0", html_url = releases + "/tag/v4.0.0", draft = false, prerelease = false,
+    assets = new[] { new
+    {
+        name = "Redlight-4.0.0.dmg", state = "uploaded", size = 1024,
+        browser_download_url = releases + "/download/v4.0.0/Redlight-4.0.0.dmg"
+    } }
+});
+Assert(macOnly.Status == UpdateStatus.NoCompatibleRelease && macOnly.Message.Contains("no published release", StringComparison.Ordinal),
+    "A successful Mac-only release list must explain why the Windows build has nothing to install.");
+
+int transientAttempts = 0;
+using (var checker = new ReleaseChecker(new FakeReleases(_ => ++transientAttempts == 1
+    ? throw new HttpRequestException(HttpRequestError.ConnectionError, "Temporary connection error.")
+    : Json(new[] { Release("2.10.0") })), installed, Architecture.X64))
+    Assert((await checker.CheckAsync()).Status == UpdateStatus.Available && transientAttempts == 2,
+        "Retry a transient connection failure once within the same check.");
+
+int secureAttempts = 0;
+using (var checker = new ReleaseChecker(new FakeReleases(_ =>
+{
+    secureAttempts++;
+    throw new HttpRequestException(HttpRequestError.SecureConnectionError, "Test certificate error.");
+}), installed, Architecture.X64))
+{
+    var failure = await checker.CheckAsync();
+    Assert(failure.Status == UpdateStatus.Failed && secureAttempts == 1 &&
+        failure.Message.Contains("secure connection", StringComparison.Ordinal) && failure.ReleasePage is null,
+        "A TLS failure must remain a failure with no release URL.");
+}
+
+using (var checker = new ReleaseChecker(new FakeReleases(_ =>
+{
+    var limited = new HttpResponseMessage(HttpStatusCode.Forbidden);
+    limited.Headers.Add("X-RateLimit-Remaining", "0");
+    return limited;
+}), installed, Architecture.X64))
+{
+    var failure = await checker.CheckAsync();
+    Assert(failure.Status == UpdateStatus.Failed && failure.Message.Contains("limiting update requests", StringComparison.Ordinal),
+        "Recognize GitHub's rate-limit response without treating it as a missing release.");
+}
+
 var current = await Check(Architecture.X64, Release("2.7.99"), Release("2.9.9", body: "Installed version notes"));
 Assert(current.Status == UpdateStatus.UpToDate && current.ReleasePage is null && current.ReleaseNotes is null,
     "No downgrade, repeated update, or stale preview.");

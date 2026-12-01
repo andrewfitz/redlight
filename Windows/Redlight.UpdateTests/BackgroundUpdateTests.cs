@@ -15,7 +15,7 @@ internal static class BackgroundUpdateTests
             var clock = new TestClock();
             int checks = 0;
 
-            BackgroundUpdates New(bool defaultProfile) => new(root.FullName, defaultProfile,
+            BackgroundUpdates New(bool defaultProfile, bool installedCopy = true) => new(root.FullName, defaultProfile,
                 async token =>
                 {
                     Interlocked.Increment(ref checks);
@@ -38,7 +38,7 @@ internal static class BackgroundUpdateTests
                 {
                     operations.Add(relaunch ? $"Install and relaunch {version}" : $"Install {version}");
                     return true;
-                }, clock);
+                }, clock, installedCopy);
 
             using (var custom = New(false))
             {
@@ -54,11 +54,20 @@ internal static class BackgroundUpdateTests
                 Assert(custom.Snapshot.ReleaseNotes == release.ReleaseNotes, "Release notes reach the host snapshot.");
             }
 
+            using (var portable = New(true, installedCopy: false))
+            {
+                await portable.RequestCheck();
+                Assert(portable.Snapshot.Status == "available" && !portable.Snapshot.CanInstallOnQuit &&
+                    portable.Snapshot.EligibilityReason?.Contains("portable copy", StringComparison.Ordinal) == true &&
+                    operations.Count == 0, "Portable copies discover releases without probing or staging updates.");
+            }
+
             using (var host = New(true))
             {
                 await host.RequestCheck();
                 Assert(host.Snapshot.AvailableVersion == release.AvailableVersion && !host.Snapshot.CanInstallOnQuit &&
-                    !host.TryInstallOnQuit() && operations.SequenceEqual(["Probe"]),
+                    !host.TryInstallOnQuit() && operations.SequenceEqual(["Probe"]) &&
+                    host.Snapshot.EligibilityReason?.Contains("verified signature", StringComparison.Ordinal) == true,
                     "Unsigned installed builds discover updates without staging.");
                 signed = true;
                 clock.Advance(TimeSpan.FromMinutes(11));

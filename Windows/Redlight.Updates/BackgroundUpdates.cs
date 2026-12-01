@@ -15,7 +15,9 @@ public sealed record WindowsUpdateState(string? Status, string CurrentVersion, s
 /// <summary>One metadata request and at most one authenticated staging operation per host.</summary>
 public sealed class BackgroundUpdates : IDisposable
 {
-    private const string Unavailable = "Automatic installation requires a signed, installed copy of Redlight.";
+    private const string Portable = "This is a portable copy. You can still check for updates.";
+    private const string CustomProfile = "Automatic installation is available only with the default Redlight profile.";
+    private const string Unverified = "Automatic installation requires a verified signature. You can still check for updates.";
     private const string StageFailed = "The update could not be downloaded and verified. Redlight will wait before retrying.";
     private readonly object gate = new();
     private readonly CancellationTokenSource stop = new();
@@ -23,7 +25,8 @@ public sealed class BackgroundUpdates : IDisposable
     private readonly string automaticPreference;
     private readonly string checkPreference;
     private readonly string retryPath;
-    private readonly bool defaultProfile;
+    private readonly bool defaultProfile, installedCopy;
+    private readonly string unavailable;
     private readonly Func<CancellationToken, Task<UpdateResult>> check;
     private readonly Func<string, string?, CancellationToken, Task<bool>> helper;
     private readonly Func<string, bool, bool> install;
@@ -37,12 +40,16 @@ public sealed class BackgroundUpdates : IDisposable
     private Task? pending;
 
     public BackgroundUpdates(string directory, bool defaultProfile)
-        : this(directory, defaultProfile, null, InstalledUpdater.RunAsync, InstalledUpdater.Install) { }
+        : this(directory, defaultProfile, null, InstalledUpdater.RunAsync, InstalledUpdater.Install,
+            installedCopy: InstalledUpdater.IsRegisteredInstallation()) { }
 
     internal BackgroundUpdates(string directory, bool defaultProfile, Func<CancellationToken, Task<UpdateResult>>? check,
-        Func<string, string?, CancellationToken, Task<bool>> helper, Func<string, bool, bool> install, TimeProvider? clock = null)
+        Func<string, string?, CancellationToken, Task<bool>> helper, Func<string, bool, bool> install,
+        TimeProvider? clock = null, bool installedCopy = true)
     {
         this.defaultProfile = defaultProfile;
+        this.installedCopy = installedCopy;
+        unavailable = !installedCopy ? Portable : defaultProfile ? Unverified : CustomProfile;
         this.helper = helper;
         this.install = install;
         this.clock = clock ?? TimeProvider.System;
@@ -59,7 +66,7 @@ public sealed class BackgroundUpdates : IDisposable
         checkAutomatically = defaultProfile && ReadPreference(checkPreference);
         stageRetries = ReadRetries();
         state = new(null, typeof(ReleaseChecker).Assembly.GetName().Version!.ToString(3), null, null, "",
-            false, false, Unavailable, false, null)
+            false, false, unavailable, false, null)
         {
             CanCheckAutomatically = defaultProfile, CheckAutomatically = checkAutomatically
         };
@@ -74,7 +81,7 @@ public sealed class BackgroundUpdates : IDisposable
         {
             if (checkAutomatically)
                 RequestCheck();
-            else if (defaultProfile && pending is null && !disposed)
+            else if (defaultProfile && installedCopy && pending is null && !disposed)
                 pending = Task.Run(ProbeOnlyAsync);
         }
     }
@@ -109,7 +116,7 @@ public sealed class BackgroundUpdates : IDisposable
 
     private async Task<bool> ProbeAsync(CancellationToken token)
     {
-        if (!defaultProfile)
+        if (!defaultProfile || !installedCopy)
             return false;
         var now = clock.GetUtcNow();
         if (now < probeExpires)
@@ -124,7 +131,7 @@ public sealed class BackgroundUpdates : IDisposable
         state = state with
         {
             CanInstallOnQuit = available,
-            EligibilityReason = available ? null : Unavailable,
+            EligibilityReason = available ? null : unavailable,
             Automatic = available && automatic,
             StagedVersion = available ? state.StagedVersion : null
         };
@@ -218,7 +225,7 @@ public sealed class BackgroundUpdates : IDisposable
         lock (gate)
         {
             if (!state.CanInstallOnQuit)
-                throw new InvalidOperationException(Unavailable);
+                throw new InvalidOperationException(unavailable);
             WriteSetting(automaticPreference, value ? "on" : "off");
             automatic = value;
             state = state with { Automatic = value, StagedVersion = value ? state.StagedVersion : null };
