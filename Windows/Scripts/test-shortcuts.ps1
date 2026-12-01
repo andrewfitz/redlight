@@ -30,6 +30,7 @@ if (-not ('ShortcutInput' -as [type])) {
     Add-Type @'
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class ShortcutInput {
     [StructLayout(LayoutKind.Sequential)]
     struct Input { public uint Type; public Payload Data; }
@@ -46,6 +47,8 @@ public static class ShortcutInput {
     static extern uint SendInput(uint count, Input[] data, int size);
     [DllImport("user32", CharSet = CharSet.Unicode)]
     public static extern IntPtr FindWindow(string className, string title);
+    [DllImport("user32", CharSet = CharSet.Unicode)]
+    static extern int GetWindowText(IntPtr handle, StringBuilder text, int capacity);
     [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] public static extern bool IsWindowVisible(IntPtr handle);
     [DllImport("user32", CharSet = CharSet.Unicode)] public static extern int GetWindowLong(IntPtr handle, int index);
@@ -54,6 +57,14 @@ public static class ShortcutInput {
         out uint key, out byte alpha, out uint flags);
     [DllImport("user32", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(
         uint action, uint parameter, out int value, uint flags);
+
+    public static IntPtr FindHud() { return FindWindow("Redlight.ValueHud", null); }
+
+    public static string WindowTitle(IntPtr handle) {
+        var text = new StringBuilder(256);
+        GetWindowText(handle, text, text.Capacity);
+        return text.ToString();
+    }
 
     public static void Key(ushort key, bool down) {
         var input = new Input { Type = 1, Data = new Payload { Keyboard = new KeyboardInput { Key = key, Flags = down ? 0u : 2u } } };
@@ -140,6 +151,26 @@ function Release([int]$Key) {
     [ShortcutInput]::Key(0x11, $false)
 }
 
+function Tap([int]$Key) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    Press $Key
+    Start-Sleep -Milliseconds 120
+    Release $Key
+    return [Math]::Round($timer.Elapsed.TotalMilliseconds, 1)
+}
+
+function Get-HudObservation {
+    $hwnd = [ShortcutInput]::FindHud()
+    if ($hwnd -eq [IntPtr]::Zero) { return $null }
+    [uint32]$affinity = 0
+    $hasAffinity = [ShortcutInput]::GetWindowDisplayAffinity($hwnd, [ref]$affinity)
+    return [ordered]@{
+        title = [ShortcutInput]::WindowTitle($hwnd)
+        visible = [ShortcutInput]::IsWindowVisible($hwnd)
+        affinity = if ($hasAffinity) { $affinity } else { $null }
+    }
+}
+
 try {
     $null = [IO.Directory]::CreateDirectory($profileRoot)
     $env:REDLIGHT_PROFILE_DIR = $profileRoot
@@ -159,9 +190,7 @@ try {
     $null = Invoke-DesktopCommand @{ command = 'outputPreferences'; excludeCompositorFromCapture = $excludeFromCapture }
 
     $foreground = [ShortcutInput]::GetForegroundWindow()
-    Press 0x50
-    Start-Sleep -Milliseconds 120
-    Release 0x50
+    $checks.pauseTapInjectionMs = Tap 0x50
     $pauseHudTitle = 'Paused ' + [char]0xb7 + ' 30 min'
     Until 'pause HUD' {
         $window = [ShortcutInput]::FindWindow('Redlight.ValueHud', $pauseHudTitle)
@@ -196,9 +225,7 @@ try {
     $checks.tapPausedWithoutFocusChange = $true
 
     $null = Invoke-DesktopCommand @{ command = 'outputPreferences'; excludeCompositorFromCapture = $false }
-    Press 0x50
-    Start-Sleep -Milliseconds 120
-    Release 0x50
+    $checks.resumeTapInjectionMs = Tap 0x50
     Until 'resume HUD' {
         $resume = [ShortcutInput]::FindWindow('Redlight.ValueHud', 'Resumed')
         $resume -ne [IntPtr]::Zero -and [ShortcutInput]::IsWindowVisible($resume)
@@ -262,6 +289,27 @@ try {
     if (!$hostProcess.WaitForExit(5000)) { throw 'The test host did not exit with a shortcut held.' }
     Release 0x50
     $checks.quitWhileHeld = $true
+}
+catch {
+    # Sample the HUD before querying the host or cleaning up the profile.
+    $failure = [ordered]@{ message = $_.Exception.Message }
+    try { $failure.hud = Get-HudObservation }
+    catch { $failure.hudError = $_.Exception.Message }
+    if ($hostProcess -and !$hostProcess.HasExited) {
+        try {
+            $s = Status
+            $failure.state = $s | Select-Object running, on, pausedUntil, peeking, hotkeyFailures, trayError
+        }
+        catch { $failure.stateError = $_.Exception.Message }
+    }
+    $checks.failure = $failure
+    try {
+        $partial = $checks | ConvertTo-Json -Depth 6
+        if ($EvidencePath) { $partial | Set-Content -Encoding UTF8 -LiteralPath $EvidencePath }
+        Write-Host $partial
+    }
+    catch { Write-Warning "Could not save shortcut failure evidence: $_" }
+    throw
 }
 finally {
     try {
