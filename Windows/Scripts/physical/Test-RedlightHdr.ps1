@@ -299,8 +299,6 @@ try {
     }
     $displayNumber = [string][int]$display[0].number
     $report.displayNumber = $displayNumber
-    $null = Invoke-HdrCli @('off')
-    $null = Invoke-HdrCli @('display', $selector, 'on')
     $null = Invoke-HdrCli @('preset', 'day')
     $null = Invoke-HdrCli @('color', '55')
     Save-Restored 'setup' '' { param($r) $r.hostRunning -and !$r.on }
@@ -319,7 +317,9 @@ try {
                 (Test-RedlightSurfaceDisplay $phase.native $surfaceDisplay $displayKey)
         }
     }
-    $null = Invoke-HdrCli @('on')
+    # Enabling a display turns the effect on. Target this display explicitly because a
+    # fresh profile's master On has no remembered selection and can enable the primary instead.
+    $null = Invoke-HdrCli @('display', $selector, 'on')
     Save-Active 'warm' 'Did neutral HDR patches become visibly warmer on the selected monitor only?'
     if ($surfaceDisplay) {
         $report.windowsSurfaces.backend = $report.phases.warm.output.backend

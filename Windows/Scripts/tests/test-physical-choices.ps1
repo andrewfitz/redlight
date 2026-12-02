@@ -179,4 +179,24 @@ Require ($cloneEvidence.display.witnessedMembers.Count -eq 2) 'Record all witnes
 $skipped = New-RedlightSurfaceObservation
 Require (!(Select-RedlightSurfaceWitnesses $skipped $clones $cloneKey { '0' })) 'Allow skipping the duplicate observation.'
 Require ($skipped.surfaces.Start.result -eq 'skip') 'No duplicate observation should count as a pass by default.'
+
+# Match the runner's actual commands to the sequence exercised against ProductEngine in HdrPhysicalSequenceTests.
+$hdrRunner = Join-Path (Split-Path $PSScriptRoot) 'physical/Test-RedlightHdr.ps1'
+$tokens = $null
+$errors = $null
+$scriptAst = [Management.Automation.Language.Parser]::ParseFile($hdrRunner, [ref]$tokens, [ref]$errors)
+Require (!$errors.Count) 'The HDR runner must parse before its command sequence can be checked.'
+$workflow = $scriptAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] } | Select-Object -Last 1
+$sequence = @($workflow.Body.FindAll({ param($node)
+    $node -is [Management.Automation.Language.CommandAst] -and
+        $node.GetCommandName() -in @('Invoke-HdrCli', 'Save-Restored', 'Save-Active')
+}, $false) | ForEach-Object { $_.Extent.Text })
+$warm = [Array]::FindIndex([string[]]$sequence, [Predicate[string]]{ param($command) $command.StartsWith("Save-Active 'warm'") })
+Require ($warm -eq 5 -and
+    $sequence[0] -ceq "Invoke-HdrCli @('display', 'all', 'off')" -and
+    $sequence[1] -ceq "Invoke-HdrCli @('preset', 'day')" -and
+    $sequence[2] -ceq "Invoke-HdrCli @('color', '55')" -and
+    $sequence[3].StartsWith("Save-Restored 'setup'") -and
+    $sequence[4] -ceq 'Invoke-HdrCli @(''display'', $selector, ''on'')') `
+    'Prepare and verify the neutral HDR baseline before explicitly enabling the selected display.'
 Write-Host 'Physical launcher routing and consent checks passed.'

@@ -14,6 +14,7 @@ if (args is ["crash-writer", var crashDirectory, var crashStage])
 }
 
 EmergencyGammaResetTests.Run();
+HdrPhysicalSequenceTests.Run();
 Check(Marshal.SizeOf<DisplayConfiguration.Path>() == 72, "Win32 CCD path ABI size");
 Check(Marshal.SizeOf<DisplayConfiguration.Mode>() == 64, "Win32 CCD mode ABI size");
 Check(Marshal.SizeOf<DisplayConfiguration.TargetName>() == 420, "Win32 CCD target info ABI size");
