@@ -168,6 +168,14 @@ function Copy-VerifiedPayload([string]$StagingDirectory) {
 
 function Move-SetupDirectory([string]$From, [string]$To) {
     for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        if ($From -eq $destination) {
+            foreach ($image in @($hostPath, $shellPath)) {
+                foreach ($process in Get-InstalledProcess $image) {
+                    try { if (!$process.HasExited) { throw 'Redlight restarted during setup. Close it before trying again.' } }
+                    finally { $process.Dispose() }
+                }
+            }
+        }
         try {
             [IO.Directory]::Move($From, $To)
             return
@@ -330,17 +338,27 @@ function Get-OptionalRegistryValue([string]$Path, [string]$Name) {
     }
 }
 
-function Invoke-RestorationCommand([string]$Executable, [string]$Arguments) {
+function Invoke-RestorationCommand([string]$Executable, [string]$Arguments, [switch]$CheckRunning) {
     $start = [Diagnostics.ProcessStartInfo]::new($Executable, $Arguments)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
+    if ($CheckRunning) {
+        $start.Arguments += ' --json'
+        $start.RedirectStandardOutput = $true
+    }
     $command = [Diagnostics.Process]::Start($start)
     try {
         if ($null -eq $command) { throw 'Could not start the Redlight CLI to request display restoration.' }
         $null = $command.Handle
+        if ($CheckRunning) { $output = $command.StandardOutput.ReadToEndAsync() }
         if (-not $command.WaitForExit(15000)) { throw 'Redlight did not acknowledge the restore request.' }
         if ($command.ExitCode -ne 0) {
             throw "Redlight $Arguments returned exit code $($command.ExitCode). The installation was preserved."
+        }
+        if ($CheckRunning) {
+            $status = ConvertFrom-Json -InputObject $output.GetAwaiter().GetResult()
+            if ($status.running -isnot [bool]) { throw 'Redlight returned an invalid shutdown acknowledgement.' }
+            return $status.running
         }
     }
     finally { if ($null -ne $command) { $command.Dispose() } }
@@ -357,39 +375,91 @@ function Restore-OwnedHdrProfiles([string]$Executable) {
     }
 }
 
+function Request-InstalledShellExit($Process) {
+    Initialize-WindowsIntegration
+    if (![RedlightSetup.WindowsIntegration]::RequestShellExit($Process.Id)) {
+        try { $Process.Refresh(); if (!$Process.HasExited) { [void]$Process.CloseMainWindow() } }
+        catch { if (!$Process.HasExited) { throw } }
+    }
+}
+
 function Stop-InstalledRedlight {
-    $shells = @(Get-InstalledProcess $shellPath)
-    foreach ($shell in $shells) {
-        if (-not $shell.HasExited) { $null = $shell.Handle }
-    }
-    $runningHosts = @(Get-InstalledProcess $hostPath)
-    if ($runningHosts.Count -gt 0) {
-        if (-not (Test-Path -LiteralPath $cliPath)) { throw 'Redlight is running and its CLI is missing.' }
-        foreach ($runningHost in $runningHosts) { $null = $runningHost.Handle }
-        $quit = if (Test-Path -LiteralPath (Join-Path $destination 'Update-Redlight.ps1')) { 'quit --maintenance' } else { 'quit' }
-        Invoke-RestorationCommand $cliPath $quit
-        foreach ($runningHost in $runningHosts) {
-            if (-not $runningHost.WaitForExit(15000)) {
-                throw 'Redlight did not finish restoring and stopping. The installation was preserved.'
+    $cutoff = [DateTime]::UtcNow
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $known = @{}
+    $lateStarts = 0
+    $hadHost = $false
+    $quietSince = $null
+    try {
+        do {
+            $arrivals = @()
+            foreach ($image in @($shellPath, $hostPath)) {
+                foreach ($process in Get-InstalledProcess $image) {
+                    if ($known.ContainsKey($process.Id)) { $process.Dispose(); continue }
+                    try {
+                        $null = $process.Handle
+                        if ($process.HasExited -or $process.Path -ne $image -or $process.SessionId -ne $sessionId) {
+                            $process.Dispose()
+                            continue
+                        }
+                        $started = $process.StartTime.ToUniversalTime()
+                    } catch {
+                        if (!$process.HasExited) { throw }
+                        $process.Dispose()
+                        continue
+                    }
+                    # Retain the handle through the drain so the PID cannot be recycled.
+                    $entry = @{ Process = $process; HostImage = $image -eq $hostPath; Started = $started; QuitSent = $false }
+                    $known[$process.Id] = $entry
+                    if ($started -gt $cutoff) { $arrivals += $entry }
+                }
             }
-            if ($runningHost.ExitCode -ne 0) {
-                throw 'The Redlight host exited with an error during shutdown. The installation was preserved.'
+            foreach ($entry in $arrivals) {
+                $process = $entry.Process
+                $details = Get-CimInstance Win32_Process -Filter "ProcessId = $($process.Id)"
+                if ($process.HasExited) { continue }
+                $parent = if ($details) { $known[[int]$details.ParentProcessId] }
+                # The opening panel can start the host, and a tray activation can
+                # start a panel. Never drain an independent user/controller relaunch.
+                $lateStarts++
+                if (!$parent -or $parent.Started -gt $entry.Started -or
+                    $parent.HostImage -eq $entry.HostImage -or $lateStarts -gt 2) {
+                    throw 'Redlight restarted during setup. Close it before trying again.'
+                }
             }
-        }
+            $live = $false
+            foreach ($entry in $known.Values) {
+                $process = $entry.Process
+                if ($entry.HostImage) { $hadHost = $true }
+                if ($process.HasExited) {
+                    if ($entry.HostImage -and $process.ExitCode -ne 0) {
+                        throw 'The Redlight host exited with an error during shutdown. The installation was preserved.'
+                    }
+                    continue
+                }
+                $live = $true
+                if ($entry.HostImage) {
+                    if (!$entry.QuitSent) {
+                        if (!(Test-Path -LiteralPath $cliPath)) { throw 'Redlight is running and its CLI is missing.' }
+                        $quit = if (Test-Path -LiteralPath (Join-Path $destination 'Update-Redlight.ps1')) { 'quit --maintenance' } else { 'quit' }
+                        # A starting host can exist before it has opened its pipe.
+                        # Retry only the explicit successful "not running" response.
+                        $entry.QuitSent = Invoke-RestorationCommand $cliPath $quit -CheckRunning
+                    }
+                } else {
+                    Request-InstalledShellExit $process
+                }
+            }
+            if ($live) { $quietSince = $null }
+            elseif (!$known.Count -or ($null -ne $quietSince -and $clock.ElapsedMilliseconds - $quietSince -ge 500)) {
+                return $hadHost
+            } elseif ($null -eq $quietSince) { $quietSince = $clock.ElapsedMilliseconds }
+            Start-Sleep -Milliseconds 100
+        } while ($clock.ElapsedMilliseconds -lt 30000)
+        throw 'Redlight did not finish restoring and stopping. The installation was preserved.'
+    } finally {
+        foreach ($entry in $known.Values) { $entry.Process.Dispose() }
     }
-    foreach ($shell in $shells) {
-        $timer = [Diagnostics.Stopwatch]::StartNew()
-        while (-not $shell.HasExited -and $timer.ElapsedMilliseconds -lt 15000) {
-            $shell.Refresh()
-            if (-not $shell.HasExited) { [void]$shell.CloseMainWindow() }
-            if ($shell.WaitForExit(500)) { break }
-        }
-        if (-not $shell.HasExited) { throw 'Close the Redlight window before trying again.' }
-    }
-    if (@(Get-InstalledProcess $hostPath).Count -gt 0 -or @(Get-InstalledProcess $shellPath).Count -gt 0) {
-        throw 'Redlight restarted during setup. Close it before trying again.'
-    }
-    return ($runningHosts.Count -gt 0)
 }
 
 function Initialize-WindowsIntegration {
@@ -429,6 +499,53 @@ namespace RedlightSetup
             void GetValue(ref PropertyKey key, out PropVariant value);
             void SetValue(ref PropertyKey key, ref PropVariant value);
             void Commit();
+        }
+
+        private delegate bool WindowCallback(IntPtr hwnd, IntPtr data);
+        [DllImport("kernel32.dll")] private static extern IntPtr GetStdHandle(int number);
+        [DllImport("kernel32.dll")] private static extern bool GetConsoleMode(IntPtr handle, out uint mode);
+
+        public static bool HasRedirectedStream()
+        {
+            // Settings can launch without a console. An absent handle is different
+            // from a controller supplying an actual input/output pipe or file.
+            foreach (int number in new int[] { -10, -11, -12 }) {
+                IntPtr handle = GetStdHandle(number);
+                uint mode;
+                if (handle != IntPtr.Zero && handle != new IntPtr(-1) && !GetConsoleMode(handle, out mode))
+                    return true;
+            }
+            return false;
+        }
+
+        private delegate int PropertyCallback(IntPtr hwnd, IntPtr name, IntPtr value, IntPtr data);
+        [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr data);
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+        [DllImport("user32.dll", ExactSpelling = true)] private static extern int EnumPropsExW(IntPtr hwnd, PropertyCallback callback, IntPtr data);
+
+        public static bool RequestShellExit(int pid)
+        {
+            // WM_CLOSE hides the popup. Use the shell's Exit event after matching
+            // its own panel HWND to the installed process pinned by setup.
+            string scope = null;
+            EnumWindows(delegate(IntPtr hwnd, IntPtr unused) {
+                uint owner;
+                GetWindowThreadProcessId(hwnd, out owner);
+                if (owner != (uint)pid) return true;
+                EnumPropsExW(hwnd, delegate(IntPtr window, IntPtr name, IntPtr value, IntPtr ignored) {
+                    if ((ulong)name.ToInt64() <= 65535 || value != new IntPtr(1)) return 1;
+                    string property = Marshal.PtrToStringUni(name);
+                    const string prefix = "Redlight.Shell.";
+                    if (!property.StartsWith(prefix + "Redlight.Command.", StringComparison.Ordinal)) return 1;
+                    scope = property.Substring(prefix.Length);
+                    return 0;
+                }, IntPtr.Zero);
+                return scope == null;
+            }, IntPtr.Zero);
+            System.Threading.EventWaitHandle signal;
+            if (scope == null || !System.Threading.EventWaitHandle.TryOpenExisting(@"Local\" + scope + ".ShellExit", out signal))
+                return false;
+            using (signal) { return signal.Set(); }
         }
 
         public static void SetShortcutIdentity(string path, string appId)
@@ -581,7 +698,7 @@ function Set-Integration([string]$Version) {
         Publisher = $publisher
         InstallLocation = $destination
         DisplayIcon = Join-Path $destination 'Redlight.ico'
-        UninstallString = "$uninstallCommand $uninstallArguments -ShowUninstallErrors"
+        UninstallString = "$uninstallCommand -WindowStyle Hidden $uninstallArguments -ShowUninstallErrors"
         QuietUninstallString = "$uninstallCommand -NonInteractive $uninstallArguments"
         URLInfoAbout = 'https://github.com/andrewfitz/redlight'
         InstallDate = (Get-Date -Format 'yyyyMMdd')
@@ -702,6 +819,7 @@ if ($StartAtLogin -and $NoStartAtLogin) { throw 'Choose either -StartAtLogin or 
 if ($AddToPath -and ($Uninstall -or $AutomaticUpdate)) { throw '-AddToPath requires a manual install or upgrade.' }
 $sessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $setupLock = $null
+$setupFailure = $null
 try {
     $setupLock = Enter-OperationLock $localAppData 'Setup'
     if (-not $setupLock) { throw 'Another Redlight setup is running.' }
@@ -861,12 +979,21 @@ try {
     finally { Pop-Location }
 }
 catch {
-    if ($ShowUninstallErrors -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
-        Write-Host $_.Exception.Message -ForegroundColor Red
-        [void](Read-Host 'Press Enter to close setup')
-    }
-    throw
+    $setupFailure = $_
 }
 finally {
     Exit-OperationLock $setupLock
+}
+if ($null -ne $setupFailure) {
+    if ($ShowUninstallErrors -and [Environment]::UserInteractive) {
+        try {
+            Initialize-WindowsIntegration
+            if (![RedlightSetup.WindowsIntegration]::HasRedirectedStream()) {
+                Add-Type -AssemblyName System.Windows.Forms
+                [void][Windows.Forms.MessageBox]::Show($setupFailure.Exception.Message, 'Redlight uninstall',
+                    [Windows.Forms.MessageBoxButtons]::OK, [Windows.Forms.MessageBoxIcon]::Error)
+            }
+        } catch { Write-Warning "Could not show the uninstall error. $($_.Exception.Message)" }
+    }
+    throw $setupFailure
 }
