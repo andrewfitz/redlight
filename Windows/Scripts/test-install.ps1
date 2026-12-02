@@ -68,14 +68,20 @@ function Invoke-StandaloneSetup([bool]$AllowUnsigned, [int]$ExpectedExitCode, [s
     $log = Join-Path $testRoot $LogName
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"")
     if ($AllowUnsigned) { $arguments += '/ALLOWUNSIGNED' }
-    $process = Start-Process -FilePath $SetupExe -ArgumentList $arguments -Wait -PassThru
+    # Setup may restart the tray host. Wait for the wizard itself to exit.
+    $process = Start-Process -FilePath $SetupExe -ArgumentList $arguments -PassThru
+    try {
+        $null = $process.Handle
+        $process.WaitForExit()
+        $exitCode = $process.ExitCode
+    } finally { $process.Dispose() }
     if (-not $AllowUnsigned -and $ExpectedExitCode -eq 0 -and (Test-Path -LiteralPath $log)) {
         $unsignedConsent = (Get-Content -LiteralPath $log -Raw) -like '*Unsigned development builds require explicit consent*'
         Assert-True (-not $unsignedConsent) 'Signed Setup entered the unsigned consent path.'
     }
-    if ($process.ExitCode -ne $ExpectedExitCode) {
+    if ($exitCode -ne $ExpectedExitCode) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Out-Host }
-        throw "Standalone setup returned $($process.ExitCode), expected $ExpectedExitCode."
+        throw "Standalone setup returned $exitCode, expected $ExpectedExitCode."
     }
     return $log
 }
@@ -344,8 +350,14 @@ try {
         $before = Wait-Host $hostExe
         $null = $before.Handle
         $null = Wait-Status $cli
+        $null = Invoke-Cli $cli @('adaptive', 'off')
+        $null = Invoke-Cli $cli @('color', '42')
         $null = Invoke-Cli $cli @('off')
-        & $portableSetup @setupOptions
+        if ($SetupExe) {
+            $null = Invoke-StandaloneSetup $unsigned 0 'setup-reinstall-while-running.log'
+        } else {
+            & $portableSetup @setupOptions
+        }
         Assert-True ($before.HasExited -and $before.ExitCode -eq 0) 'The original host survived upgrade or failed on shutdown.'
         Assert-True ($window.WaitForExit(10000)) 'The shell survived upgrade.'
         Assert-True ((Get-OptionalRegistryValue $runKey) -eq $hostCommand) 'Upgrade lost the login preference.'
@@ -354,7 +366,14 @@ try {
         $null = $after.Handle
         $status = Wait-Status $cli
         Assert-True ($status.running -and -not $status.on) 'The restarted host did not preserve Redlight off.'
+        Assert-True ($status.color.target -eq 42) 'The restarted host lost the saved Manual color.'
         $results.reinstallWhileRunning = $true
+        if ($SetupExe) {
+            $results.standaloneReinstallWhileRunning = $true
+            $results.previousHostPid = $before.Id
+            $results.restartedHostPid = $after.Id
+            $results.restoredManualColor = $status.color.target
+        }
     }
 
     [IO.File]::WriteAllText($unownedFile, 'keep this')

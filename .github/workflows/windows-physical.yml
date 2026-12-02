@@ -198,10 +198,10 @@ jobs:
               osBuild = [int]$os.BuildNumber
               passed = $false
               shortcuts = 'not-run'
-              installer = 'not-requested'
+              installer = if ($env:TEST_INSTALL -eq 'true') { 'not-run' } else { 'not-requested' }
           }
           try {
-              $parameters = @{ ProductZip = $archive.FullName; Backend = $env:BACKEND; EvidenceRoot = $localEvidence }
+              $parameters = @{ ProductZip = $archive.FullName; Backend = $env:BACKEND; EvidenceRoot = $localEvidence; ConfirmSdrDesktop = $true }
               & ./Windows/Scripts/physical/Test-RedlightPhysical.ps1 @parameters *> "$localEvidence/console.txt"
               $productName = [IO.Path]::GetFileNameWithoutExtension($archive.Name)
               $productReport = Get-ChildItem -Path "$localEvidence/*/product.json" -File | Select-Object -First 1
@@ -211,7 +211,18 @@ jobs:
               $summary.shortcuts = 'passed'
               if ($env:TEST_INSTALL -eq 'true') {
                   $summary.installer = 'failed'
-                  & ./Windows/Scripts/test-install.ps1 -Archive $archive.FullName -EvidencePath "$localEvidence/installer.json" *> "$localEvidence/installer-console.txt"
+                  $setup = Get-Item -LiteralPath (Join-Path $archive.DirectoryName ($archive.BaseName + '-setup-unsigned.exe'))
+                  $hash = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash
+                  $sidecar = (Get-Content -LiteralPath ($setup.FullName + '.sha256') -Raw).TrimEnd()
+                  if ($sidecar -ine "$hash  $($setup.Name)") { throw 'Setup checksum or file name differs from its sidecar.' }
+                  $summary.setupFile = $setup.Name
+                  $summary.setupSha256 = $hash
+                  $receipt = Join-Path $localEvidence 'installer.json'
+                  & ./Windows/Scripts/test-install.ps1 -Archive $archive.FullName -SetupExe $setup.FullName -EvidencePath $receipt *> "$localEvidence/installer-console.txt"
+                  $installed = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+                  if (!$installed.passed -or !$installed.standaloneInstall -or !$installed.standaloneReinstallWhileRunning -or !$installed.uninstall) {
+                      throw 'Missing evidence for standalone installation, running-host replacement or registered uninstall.'
+                  }
                   $summary.installer = 'passed'
               }
               $summary.passed = $true
