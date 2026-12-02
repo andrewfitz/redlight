@@ -221,7 +221,7 @@ function Get-RedlightIcon {
     Find-TrayButton '\|Redlight(?:\b|$)'
 }
 
-function Open-FromTray {
+function Show-RedlightIcon {
     $icon = Get-RedlightIcon
     if (!$icon) {
         $overflowPattern = '^SystemTray(?:\.Overflow|Overflow)|HiddenIcons|\|Show hidden icons$'
@@ -240,6 +240,23 @@ function Open-FromTray {
             Get-RedlightIcon
         } { param($button) $null -ne $button }
     }
+    return $icon
+}
+
+function Wait-PeekCaption([bool]$Showing, [switch]$AppPaused) {
+    $null = Wait-For "Explorer Peek indicator showing=$Showing appPaused=$AppPaused" {
+        $lease = Invoke-Redlight @('peek', 'renew')
+        $icon = Get-RedlightIcon
+        [pscustomobject]@{ Held = $lease.peeking; Caption = $icon.name }
+    } {
+        param($observed)
+        $observed.Held -and $observed.Caption -and (($observed.Caption -match '^Redlight \u2014 Peeking\b') -eq $Showing) -and
+            (!$AppPaused -or $observed.Caption -match ': pause$')
+    }
+}
+
+function Open-FromTray {
+    $icon = Show-RedlightIcon
     $script:trayOpenedFromOverflow = !$icon.docked
     Click-TrayButton $icon
     $script:trayAnchor = $icon.bounds
@@ -1621,7 +1638,23 @@ try {
             param($pixel) ($pixel -join ',') -eq ($results.capture.baseline -join ',')
         }
     }
-    $null = Invoke-Redlight @('apps', 'remove', $runnerPath)
+    $null = Show-RedlightIcon
+    $null = Invoke-Redlight @('peek', 'on')
+    try {
+        Wait-PeekCaption $false -AppPaused
+        $null = Invoke-Redlight @('apps', 'remove', $runnerPath)
+        Wait-PeekCaption $true
+        $null = Invoke-Redlight @('pause', '1')
+        $null = Invoke-Redlight @('peek', 'on')
+        Wait-PeekCaption $false
+        $null = Invoke-Redlight @('resume')
+        Wait-PeekCaption $true
+    } finally {
+        $null = Invoke-Redlight @('peek', 'off')
+    }
+    $window = Open-FromTray
+    Press-TrayEscape $window
+    $results.peekTrayPausePrecedence = $true
 
     $null = Invoke-Redlight @('display', [string]$display.number, 'off')
     $disabled = Invoke-Redlight @('display', 'list')
@@ -1802,10 +1835,10 @@ try {
     }
     $null = Invoke-Redlight @('peek', 'on')
     try {
-        $null = Wait-For 'Peek changes the focused Pause button in place' {
+        $null = Wait-For 'The focused Pause button keeps its ordinary status during Peek' {
             $null = Invoke-Redlight @('peek', 'renew')
             $resume.Current
-        } { param($info) $info.ItemStatus -eq 'Peeking' -and $info.HasKeyboardFocus }
+        } { param($info) $info.Name -eq 'Pause Redlight for 30 minutes' -and !$info.ItemStatus -and $info.HasKeyboardFocus }
     } finally {
         $null = Invoke-Redlight @('peek', 'off')
     }

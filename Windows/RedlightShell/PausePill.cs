@@ -28,7 +28,6 @@ internal sealed class PausePill : Grid
     private Storyboard? resizing;
     private DateTimeOffset? end;
     private long shownMinutes;
-    private bool looking;
     private bool visible;
     private bool started;
     private double targetWidth = IdleWidth;
@@ -95,14 +94,12 @@ internal sealed class PausePill : Grid
         }
     }
 
-    public void Update(DateTimeOffset? pausedUntil, bool peeking)
+    public void Update(DateTimeOffset? pausedUntil)
     {
         bool wasPaused = Paused;
-        bool wasLooking = looking;
         bool endChanged = end != pausedUntil;
         end = pausedUntil;
-        looking = peeking && !Paused;
-        if (started && !endChanged && wasLooking == looking)
+        if (started && !endChanged)
             return;
 
         bool motion = started && visible && IsLoaded && system.AnimationsEnabled;
@@ -127,7 +124,7 @@ internal sealed class PausePill : Grid
             clock.Stop();
             StopRoll();
             Resize(IdleWidth, motion && wasPaused);
-            AutomationProperties.SetItemStatus(main, looking ? "Peeking" : "");
+            AutomationProperties.SetItemStatus(main, "");
             ToolTipService.SetToolTip(main, "Pause Redlight for 30 minutes");
         }
     }

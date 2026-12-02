@@ -59,9 +59,7 @@ public sealed partial class ProductEngine
 
     public bool IsFading { get { lock (gate) return Fading; } }
 
-    public bool IsPeeking { get { lock (gate) return Peeking; } }
-
-    public (bool ShowsTint, bool Inverted, int TargetColor, string StatusLine) TrayStatus()
+    public (bool ShowsTint, bool Inverted, int TargetColor, string StatusLine, bool PeekShowing) TrayStatus()
     {
         lock (gate)
         {
@@ -71,7 +69,7 @@ public sealed partial class ProductEngine
             // fade, so reading the tray cannot consume an unapplied final frame.
             return (Array.Exists(lastApplied, static effect => effect.Enabled),
                 Array.Exists(lastApplied, static effect => effect.Inverted), Whole(GetLevels(rule).Target.Color),
-                StatusLine(active is null ? null : foreground?.Name, active));
+                StatusLine(active is null ? null : foreground?.Name, active), Peeking && !Paused && active?.Kind != "pause");
         }
     }
 

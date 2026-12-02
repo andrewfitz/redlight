@@ -305,9 +305,9 @@ internal sealed partial class DesktopHost : IDisposable
 
     private void PublishTray()
     {
-        var (showsTint, inverted, targetColor, statusLine) = engine.TrayStatus();
+        var (showsTint, inverted, targetColor, statusLine, peekShowing) = engine.TrayStatus();
         var trayStatus = (Level: TrayGlyph.Level(showsTint, inverted, targetColor), StatusLine: statusLine,
-            Peeking: engine.IsPeeking);
+            Peeking: peekShowing);
         if (lastTrayStatus != trayStatus)
         {
             services.UpdateTray(trayStatus.Level, trayStatus.StatusLine, trayStatus.Peeking);

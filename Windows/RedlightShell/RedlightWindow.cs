@@ -604,7 +604,6 @@ internal sealed partial class RedlightWindow : Window
         var inAuto = Bool(status, "adaptive");
         var previousMode = paintedMode;
         paintedMode = connected ? inAuto : null;
-        var peeking = Bool(status, "peeking");
         var paused = Paused;
         var appTarget = AppRuleTarget();
         var editingRule = editingGlobalLevels ? null : appTarget;
@@ -630,7 +629,7 @@ internal sealed partial class RedlightWindow : Window
         pauseOptions.IsEnabled = connected && on && !paused;
         if (!pauseOptions.IsEnabled && pauseLengths.Visibility == Visibility.Visible)
             SetPauseLengthsExpanded(false);
-        pausePill.Update(paused ? Timestamp(status, "pausedUntil") : null, peeking);
+        pausePill.Update(paused ? Timestamp(status, "pausedUntil") : null);
         if (focusPause && popupVisible && settings is null)
             pause.Focus(FocusState.Programmatic);
         appearance.IsEnabled = connected;

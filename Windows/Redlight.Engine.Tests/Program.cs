@@ -341,7 +341,16 @@ static void RulesAndPause(string path)
             "After an app Pause completes, only inversion must remain in the tray state.");
         engine.SetForegroundApp(null);
         var peek = Send(engine, """{"command":"peek","value":"on"}""");
-        Check(peek.Peeking && peek.On, "Peek must preserve master status.");
+        Check(peek.Peeking && peek.On && engine.TrayStatus().PeekShowing, "Peek must preserve master status and show tray eyes.");
+        engine.SetForegroundApp(new("notepad.exe", "Notepad"));
+        Check(engine.Snapshot().Peeking && !engine.TrayStatus().PeekShowing, "App Pause must hide tray eyes during a held Peek.");
+        engine.SetForegroundApp(null);
+        Check(engine.TrayStatus().PeekShowing, "Leaving app Pause must restore eyes during a held Peek.");
+        Send(engine, """{"command":"pauseFor","value":2}""");
+        Send(engine, """{"command":"peek","value":"on"}""");
+        Check(engine.Snapshot().Peeking && !engine.TrayStatus().PeekShowing, "Timed pause must hide tray eyes during a held Peek.");
+        Send(engine, """{"command":"pause","value":"off"}""");
+        Check(engine.TrayStatus().PeekShowing, "Resuming must restore eyes during a held Peek.");
         Send(engine, """{"command":"peek","value":"on","source":"shortcut"}""");
         Send(engine, """{"command":"peek","value":"off"}""");
         Check(engine.Snapshot().Peeking, "Releasing the CLI lease should not clear a shortcut lease.");
