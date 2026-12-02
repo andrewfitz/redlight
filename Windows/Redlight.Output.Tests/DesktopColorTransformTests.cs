@@ -131,8 +131,51 @@ internal static class DesktopColorTransformTests
         Check(preflight.Error == "Topology changed" && changing.Writes == 0 && !changing.HasLock,
             "A topology change between preflight and apply blocks the write");
 
+        var afterWrite = new FakeNative { ChangedAfterWrite = "Clone target changed during apply" };
+        using var raced = new DesktopColorTransform(afterWrite);
+        raced.Apply([Effect(first, 0)], [first]);
+        Check(!raced.IsActive && !raced.HasPendingRestore && afterWrite.Writes == 2 &&
+            afterWrite.Current.SequenceEqual(identity), "A post-write topology change rolls back the verified transform");
+
+        CheckCloneKeys();
         CheckRecovery(first, second, identity, inverse, gray);
         Console.WriteLine("Desktop color transform tests passed.");
+    }
+
+    private static void CheckCloneKeys()
+    {
+        var source = new DisplayConfiguration.Luid(1, 2);
+        var modes = new[] { new DisplayConfiguration.Mode(), new DisplayConfiguration.Mode { Type = 1, Id = 4, Adapter = source } };
+        var sourcePath = new DisplayConfiguration.SourcePath { Adapter = source, Id = 4, ModeIndex = 1 };
+        Check(DisplayConfiguration.HasSourceMode(modes, sourcePath, 0) &&
+            !DisplayConfiguration.HasSourceMode(modes, sourcePath, 8) &&
+            DisplayConfiguration.HasSourceMode(modes, sourcePath with { ModeIndex = (1u << 16) | 7 }, 8),
+            "Virtual source modes must resolve the high index and never treat the clone group ID as a mode index");
+        var a = new DisplayConfiguration.Output("Path#A", "", DisplayConfiguration.ColorMode.Sdr, false, source, 4, source, 10);
+        var b = a with { MonitorPath = "Path#B", TargetId = 11 };
+        var key = DisplayConfiguration.MatrixKey([a, b], ["PATH#b", "path#a"]);
+        Check(key?.StartsWith("windows:clone:", StringComparison.Ordinal) == true &&
+            key == DisplayConfiguration.MatrixKey([b, a]), "Clone membership is physical, case- and order-insensitive");
+        Check(key != DisplayConfiguration.MatrixKey([a, b with { MonitorPath = "Path#C" }]) &&
+            key != DisplayConfiguration.MatrixKey([a with { SourceId = 5 }, b with { SourceId = 5 }]),
+            "Replacing a clone member or moving its source invalidates its recovery identity");
+        Check(DisplayConfiguration.MatrixKey([a], []) == "windows:monitor:PATH#A" &&
+            DisplayConfiguration.MatrixKey([a], [""]) == "windows:monitor:PATH#A" &&
+            DisplayConfiguration.MatrixKey([a], ["Path#C"]) == null &&
+            DisplayConfiguration.MatrixKey([a], ["path#a"]) == "windows:monitor:PATH#A",
+            "Independent displays keep their v1 journal keys");
+        Check(DisplayConfiguration.MatrixKey([a, b], ["Path#A"]) == null &&
+            DisplayConfiguration.MatrixKey([a, b], ["Path#A", "Path#C"]) == null &&
+            DisplayConfiguration.MatrixKey([a, a]) == null &&
+            DisplayConfiguration.MatrixKey([a, b with { Mode = DisplayConfiguration.ColorMode.Hdr }]) == null &&
+            DisplayConfiguration.MatrixKey([a, b with { Mode = DisplayConfiguration.ColorMode.Unknown }]) == null,
+            "GDI disagreement, duplicate targets, HDR and unknown modes cannot authorize a clone matrix");
+
+        using var matrix = new DesktopColorTransform(new FakeNative());
+        matrix.Apply([Effect(key!, 40)], [key!]);
+        Check(matrix.IsActive, "One logical effect covers the verified uniform SDR clone");
+        matrix.Apply([Effect(key!, 40), Effect("extended", 40, enabled: false)], [key!, "extended"]);
+        Check(!matrix.IsActive, "A neutral extended display prevents a global clone effect");
     }
 
     private static void CheckRecovery(string first, string second, float[] identity, float[] inverse, float[] gray)
@@ -221,6 +264,8 @@ internal static class DesktopColorTransformTests
         public string? Stamp { get; init; }
         public string? Blocked { get; set; }
         public Func<int, string?>? OnPreflight { get; init; }
+        public string? ChangedAfterWrite { get; init; }
+        public string? TopologyError(IReadOnlyCollection<string> activeOutputKeys) => ChangedAfterWrite;
         public bool FailWrite { get; set; }
         public bool LoseReadbackAfterWrite { get; set; }
         public bool CanRead { get; set; } = true;

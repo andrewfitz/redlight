@@ -72,7 +72,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private DisplayEffect[] desired = [];
     private DisplayEffect[]? applied;
     private Screen[] screens = [];
-    private string[] displayKeys = [];
+    private string[] matrixKeys = [];
     private IReadOnlyList<DisplayDescriptor> displays = Array.Empty<DisplayDescriptor>();
     private IReadOnlyList<DisplayOutputReport> reports = Array.Empty<DisplayOutputReport>();
     private nint instance, watcher;
@@ -84,7 +84,8 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private string? cleanupError;
 
     private sealed record Screen(DisplayDescriptor Descriptor, string Source, Rect Bounds, bool Mirrored,
-        DisplayConfiguration.Output? Target, DisplayConfiguration.ColorMode Mode, int ConfiguredTargetCount, bool Overlapping = false,
+        DisplayConfiguration.Output? Target, DisplayConfiguration.ColorMode Mode, int ConfiguredTargetCount, string? MatrixKey, string? ConfiguredCloneKey,
+        bool Overlapping = false,
         uint SdrWhiteLevel = 0)
     {
         internal bool Sdr => Mode == DisplayConfiguration.ColorMode.Sdr;
@@ -171,7 +172,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         {
             gamma?.ClearRejections();
             if (preferSdrGamma && matrix?.IsActive == true)
-                matrix.Apply([], displayKeys);
+                matrix.Apply([], matrixKeys);
         }
         this.preferSdrGamma = preferSdrGamma;
         Volatile.Write(ref this.allowDesktopColorTransform, allowDesktopColorTransform);
@@ -493,6 +494,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                 case WmDeviceChange when wParam == 7: // DBT_DEVNODES_CHANGED
                 case WmDisplayChange:
                 case WmDwmCompositionChanged:
+                    if ((message == WmDisplayChange || message == WmDeviceChange) && matrix?.IsActive == true &&
+                        matrixNative!.TopologyError(matrixKeys) is not null)
+                        matrix.Apply([], matrixKeys);
                     gamma?.ClearRejections();
                     compositor?.ClearRetryState();
                     if (gpuTint?.IsValid() == false)
@@ -736,7 +740,8 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             var targets = configured.GetValueOrDefault(screen.Source);
             var target = screen.Mirrored || targets is not [var unique] ? null : unique;
             if (screen.ConfiguredTargetCount != (targets?.Count ?? 0) ||
-                screen.Target != target || screen.Mode != DisplayConfiguration.SourceColorMode(targets))
+                screen.Target != target || screen.Mode != DisplayConfiguration.SourceColorMode(targets) ||
+                targets is { Count: > 1 } && screen.ConfiguredCloneKey != DisplayConfiguration.MatrixKey(targets))
                 return true;
             if (target is not { Mode: DisplayConfiguration.ColorMode.Hdr, InternalPanel: not null } || screen.Mirrored || screen.Overlapping)
                 return false;
@@ -815,7 +820,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
 
         bool inventoryChanged = !discovered.SequenceEqual(screens);
         Volatile.Write(ref matrixAvailable,
-            matrix?.Available == true && discovered.Length != 0 && discovered.All(screen => screen.Sdr && !screen.Mirrored && !screen.Overlapping));
+            matrix?.Available == true && discovered.Length != 0 && discovered.All(screen => screen.MatrixKey is not null && !screen.Overlapping));
         compositorAccessibilityInactive = CompositorAllowed && matrixNative?.WindowedAccessibilityInactive() == true;
         if (inventoryChanged)
         {
@@ -839,7 +844,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         RefreshHdrAvailability();
         if (inventoryChanged)
         {
-            displayKeys = screens.Select(screen => screen.Descriptor.Key).ToArray();
+            matrixKeys = screens.Select(screen => screen.MatrixKey).OfType<string>().ToArray();
             Volatile.Write(ref displays, Array.AsReadOnly(screens.Select(screen => screen.Descriptor).ToArray()));
         }
         Reconcile(throwOnError: false);
@@ -903,7 +908,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
                 InternalPanel = target?.InternalPanel
             };
             output.Add(new Screen(descriptor, info.Source, info.Bounds, mirrored, target,
-                DisplayConfiguration.SourceColorMode(targets), targets?.Count ?? 0));
+                DisplayConfiguration.SourceColorMode(targets), targets?.Count ?? 0,
+                DisplayConfiguration.MatrixKey(targets, active.Select(device => device.Interface).ToArray()),
+                targets is { Count: > 1 } ? DisplayConfiguration.MatrixKey(targets) : null));
             return 1;
         };
 
@@ -1104,10 +1111,11 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             effects.TryAdd(effect.Key, effect);
         bool wantsMatrix = MatrixAllowed && matrixAvailable &&
             effective.Any(effect => !ColorTransformDemand.For(effect).IsNeutral);
-        bool allSdr = screens.All(screen => screen.Sdr && !screen.Mirrored && !screen.Overlapping);
+        bool allSdr = screens.All(screen => screen.MatrixKey is not null && !screen.Overlapping);
         bool matrixUniform = wantsMatrix && allSdr && screens.Length == effective.Length &&
+            screens.All(screen => effects.ContainsKey(screen.Descriptor.Key)) &&
             effective.Select(ColorTransformDemand.For).Distinct().Count() == 1;
-        var activeDisplayKeys = displayKeys;
+        var activeDisplayKeys = matrixKeys;
         bool recoveredMatrix = !desktopAvailable || suspended || matrix!.Recover(activeDisplayKeys);
         long now = Environment.TickCount64;
         HashSet<string>? demandedHdrPaths = null, hdrTargets = null;
@@ -1176,13 +1184,18 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
 
         // Restore the previous backend before another global/native path can take ownership.
         if (recoveredMatrix && useMatrix && gammaRestoreErrors.Count == 0 && hdrRestoreErrors.Count == 0)
-            matrix!.Apply(effective, activeDisplayKeys);
+        {
+            var matrixEffects = screens.Any(screen => screen.Mirrored)
+                ? screens.Select(screen => effects[screen.Descriptor.Key] with { Key = screen.MatrixKey! }).ToArray()
+                : effective;
+            matrix!.Apply(matrixEffects, activeDisplayKeys);
+        }
         else if (matrix!.HasPendingRestore)
             matrix.Apply([], activeDisplayKeys);
         bool matrixActive = matrix.IsActive;
         bool matrixRestorePending = !recoveredMatrix || (matrix.HasPendingRestore && !matrixActive);
         string? matrixError = !recoveredMatrix ? matrix.Error : wantsMatrix && !allSdr
-            ? "The desktop-wide transform requires independent SDR targets."
+            ? "The desktop-wide transform requires verified SDR targets."
             : wantsMatrix && !matrixUniform
                 ? "The desktop-wide transform requires matching settings on every active display."
                 : matrixUniform && (gammaRestoreErrors.Count != 0 || hdrRestoreErrors.Count != 0)

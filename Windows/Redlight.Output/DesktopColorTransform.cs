@@ -27,6 +27,7 @@ internal interface IDesktopColorTransformNative : IDisposable
     uint? LocalSession();
     string? SessionIdentity() => null;
     string? BlockReason(uint session, IReadOnlyCollection<string> activeOutputKeys);
+    string? TopologyError(IReadOnlyCollection<string> activeOutputKeys);
     bool HasExclusiveAccess();
     void ReleaseExclusiveAccess();
     float[]? Read();
@@ -261,6 +262,8 @@ internal sealed class DesktopColorTransform(IDesktopColorTransformNative native,
             ownerSession = session;
             if (!SaveRecovery(requested))
                 Restore(Error);
+            else if (native.TopologyError(activeOutputKeys) is { } changed)
+                Restore(changed);
             return;
         }
         Restore("Windows did not confirm the desktop-wide color transform.");

@@ -72,11 +72,10 @@ internal static unsafe partial class DisplayConfiguration
         foreach (var path in configuration.Paths)
         {
             var source = new SourceName { Header = new(1, (uint)sizeof(SourceName), path.Source.Adapter, path.Source.Id) };
-            if (DisplayConfigGetDeviceInfo(&source.Header) != 0 || source.Name[0] == '\0')
-                continue;
+            if (DisplayConfigGetDeviceInfo(&source.Header) != 0 || ReadName(source.Name, 32) is not { } sourceName)
+                return null;
 
             var target = new TargetName { Header = new(2, (uint)sizeof(TargetName), path.Target.Adapter, path.Target.Id) };
-            string sourceName = new(source.Name);
             bool knownTarget = DisplayConfigGetDeviceInfo(&target.Header) == 0;
             var mode = path.Target.Available != 0 ? ReadColorMode(path.Target) : ColorMode.Unknown;
             if (!outputs.TryGetValue(sourceName, out var targets))
@@ -84,12 +83,63 @@ internal static unsafe partial class DisplayConfiguration
                 targets = [];
                 outputs.Add(sourceName, targets);
             }
-            targets.Add(new(knownTarget ? new string(target.MonitorPath) : "",
-                knownTarget ? new string(target.Friendly) : "", mode,
+            targets.Add(new(knownTarget ? ReadName(target.MonitorPath, 128) ?? "" : "",
+                knownTarget ? ReadName(target.Friendly, 64) ?? "" : "", mode,
                 path.Target.Available != 0 ? InternalPanel(path.Target.Technology) : null,
                 path.Source.Adapter, path.Source.Id, path.Target.Adapter, path.Target.Id));
         }
         return outputs;
+    }
+
+    internal static bool HasSourceMode(Mode[] modes, SourcePath source, uint flags)
+    {
+        uint index = (flags & 8 /* DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE */) != 0
+            ? source.ModeIndex >> 16 : source.ModeIndex;
+        return index < modes.Length && modes[index].Type == 1 && modes[index].Adapter == source.Adapter &&
+            modes[index].Id == source.Id;
+    }
+
+    internal static string? ReadName(char* buffer, int capacity)
+    {
+        var chars = new ReadOnlySpan<char>(buffer, capacity);
+        int end = chars.IndexOf('\0');
+        return end > 0 ? new string(chars[..end]) : null;
+    }
+
+    // Matrix identities describe physical coverage, independently of the UI's logical source key.
+    // Singleton keys retain the v1 journal format. A clone binds the source and every physical member.
+    internal static string? MatrixKey(IReadOnlyList<Output>? targets, IReadOnlyCollection<string>? gdiPaths = null)
+    {
+        if (targets is not { Count: > 0 } || targets.Count > 32)
+            return null;
+        var first = targets[0];
+        if (targets.Count == 1)
+        {
+            // Some drivers supply no monitor interface through legacy GDI. Preserve the
+            // independently confirmed CCD singleton unless GDI reports a contradictory path.
+            if (first.Mode != ColorMode.Sdr || string.IsNullOrWhiteSpace(first.MonitorPath) || gdiPaths?.Count > 1)
+                return null;
+            if (gdiPaths is { Count: 1 } && gdiPaths.First() is { Length: > 0 } path &&
+                !path.Equals(first.MonitorPath, StringComparison.OrdinalIgnoreCase))
+                return null;
+            return "windows:monitor:" + first.MonitorPath.ToUpperInvariant();
+        }
+
+        var paths = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var targetIds = new HashSet<(Luid, uint)>();
+        foreach (var target in targets)
+        {
+            if (target.Mode != ColorMode.Sdr || target.SourceAdapter != first.SourceAdapter ||
+                target.SourceId != first.SourceId || string.IsNullOrWhiteSpace(target.MonitorPath) ||
+                !paths.Add(target.MonitorPath.ToUpperInvariant()) || !targetIds.Add((target.TargetAdapter, target.TargetId)))
+                return null;
+        }
+        if (gdiPaths is not null && (paths.Count != gdiPaths.Count || !paths.SetEquals(gdiPaths)))
+            return null;
+
+        var membership = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(paths);
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(membership));
+        return $"windows:clone:{first.SourceAdapter.High:X8}{first.SourceAdapter.Low:X8}:{first.SourceId:X8}:{hash}";
     }
 
     internal static ColorMode ReadColorMode(TargetPath target)
