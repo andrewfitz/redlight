@@ -243,16 +243,89 @@ function Show-RedlightIcon {
     return $icon
 }
 
-function Wait-PeekCaption([bool]$Showing, [switch]$AppPaused) {
-    $null = Wait-For "Explorer Peek indicator showing=$Showing appPaused=$AppPaused" {
-        $lease = Invoke-Redlight @('peek', 'renew')
+# Exercise the same persistent CLI transport as a held Stream Deck key. The renewal
+# loop must keep running while Explorer, UIA, or a one-shot CLI process is busy.
+function Start-PeekHold {
+    $signal = [hashtable]::Synchronized(@{ Ready = $false; Stop = $false; Error = $null })
+    $worker = [PowerShell]::Create()
+    $null = $worker.AddScript({
+        param($cliPath, $state, $timeout)
+        $ErrorActionPreference = 'Stop'
+        function Send-Peek($action) {
+            $process.StandardInput.WriteLine('["peek","' + $action + '"]')
+            $reply = $process.StandardOutput.ReadLineAsync()
+            if (!$reply.Wait(1000 * $timeout)) { throw "Persistent CLI timed out on peek $action." }
+            $value = ConvertFrom-Json -InputObject $reply.Result
+            if (!$value.status.running -or [bool]$value.status.peeking -ne ($action -ne 'off')) {
+                throw "Peek $action lost the lease or disconnected."
+            }
+        }
+        $process = $null
+        try {
+            $info = [Diagnostics.ProcessStartInfo]::new($cliPath, '--stdio')
+            $info.UseShellExecute = $false
+            $info.CreateNoWindow = $true
+            $info.RedirectStandardInput = $true
+            $info.RedirectStandardOutput = $true
+            $process = [Diagnostics.Process]::Start($info)
+            $process.StandardInput.AutoFlush = $true
+            Send-Peek 'on'
+            $state.Ready = $true
+            while (!$state.Stop) {
+                Start-Sleep -Milliseconds 250
+                if (!$state.Stop) { Send-Peek 'renew' }
+            }
+            Send-Peek 'off'
+        } catch {
+            $state.Error = $_.Exception.Message
+        } finally {
+            if ($process) {
+                $process.StandardInput.Close()
+                if (!$process.WaitForExit(2000)) { $process.Kill() }
+                $process.Dispose()
+            }
+        }
+    }).AddArgument($cli).AddArgument($signal).AddArgument($TimeoutSeconds)
+    $hold = @{ Worker = $worker; State = $signal; Run = $worker.BeginInvoke() }
+    try {
+        $null = Wait-For 'Persistent CLI acquired Peek' {
+            if ($signal.Error) { throw $signal.Error }
+            $signal.Ready
+        } { param($ready) $ready }
+        return $hold
+    } catch {
+        Stop-PeekHold $hold
+        throw
+    }
+}
+
+function Stop-PeekHold($Hold) {
+    $Hold.State.Stop = $true
+    try {
+        $null = $Hold.Worker.EndInvoke($Hold.Run)
+        if ($Hold.State.Error) { throw $Hold.State.Error }
+    } finally {
+        $Hold.Worker.Dispose()
+    }
+}
+
+function Wait-PeekCaption($Hold, [ValidateSet('Active','TimedPause','AppPause')]$Mode) {
+    $prefix = '^(?:Redlight )?Redlight \u2014 '
+    $pattern = switch ($Mode) {
+        Active { $prefix + 'Peeking$' }
+        TimedPause { $prefix + 'Inactive$' }
+        AppPause { $prefix + 'Inactive \u00b7 .+: pause$' }
+    }
+    $observed = Wait-For "Explorer Peek caption during $Mode" {
+        if ($Hold.State.Error) { throw $Hold.State.Error }
+        $status = Invoke-Redlight @('status')
         $icon = Get-RedlightIcon
-        [pscustomobject]@{ Held = $lease.peeking; Caption = $icon.name }
+        [pscustomobject]@{ Held = $status.peeking; Timed = [bool]$status.pausedUntil; Caption = $icon.name }
     } {
         param($observed)
-        $observed.Held -and $observed.Caption -and (($observed.Caption -match '^Redlight \u2014 Peeking\b') -eq $Showing) -and
-            (!$AppPaused -or $observed.Caption -match ': pause$')
+        $observed.Held -and $observed.Timed -eq ($Mode -eq 'TimedPause') -and $observed.Caption -match $pattern
     }
+    return $observed.Caption
 }
 
 function Open-FromTray {
@@ -1639,19 +1712,27 @@ try {
         }
     }
     $null = Show-RedlightIcon
-    $null = Invoke-Redlight @('peek', 'on')
+    $results.peekCaptions = [ordered]@{}
+    $hold = Start-PeekHold
     try {
-        Wait-PeekCaption $false -AppPaused
+        $results.peekCaptions.appPaused = Wait-PeekCaption $hold AppPause
         $null = Invoke-Redlight @('apps', 'remove', $runnerPath)
-        Wait-PeekCaption $true
-        $null = Invoke-Redlight @('pause', '1')
-        $null = Invoke-Redlight @('peek', 'on')
-        Wait-PeekCaption $false
+        $results.peekCaptions.appResumed = Wait-PeekCaption $hold Active
+    } finally { Stop-PeekHold $hold }
+    $null = Invoke-Redlight @('pause', '5')
+    $hold = Start-PeekHold
+    try {
+        $results.peekCaptions.timedPaused = Wait-PeekCaption $hold TimedPause
+        $window = Open-FromTray
+        $resume = Wait-Control $window 'Pause'
+        $null = Wait-For 'Timed pause retains its accessible countdown during Peek' { $resume.Current } {
+            param($info) $info.Name -eq 'Resume Redlight' -and $info.ItemStatus -match '^Paused, .+ left$'
+        }
+        Press-TrayEscape $window
+        $null = Show-RedlightIcon
         $null = Invoke-Redlight @('resume')
-        Wait-PeekCaption $true
-    } finally {
-        $null = Invoke-Redlight @('peek', 'off')
-    }
+        $results.peekCaptions.timedResumed = Wait-PeekCaption $hold Active
+    } finally { Stop-PeekHold $hold }
     $window = Open-FromTray
     Press-TrayEscape $window
     $results.peekTrayPausePrecedence = $true
@@ -1833,15 +1914,13 @@ try {
     $null = Wait-For 'The same focused Resume button returns to Pause' { $resume.Current } {
         param($info) $info.Name -eq 'Pause Redlight for 30 minutes' -and $info.HasKeyboardFocus
     }
-    $null = Invoke-Redlight @('peek', 'on')
+    $hold = Start-PeekHold
     try {
         $null = Wait-For 'The focused Pause button keeps its ordinary status during Peek' {
-            $null = Invoke-Redlight @('peek', 'renew')
+            if ($hold.State.Error) { throw $hold.State.Error }
             $resume.Current
         } { param($info) $info.Name -eq 'Pause Redlight for 30 minutes' -and !$info.ItemStatus -and $info.HasKeyboardFocus }
-    } finally {
-        $null = Invoke-Redlight @('peek', 'off')
-    }
+    } finally { Stop-PeekHold $hold }
     $null = Wait-For 'Releasing Peek preserves Pause keyboard focus' { $resume.Current } {
         param($info) !$info.ItemStatus -and $info.HasKeyboardFocus
     }
