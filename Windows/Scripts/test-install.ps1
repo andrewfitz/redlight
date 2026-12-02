@@ -51,6 +51,7 @@ if ($packageName -notmatch '^Redlight-(\d+\.\d+\.\d+)-win-(arm64|x64)$') {
     throw 'Pass a ZIP produced by package-redlight.ps1.'
 }
 $version = $Matches[1]
+$architecture = $Matches[2]
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) ("Redlight.InstallTest." + [Guid]::NewGuid().ToString('N'))
 $previousProfile = $env:REDLIGHT_PROFILE_DIR
 $ownsInstallation = $false
@@ -306,22 +307,31 @@ try {
     Assert-True $acquired 'Another Redlight installer test is running.'
     Assert-CleanInstallerTestState
     if ($ManualPhysical) {
-        Assert-True (!$Headless -and $SetupExe -and $packageName -clike '*-win-x64' -and $env:SESSIONNAME -notlike 'RDP-*') `
-            'Manual physical Setup checks require the x64 archive and Setup in an unlocked local desktop session.'
+        Assert-True (!$Headless -and $SetupExe -and $env:SESSIONNAME -notlike 'RDP-*') `
+            'Manual physical Setup checks require an archive and its matching Setup in an unlocked local desktop session.'
         $windowsIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
         try {
             $principal = [Security.Principal.WindowsPrincipal]::new($windowsIdentity)
             Assert-True (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'Run from an unelevated disposable standard account.'
         } finally { $windowsIdentity.Dispose() }
+        $helpers = Join-Path $PSScriptRoot 'InstalledObservation.ps1'
+        if (!(Test-Path -LiteralPath $helpers -PathType Leaf)) {
+            $helpers = Join-Path $PSScriptRoot 'physical/InstalledObservation.ps1'
+        }
+        . $helpers
+        $platform = Get-RedlightPhysicalArchitecture $architecture
         $processors = @(Get-CimInstance Win32_Processor)
         $os = Get-CimInstance Win32_OperatingSystem
-        Assert-True ($processors.Count -gt 0 -and !@($processors | Where-Object Architecture -ne 9).Count -and
-            $os.ProductType -eq 1 -and [int]$os.BuildNumber -ge 26100) 'Use a native AMD64 PC running Windows 11 24H2 or newer.'
+        Assert-True ($processors.Count -gt 0 -and !@($processors | Where-Object Architecture -ne $platform.processor).Count -and
+            $os.ProductType -eq 1 -and [int]$os.BuildNumber -ge 26100) "Use a native $($platform.name) PC running Windows 11 24H2 or newer to match the ZIP."
+        Assert-RedlightNativePowerShell $platform (Join-Path $PSScriptRoot 'ProductSwatch.cs')
         Assert-ManualPhysicalState
         $SetupExe = (Resolve-Path -LiteralPath $SetupExe).Path
         $setupName = [IO.Path]::GetFileName($SetupExe)
         Assert-True ($setupName -cin @("$packageName-setup.exe", "$packageName-setup-unsigned.exe")) 'Setup must be the matching standalone installer for this ZIP.'
         $results.archiveSha256 = Get-VerifiedPhysicalFile $archivePath
+        Assert-RedlightNativePayload $archivePath $packageName $platform.machine
+        $results.architecture = $platform.name
         $results.setupFile = $setupName
         $results.setupSha256 = Get-VerifiedPhysicalFile $SetupExe
         Assert-PhysicalSetupPayload $archivePath $SetupExe $results.archiveSha256

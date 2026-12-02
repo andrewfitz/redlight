@@ -1,4 +1,4 @@
-"""Package the physical AMD64 test with an already-published Redlight ZIP."""
+"""Package the physical Windows test with an already-published Redlight ZIP."""
 
 import argparse
 import hashlib
@@ -24,8 +24,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="External artifacts directory")
     args = parser.parse_args()
     product = args.product_zip
-    if not re.fullmatch(r"Redlight-[a-zA-Z0-9.+-]+-win-x64\.zip", product.name):
-        parser.error("--product-zip must name a published Redlight x64 product ZIP")
+    if not re.fullmatch(r"Redlight-[a-zA-Z0-9.+-]+-win-(?:arm64|x64)\.zip", product.name):
+        parser.error("--product-zip must name a published Redlight ARM64 or x64 product ZIP")
 
     sidecar = product.with_name(f"{product.name}.sha256")
     if sidecar.read_text(encoding="utf-8-sig").strip().split(maxsplit=1) != [sha256(product), product.name]:

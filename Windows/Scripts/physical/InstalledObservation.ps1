@@ -1,3 +1,65 @@
+function Get-RedlightPhysicalArchitecture([string]$Name) {
+    switch ($Name) {
+        'arm64' { @{ name = 'ARM64'; processor = 12; machine = 0xaa64 } }
+        'x64' { @{ name = 'x64'; processor = 9; machine = 0x8664 } }
+        default { throw 'Expected an ARM64 or x64 Redlight package.' }
+    }
+}
+
+function Assert-RedlightNativePowerShell($Platform, [string]$NativeSource) {
+    if (-not ('RedlightAcceptance.Native' -as [type])) { Add-Type -Path $NativeSource }
+    $process = [Diagnostics.Process]::GetCurrentProcess()
+    try {
+        $emulated, $native, $effective, $queryError = [RedlightAcceptance.Native]::ProcessMachines($process.Handle)
+        if ($native -ne $Platform.machine -or $emulated -ne 0 -or (!$queryError -and $effective -ne $Platform.machine)) {
+            throw "Use native $($Platform.name) Windows PowerShell to match the product ZIP."
+        }
+    }
+    finally { $process.Dispose() }
+}
+
+function Get-RedlightPeMachine([IO.Stream]$Stream, [long]$Length) {
+    $reader = [IO.BinaryReader]::new($Stream, [Text.Encoding]::UTF8, $true)
+    try {
+        if ($Length -lt 64 -or $reader.ReadUInt16() -ne 0x5a4d) { return }
+        if ($reader.ReadBytes(58).Length -ne 58) { return }
+        $offset = $reader.ReadInt32()
+        if ($offset -lt 64 -or $offset -gt $Length - 6) { return }
+        if ($Stream.CanSeek) { $Stream.Position = $offset }
+        else {
+            $remaining = $offset - 64
+            while ($remaining -gt 0) {
+                $count = [Math]::Min($remaining, 4096)
+                if ($reader.ReadBytes($count).Length -ne $count) { return }
+                $remaining -= $count
+            }
+        }
+        if ($reader.ReadUInt32() -eq 0x4550) { $reader.ReadUInt16() }
+    }
+    finally { $reader.Dispose() }
+}
+
+function Assert-RedlightNativePayload([string]$ArchivePath, [string]$PackageName, [int]$Machine) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+        foreach ($name in 'Redlight.Host.exe', 'RedlightShell.exe', 'redlight.exe') {
+            $entries = @($archive.Entries | Where-Object FullName -ieq "$PackageName/$name")
+            if ($entries.Count -ne 1 -or $entries[0].FullName -cne "$PackageName/$name") {
+                throw "The product ZIP must contain exactly one $name in its package directory."
+            }
+            $entry = $entries[0]
+            $stream = $entry.Open()
+            try {
+                $actual = Get-RedlightPeMachine $stream $entry.Length
+                if ($actual -ne $Machine) { throw ('{0} in the product ZIP must have PE machine 0x{1:x4}.' -f $name, $Machine) }
+            }
+            finally { $stream.Dispose() }
+        }
+    }
+    finally { $archive.Dispose() }
+}
+
 function Get-RedlightSetupRegistration {
     $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Redlight'
     try { Get-ItemProperty -LiteralPath $path -ErrorAction Stop }
@@ -20,17 +82,9 @@ function Get-RedlightFileFacts([string]$Path, [bool]$ReadMachine) {
     try {
         $facts = @{ status = 'read' }
         if ($ReadMachine) {
-            $reader = [IO.BinaryReader]::new($stream, [Text.Encoding]::UTF8, $true)
-            try {
-                if ($stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5a4d) { return @{ status = 'mismatch' } }
-                $stream.Position = 60
-                $offset = $reader.ReadInt32()
-                if ($offset -lt 64 -or $offset -gt $stream.Length - 6) { return @{ status = 'mismatch' } }
-                $stream.Position = $offset
-                if ($reader.ReadUInt32() -ne 0x4550) { return @{ status = 'mismatch' } }
-                $facts.machine = '0x{0:x4}' -f $reader.ReadUInt16()
-            }
-            finally { $reader.Dispose() }
+            $machine = Get-RedlightPeMachine $stream $stream.Length
+            if (!$machine) { return @{ status = 'mismatch' } }
+            $facts.machine = '0x{0:x4}' -f $machine
             $stream.Position = 0
         }
         $facts.sha256 = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
@@ -39,11 +93,15 @@ function Get-RedlightFileFacts([string]$Path, [bool]$ReadMachine) {
     finally { $stream.Dispose() }
 }
 
-function Get-RedlightInstalledObservation([string]$LocalAppData, [string]$PayloadDirectory, [string]$PayloadVersion) {
+function Get-RedlightInstalledObservation([string]$LocalAppData, [string]$PayloadDirectory, [string]$PayloadVersion,
+    [string]$Architecture) {
+    $platform = Get-RedlightPhysicalArchitecture $Architecture
+    $machine = '0x{0:x4}' -f $platform.machine
     $result = [ordered]@{
         status = 'inaccessible'
         reason = 'Could not read the per-user setup registration.'
         packageVersion = $PayloadVersion
+        architecture = $platform.name
     }
     try {
         $registration = Get-RedlightSetupRegistration
@@ -95,14 +153,14 @@ function Get-RedlightInstalledObservation([string]$LocalAppData, [string]$Payloa
             $native = $name.EndsWith('.exe')
             try {
                 $expected = Get-RedlightFileFacts (Join-Path $PayloadDirectory $name) $native
-                if ($expected.status -ne 'read' -or ($native -and $expected.machine -ne '0x8664')) { continue }
+                if ($expected.status -ne 'read' -or ($native -and $expected.machine -ne $machine)) { continue }
                 $entry.packageSha256 = $expected.sha256
                 $actual = Get-RedlightFileFacts (Join-Path $install $name) $native
                 $entry.status = $actual.status
                 if ($actual.status -eq 'read') {
                     $entry.installedSha256 = $actual.sha256
                     if ($native) { $entry.machine = $actual.machine }
-                    $entry.status = if ($actual.sha256 -eq $expected.sha256 -and (!$native -or $actual.machine -eq '0x8664')) {
+                    $entry.status = if ($actual.sha256 -eq $expected.sha256 -and (!$native -or $actual.machine -eq $machine)) {
                         'match'
                     } else { 'mismatch' }
                 }
@@ -121,7 +179,7 @@ function Get-RedlightInstalledObservation([string]$LocalAppData, [string]$Payloa
             $result.reason = 'Could not read a sampled file or verify its kit counterpart.'
         } else {
             $result.status = 'match'
-            $result.reason = 'Registration and the sampled AMD64 executables, managed libraries, and manifest match the kit.'
+            $result.reason = "Registration and the sampled $($platform.name) executables, managed libraries, and manifest match the kit."
         }
     }
     catch { }

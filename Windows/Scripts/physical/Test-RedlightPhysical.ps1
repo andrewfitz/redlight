@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 #Requires -PSEdition Desktop
 
-# Run in an unlocked local Windows PowerShell 5.1 desktop on physical AMD64 hardware.
+# Run in an unlocked local Windows PowerShell 5.1 desktop on physical AMD64 or ARM64 hardware.
 [CmdletBinding(DefaultParameterSetName = 'Sdr')]
 param(
     [Parameter(ParameterSetName = 'Sdr')]
@@ -84,15 +84,21 @@ if (!(Test-Path -LiteralPath $harness -PathType Leaf)) {
     $harness = Join-Path (Split-Path $PSScriptRoot) 'test-product.ps1'
 }
 
+$productPattern = '^Redlight-([a-zA-Z0-9.+-]+)-win-(arm64|x64)\.zip$'
 if (!$ProductZip) {
-    $bundles = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter 'Redlight-*-win-x64.zip')
-    if ($bundles.Count -ne 1) { throw 'Supply -ProductZip with the path to the published x64 product ZIP.' }
+    $bundles = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter 'Redlight-*-win-*.zip' |
+        Where-Object Name -cmatch $productPattern)
+    if ($bundles.Count -ne 1) { throw 'Supply -ProductZip with the path to the published ARM64 or x64 product ZIP.' }
     $ProductZip = $bundles[0].FullName
 }
 $archive = Get-Item -LiteralPath $ProductZip
-if ($archive.PSIsContainer -or $archive.Name -cnotmatch '^Redlight-[a-zA-Z0-9.+-]+-win-x64\.zip$') {
-    throw 'Supply a published Redlight x64 product ZIP.'
+if ($archive.PSIsContainer -or $archive.Name -cnotmatch $productPattern) {
+    throw 'Supply a published Redlight ARM64 or x64 product ZIP.'
 }
+$packageVersion = $Matches[1]
+$architecture = $Matches[2]
+. (Join-Path $PSScriptRoot 'InstalledObservation.ps1')
+$platform = Get-RedlightPhysicalArchitecture $architecture
 $checksum = (Get-Content -LiteralPath "$($archive.FullName).sha256" -Raw).Trim()
 if ($checksum -notmatch '^([0-9A-Fa-f]{64})\s+(.+)$' -or $Matches[2] -cne $archive.Name) {
     throw 'The published SHA256 sidecar must name the product ZIP exactly.'
@@ -113,13 +119,15 @@ try {
     }
 } finally { $identity.Dispose() }
 $processors = @(Get-CimInstance Win32_Processor | Select-Object Name, Architecture)
-if (!$processors.Count -or @($processors | Where-Object Architecture -ne 9).Count) {
-    throw 'This kit requires a native AMD64 Windows PC.'
+if (!$processors.Count -or @($processors | Where-Object Architecture -ne $platform.processor).Count) {
+    throw "This kit requires a native $($platform.name) Windows PC to match $($archive.Name)."
 }
 $os = Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber, ProductType
 if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 26100) {
     throw 'Windows 11 24H2 or newer is required.'
 }
+Assert-RedlightNativePowerShell $platform (Join-Path (Split-Path $harness) 'ProductSwatch.cs')
+Assert-RedlightNativePayload $archive.FullName $archive.BaseName $platform.machine
 $running = @(Get-Process -Name Redlight.Host, RedlightShell -ErrorAction SilentlyContinue |
     Where-Object SessionId -eq $sessionId)
 if ($running.Count) { throw 'Quit Redlight from the tray before running the test. The test will leave your running copy alone.' }
@@ -133,6 +141,7 @@ $inventory = [ordered]@{
     startedAtUtc = [DateTime]::UtcNow.ToString('o')
     package = $archive.Name
     sha256 = $actualHash
+    architecture = $platform.name
     requestedBackend = $requestedBackend
     os = $os
     processors = $processors
@@ -166,9 +175,8 @@ try {
     $payload = Join-Path $stage $archive.BaseName
     if ($ObserveInstallation) {
         try {
-            . (Join-Path $PSScriptRoot 'InstalledObservation.ps1')
-            $packageVersion = $archive.BaseName -replace '^Redlight-(.+)-win-x64$', '$1'
-            $installed = Get-RedlightInstalledObservation ([Environment]::GetFolderPath('LocalApplicationData')) $payload $packageVersion
+            $installed = Get-RedlightInstalledObservation ([Environment]::GetFolderPath('LocalApplicationData')) `
+                $payload $packageVersion $architecture
             $installed | ConvertTo-Json -Depth 6 |
                 Set-Content -LiteralPath (Join-Path $run.FullName 'installed-observation.json') -Encoding UTF8
             Write-Host "Installed copy observation: $($installed.status). $($installed.reason)"
@@ -194,7 +202,7 @@ try {
                 throw 'Windows no longer reports an SDR desktop. Reopen the launcher and select the test again.'
             }
         }
-        & $harness -Executable $shell -Architecture x64 -HostArchitecture x64 -EvidencePath $result `
+        & $harness -Executable $shell -Architecture $platform.name -HostArchitecture $platform.name -EvidencePath $result `
             -CollectDiagnostics -ExerciseDisplayIsolation -ObserveWindowsSurfaces:$ObserveWindowsSurfaces `
             -ExerciseSleepWake:$ExerciseSleepWake @tintChecks | Out-Null
         if ($ExerciseSleepWake) {
