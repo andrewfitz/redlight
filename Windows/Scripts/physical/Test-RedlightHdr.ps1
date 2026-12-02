@@ -12,7 +12,8 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Profile')][switch]$AllowTemporaryHdrProfile,
     [Parameter(Mandatory, ParameterSetName = 'Fallback')]
     [ValidateSet('Auto', 'ScRgb', 'Layered')][string]$Fallback,
-    [switch]$ObserveHdr
+    [switch]$ObserveHdr,
+    [switch]$ObserveWindowsSurfaces
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,6 +55,10 @@ $report = [ordered]@{
     phases = [ordered]@{}
     commands = [Collections.Generic.List[string]]::new()
     errors = [Collections.Generic.List[string]]::new()
+}
+if ($ObserveWindowsSurfaces) {
+    . (Join-Path $PSScriptRoot 'ShellSurfaceObservation.ps1')
+    $report.windowsSurfaces = New-RedlightSurfaceObservation
 }
 $attemptedStart = $false
 $baseline = $null
@@ -108,6 +113,8 @@ function Read-HdrPhase {
         peeking = [bool]$status.peeking
         fading = [bool]$status.fading
         on = [bool]$status.on
+        color = $status.color.target
+        whitepoint = $status.whitepoint.target
         displayEnabled = [bool]($status.displays | Where-Object key -eq $displayKey | Select-Object -First 1).enabled
         generatedFilesStillInstalled = @($installed | Where-Object { $_ -notin $installedBefore })
         previousGeneratedFilesMissing = @($installedBefore | Where-Object { $_ -notin $installed })
@@ -297,8 +304,31 @@ try {
     $null = Invoke-HdrCli @('preset', 'day')
     $null = Invoke-HdrCli @('color', '55')
     Save-Restored 'setup' '' { param($r) $r.hostRunning -and !$r.on }
+    if ($ObserveWindowsSurfaces) {
+        $report.windowsSurfaces.display = @{
+            source = $target.Source; name = $target.Name; mode = 'hdr'; key = $displayKey; pathId = $target.PathId
+        }
+        Read-RedlightSurfaceObservation $report.windowsSurfaces 'neutral' {
+            $phase = Read-HdrPhase
+            $phase.hostRunning -and !$phase.on -and !$phase.fading -and !$phase.outputError -and
+                $phase.output.profileState -ne 'active' -and (Test-UnchangedProfiles $phase) -and
+                (Test-RedlightSurfaceDisplay $phase.native $target $displayKey)
+        }
+    }
     $null = Invoke-HdrCli @('on')
     Save-Active 'warm' 'Did neutral HDR patches become visibly warmer on the selected monitor only?'
+    if ($ObserveWindowsSurfaces) {
+        $report.windowsSurfaces.backend = $report.phases.warm.output.backend
+        Read-RedlightSurfaceObservation $report.windowsSurfaces 'warm' {
+            $phase = Read-HdrPhase
+            $active = if ($Fallback) {
+                (Test-ActiveFallback $phase) -and (Test-UnchangedProfiles $phase)
+            } else { Test-ActiveProfile $phase }
+            $active -and $phase.on -and $phase.color -eq 55 -and $phase.whitepoint -eq $report.phases.warm.whitepoint -and
+                $phase.output.backend -eq $report.windowsSurfaces.backend -and
+                (Test-RedlightSurfaceDisplay $phase.native $target $displayKey)
+        }
+    }
 
     $null = Invoke-HdrCli @('pause', '10')
     Save-Restored 'pause' 'Did Pause restore the baseline appearance?' { param($r) $r.pausedUntil }

@@ -1,6 +1,7 @@
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path $PSScriptRoot) 'physical/PhysicalChoices.ps1')
+. (Join-Path (Split-Path $PSScriptRoot) 'physical/ShellSurfaceObservation.ps1')
 
 function Require($Condition, [string]$Message) {
     if (!$Condition) { throw $Message }
@@ -90,4 +91,33 @@ foreach ($name in 'warm', 'pause', 'peekReleased', 'off', 'dim', 'displayOff', '
 }
 Require ((Get-RedlightVisualEvidence $phases $true $true) -eq 'operatorObservation') 'All fallback visual phases must pass for complete visual evidence.'
 Require ((Get-RedlightVisualEvidence $phases $true $false) -eq 'partial') 'Native checks also need observations of saturation and inversion.'
+
+$surfaceKey = 'windows:monitor:' + $sdr.MonitorPath.ToUpperInvariant()
+Require ((Get-RedlightSurfaceDisplay @($sdr, $native) $sdr.Source 'sdr' $surfaceKey).PathId -eq $sdr.PathId) 'Identify the exact SDR surface monitor.'
+Require (!(Get-RedlightSurfaceDisplay @($native, $mirrored) $native.Source 'hdr' 'windows:monitor:MONITOR2')) 'Reject mirrored sources.'
+Require (!(Get-RedlightSurfaceDisplay @($sdr) $sdr.Source 'hdr' $surfaceKey)) 'A changed mode invalidates the surface target.'
+$replacement = [pscustomobject](New-Display 1 'sdr' $false)
+$replacement.MonitorPath = 'replacement'
+Require (!(Test-RedlightSurfaceDisplay @($replacement) $sdr $surfaceKey)) 'Reject replacement hardware with the same Windows source.'
+
+$surfaces = New-RedlightSurfaceObservation
+$surfaces.backend = 'Windows desktop-wide color transform'
+$surfaces.display = @{ source = $sdr.Source; name = $sdr.Name }
+$answers = [Collections.Generic.Queue[string]]::new([string[]]@('seen', '', 'seen', 'pass', 'fail'))
+$read = { param($Prompt) $answers.Dequeue() }
+Read-RedlightSurfaceObservation $surfaces 'neutral' { $true } $read
+Read-RedlightSurfaceObservation $surfaces 'warm' { $true } $read
+Require ($surfaces.neutralVerified -and $surfaces.warmVerified -and $answers.Count -eq 0) 'Both states must be verified and comparison prompts must skip unobserved baselines.'
+Require ($surfaces.surfaces.Start.result -eq 'pass' -and $surfaces.surfaces.Search.result -eq 'skip' -and
+    $surfaces.surfaces['Quick Settings'].result -eq 'fail') 'Keep positive, skipped and failed surface observations distinct.'
+
+$changed = New-RedlightSurfaceObservation
+$script:verifications = 0
+$aborted = $false
+try {
+    Read-RedlightSurfaceObservation $changed 'neutral' { (++$script:verifications) -eq 1 } { 'seen' }
+} catch {
+    $aborted = $_.Exception.Message -match 'changed during observation'
+}
+Require ($aborted -and !$changed.neutralVerified -and $changed.surfaces.Start.neutral -eq 'notObserved') 'Do not accept answers after the monitor or effect changes.'
 Write-Host 'Physical launcher routing and consent checks passed.'

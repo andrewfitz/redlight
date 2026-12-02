@@ -34,11 +34,22 @@ param(
 
     [switch]$ExerciseDisplayIsolation,
 
-    [switch]$CollectDiagnostics
+    [switch]$CollectDiagnostics,
+
+    [switch]$ObserveWindowsSurfaces
 )
 
 $ErrorActionPreference = 'Stop'
 if ($CollectDiagnostics) { . (Join-Path $PSScriptRoot 'GpuEngineCounters.ps1') }
+if ($ObserveWindowsSurfaces) {
+    $physicalScripts = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'ShellSurfaceObservation.ps1')) {
+        $PSScriptRoot
+    } else { Join-Path $PSScriptRoot 'physical' }
+    . (Join-Path $physicalScripts 'ShellSurfaceObservation.ps1')
+    if (-not ('RedlightAcceptance.HdrProfileProbe' -as [type])) {
+        Add-Type -Path (Join-Path $physicalScripts 'HdrProfileProbe.cs')
+    }
+}
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 if (-not ('RedlightAcceptance.Native' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'ProductSwatch.cs')
@@ -1204,6 +1215,27 @@ try {
     $null = Invoke-Redlight @('display', 'all', 'on')
 
     $primaryScreen = [Windows.Forms.Screen]::PrimaryScreen
+    $surfaceDisplay = $null
+    if ($ObserveWindowsSurfaces) {
+        $results.windowsSurfaces = New-RedlightSurfaceObservation
+        $surfaceDisplay = Get-RedlightSurfaceDisplay @([RedlightAcceptance.HdrProfileProbe]::Read()) `
+            $primaryScreen.DeviceName 'sdr' $display.key
+        if ($surfaceDisplay) {
+            $results.windowsSurfaces.display = @{
+                source = $surfaceDisplay.Source; name = $surfaceDisplay.Name; mode = 'sdr'
+                key = $display.key; pathId = $surfaceDisplay.PathId
+            }
+            Read-RedlightSurfaceObservation $results.windowsSurfaces 'neutral' {
+                $status = Invoke-Redlight @('status')
+                $status.running -and !$status.on -and !$status.fading -and !$status.outputError -and
+                    @($status.outputReports | Where-Object { $_.state -in @('active', 'partial') }).Count -eq 0 -and
+                    (Test-RedlightSurfaceDisplay @([RedlightAcceptance.HdrProfileProbe]::Read()) $surfaceDisplay $display.key)
+            }
+        } else {
+            $results.windowsSurfaces.reason = 'Windows did not confirm the primary SDR swatch and output on one unmirrored monitor.'
+            Write-Warning $results.windowsSurfaces.reason
+        }
+    }
     $swatch = New-Swatch $primaryScreen 'Redlight output test swatch'
     $swatch.Tag = 0
     $swatch.Add_Click({ param($sender, $eventArgs) $sender.Tag = [int]$sender.Tag + 1 })
@@ -1384,6 +1416,19 @@ try {
         [int]$swatch.Tag
     } { param($count) $count -gt $clicks }
     $results.capture.clickThrough = $true
+    if ($surfaceDisplay) {
+        $results.windowsSurfaces.backend = $primaryOutput.backend
+        Read-RedlightSurfaceObservation $results.windowsSurfaces 'warm' {
+            $status = Invoke-Redlight @('status')
+            $status.running -and $status.on -and !$status.fading -and !$status.outputError -and
+                $status.color.target -eq 55 -and $status.whitepoint.target -eq 85 -and
+                @($status.outputReports | Where-Object {
+                    $_.key -eq $display.key -and $_.state -eq 'active' -and $_.backend -eq $primaryOutput.backend
+                }).Count -eq 1 -and
+                (Test-RedlightSurfaceDisplay @([RedlightAcceptance.HdrProfileProbe]::Read()) $surfaceDisplay $display.key)
+        }
+        $point = Open-PrimarySwatch $swatch $primaryScreen ([ordered]@{})
+    }
     if (!$usesMatrix -and !$results.capture.gammaChanged) {
         $results.capture.trayFilter = [ordered]@{ backend=$primaryOutput.backend; capture='GDI CAPTUREBLT with inclusion enabled' }
         Test-TrayFilteredPixels $swatch $results.capture.trayFilter

@@ -10,10 +10,12 @@ try {
     $displays = @([RedlightAcceptance.HdrProfileProbe]::Read())
     $selection = Select-RedlightPhysicalRun $displays
     if (!$selection) { exit 2 }
+    $surfaces = [string](Read-Host 'Also compare filtering of Start, Search and Quick Settings? Enter Y to record observations [y/N]')
     if (!(Test-RedlightPhysicalSelection $selection @([RedlightAcceptance.HdrProfileProbe]::Read()))) {
         throw 'The Windows display configuration changed. Reopen the launcher and select the test again.'
     }
     $arguments = $selection.Arguments
+    if ($surfaces.Trim() -ieq 'y') { $arguments.ObserveWindowsSurfaces = $true }
     if ($arguments.HdrDisplay) {
         $arguments.ExpectedHdrPathId = $selection.PathId
         $arguments.ExpectedHdrMonitorPath = $selection.MonitorPath

@@ -42,6 +42,7 @@ def main():
         (physical / "Run-Redlight-Physical-Check.cmd", "Run-Redlight-Physical-Check.cmd"),
         (physical / "Start-RedlightPhysical.ps1", "Start-RedlightPhysical.ps1"),
         (physical / "PhysicalChoices.ps1", "PhysicalChoices.ps1"),
+        (physical / "ShellSurfaceObservation.ps1", "ShellSurfaceObservation.ps1"),
         (physical / "Test-RedlightPhysical.ps1", "Test-RedlightPhysical.ps1"),
         (physical / "InstalledObservation.ps1", "InstalledObservation.ps1"),
         (physical / "Test-RedlightHdr.ps1", "Test-RedlightHdr.ps1"),

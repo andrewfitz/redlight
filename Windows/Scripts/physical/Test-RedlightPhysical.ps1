@@ -45,6 +45,11 @@ param(
     [Parameter(ParameterSetName = 'Sdr')]
     [Parameter(ParameterSetName = 'Hdr')]
     [Parameter(ParameterSetName = 'HdrFallback')]
+    [switch]$ObserveWindowsSurfaces,
+
+    [Parameter(ParameterSetName = 'Sdr')]
+    [Parameter(ParameterSetName = 'Hdr')]
+    [Parameter(ParameterSetName = 'HdrFallback')]
     [switch]$ObserveInstallation,
 
     [Parameter(ParameterSetName = 'Sdr')]
@@ -169,9 +174,9 @@ try {
         $hdrOptions = if ($HdrFallback) { @{ Fallback = $HdrFallback } } else { @{ AllowTemporaryHdrProfile = $true } }
         & (Join-Path $PSScriptRoot 'Test-RedlightHdr.ps1') -Executable $shell -DisplaySource $HdrDisplay `
             -ExpectedPathId $ExpectedHdrPathId -ExpectedMonitorPath $ExpectedHdrMonitorPath `
-            -ObserveHdr:$ObserveHdr -EvidencePath $result @hdrOptions
+            -ObserveHdr:$ObserveHdr -ObserveWindowsSurfaces:$ObserveWindowsSurfaces -EvidencePath $result @hdrOptions
     } else {
-        if ($ConfirmSdrDesktop) {
+        if ($ConfirmSdrDesktop -or $ObserveWindowsSurfaces) {
             . (Join-Path $PSScriptRoot 'PhysicalChoices.ps1')
             if (-not ('RedlightAcceptance.HdrProfileProbe' -as [type])) {
                 Add-Type -Path (Join-Path $PSScriptRoot 'HdrProfileProbe.cs')
@@ -181,7 +186,7 @@ try {
             }
         }
         & $harness -Executable $shell -Architecture x64 -HostArchitecture x64 -EvidencePath $result `
-            -CollectDiagnostics -ExerciseDisplayIsolation @tintChecks | Out-Null
+            -CollectDiagnostics -ExerciseDisplayIsolation -ObserveWindowsSurfaces:$ObserveWindowsSurfaces @tintChecks | Out-Null
     }
     Write-Host "Product checks passed. See $result."
 } catch {

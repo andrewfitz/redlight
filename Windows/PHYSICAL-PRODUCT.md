@@ -50,9 +50,13 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Test-RedlightPhys
 
 This comparison checks registration and the sampled files. A matching manifest does not rehash the files it lists. The portable test still exercises the extracted copy. Testing the setup wizard, remaining installed files, and the installed app’s runtime behavior requires separate evidence.
 
-## Check Start and Quick Settings
+## Record Start, Search and Quick Settings
 
-Open the packaged app, select the Warm preset, and open Start, Search (Win+S), and Quick Settings (Win+A). Compare the white text and gray backgrounds with Redlight on and paused. Record which panels changed and the active backend in Redlight’s display report. Repeat on each monitor you want to qualify. On SDR, the gamma ramp and the desktop-wide color transform can cover shell panels. On HDR, look for **Windows HDR calibration profile**. A window-based fallback can leave shell panels unchanged.
+When the double-click launcher asks whether to record Windows surface observations, enter `Y`. Add `-ObserveWindowsSurfaces` to an SDR or HDR PowerShell command for the same prompts. This uses the isolated portable run and does not take screenshots.
+
+First open each panel on the indicated monitor with Redlight off. Close the panel before returning to the console. Enter `seen` to confirm that you saw its neutral appearance or `skip` if it appeared on a different monitor or you could not tell. After the harness verifies a warm effect and its backend on the same monitor, it asks only about the panels you marked `seen`. Enter `pass` if a panel visibly warmed or dimmed, `fail` if it did not, or `skip` if uncertain. Pressing Enter is a skip.
+
+`product.json` records the monitor, backend and each answer in `windowsSurfaces`. These are operator observations. A surface can stay unchanged even when the automated test verifies Redlight output and restoration. This is possible with a window-based fallback. Let the harness finish and verify restoration before changing Windows HDR settings. If you interrupt the test, leave the display connected and allow cleanup to finish.
 
 ## Opt-in HDR check
 
