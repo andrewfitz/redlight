@@ -62,7 +62,6 @@ $common
 InstallerType: zip
 NestedInstallerType: portable
 ArchiveBinariesDependOnPath: true
-Scope: user
 MinimumOSVersion: 10.0.26100.0
 RequireExplicitUpgrade: true
 Commands:
