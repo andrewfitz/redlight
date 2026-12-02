@@ -59,6 +59,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($ObserveWindowsSurfaces) { . (Join-Path $PSScriptRoot 'ShellSurfaceObservation.ps1') }
 $hdrRun = $PSCmdlet.ParameterSetName -in @('Hdr', 'HdrFallback')
 if ($PSCmdlet.ParameterSetName -eq 'Hdr' -and !$AllowTemporaryHdrProfile) {
     throw 'Temporary HDR profile changes require explicit opt-in.'
@@ -188,7 +189,7 @@ try {
         & $harness -Executable $shell -Architecture x64 -HostArchitecture x64 -EvidencePath $result `
             -CollectDiagnostics -ExerciseDisplayIsolation -ObserveWindowsSurfaces:$ObserveWindowsSurfaces @tintChecks | Out-Null
     }
-    Write-Host "Product checks passed. See $result."
+    if (!$ObserveWindowsSurfaces) { Write-Host "Product checks passed. See $result." }
 } catch {
     ($_ | Format-List * -Force | Out-String) |
         Set-Content -LiteralPath (Join-Path $run.FullName 'failure.txt') -Encoding UTF8
@@ -208,4 +209,8 @@ try {
     } catch {
         Write-Warning "Could not bundle the results. The records are in $($run.FullName)."
     }
+}
+if ($ObserveWindowsSurfaces) {
+    $report = Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
+    Write-RedlightPhysicalObservationResult $report $result
 }

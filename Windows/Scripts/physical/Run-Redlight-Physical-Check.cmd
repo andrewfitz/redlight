@@ -4,7 +4,7 @@ setlocal
 set "REDLIGHT_PHYSICAL_EXIT=%ERRORLEVEL%"
 echo.
 if "%REDLIGHT_PHYSICAL_EXIT%"=="0" (
-    echo Redlight physical check passed.
+    echo Redlight automated checks completed. See the results for observations.
 ) else if "%REDLIGHT_PHYSICAL_EXIT%"=="2" (
     echo No test ran.
 ) else (

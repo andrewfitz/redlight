@@ -399,6 +399,12 @@ try {
     $env:REDLIGHT_PROFILE_DIR = $previousProfile
     $env:REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY = $previousForcedOverlay
     $report.visualEvidence = Get-RedlightVisualEvidence $report.phases ([bool]$ObserveHdr) ([bool]$Fallback)
+    if ($ObserveWindowsSurfaces) {
+        $verdict = Get-RedlightSurfaceVerdict $report.windowsSurfaces $report.passed
+        $report.windowsSurfaces.outcome = $verdict.outcome
+        $report.windowsSurfaces.summary = $verdict.summary
+        $report.qualificationStatus = $verdict.qualificationStatus
+    }
     $report | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $EvidencePath -Encoding UTF8
     if ($report.passed) {
         $visualResult = switch ($report.visualEvidence) {

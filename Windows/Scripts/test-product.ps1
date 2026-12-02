@@ -1217,6 +1217,8 @@ try {
     $primaryScreen = [Windows.Forms.Screen]::PrimaryScreen
     $surfaceDisplay = $null
     if ($ObserveWindowsSurfaces) {
+        # Enabling the display also enables the global effect. Return to explicit Off for the visual baseline.
+        $null = Invoke-Redlight @('off')
         $results.windowsSurfaces = New-RedlightSurfaceObservation
         $surfaceDisplay = Get-RedlightSurfaceDisplay @([RedlightAcceptance.HdrProfileProbe]::Read()) `
             $primaryScreen.DeviceName 'sdr' $display.key
@@ -2289,6 +2291,12 @@ try {
     if (!$results.cleanupFailure) {
         try { [IO.Directory]::Delete($profileRoot, $true) }
         catch { $results.cleanupFailure = $_.ToString(); $results.passed = $false }
+    }
+    if ($ObserveWindowsSurfaces -and $results.windowsSurfaces) {
+        $verdict = Get-RedlightSurfaceVerdict $results.windowsSurfaces $results.passed
+        $results.windowsSurfaces.outcome = $verdict.outcome
+        $results.windowsSurfaces.summary = $verdict.summary
+        $results.qualificationStatus = $verdict.qualificationStatus
     }
     if ($EvidencePath) {
         $results | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $EvidencePath -Encoding UTF8

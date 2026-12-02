@@ -111,6 +111,28 @@ Read-RedlightSurfaceObservation $surfaces 'warm' { $true } $read
 Require ($surfaces.neutralVerified -and $surfaces.warmVerified -and $answers.Count -eq 0) 'Both states must be verified and comparison prompts must skip unobserved baselines.'
 Require ($surfaces.surfaces.Start.result -eq 'pass' -and $surfaces.surfaces.Search.result -eq 'skip' -and
     $surfaces.surfaces['Quick Settings'].result -eq 'fail') 'Keep positive, skipped and failed surface observations distinct.'
+$verdict = Get-RedlightSurfaceVerdict $surfaces $true
+$readback = @{ passed = $true; qualificationStatus = $verdict.qualificationStatus; windowsSurfaces = $verdict } |
+    ConvertTo-Json -Depth 5 | ConvertFrom-Json
+$reportedFailure = $false
+try { Write-RedlightPhysicalObservationResult $readback 'product.json' }
+catch {
+    $reportedFailure = $_.Exception.Message -match 'Automated product checks passed. Windows surface observation failed: Quick Settings.'
+}
+Require ($reportedFailure -and $readback.qualificationStatus -eq 'failed') 'A reported surface failure must fail qualification after automation passes.'
+
+$surfaces.surfaces['Quick Settings'].result = 'skip'
+$verdict = Get-RedlightSurfaceVerdict $surfaces $true
+$readback.qualificationStatus = $verdict.qualificationStatus
+$readback.windowsSurfaces = $verdict
+$message = Write-RedlightPhysicalObservationResult $readback 'product.json' 6>&1 | Out-String
+Require ($readback.qualificationStatus -eq 'partial' -and $message -match 'observations were partial \(1 of 3 passed\)') 'Show an explicit partial result.'
+$surfaces.surfaces.Start.result = 'skip'
+$verdict = Get-RedlightSurfaceVerdict $surfaces $true
+$readback.qualificationStatus = $verdict.qualificationStatus
+$readback.windowsSurfaces = $verdict
+$message = Write-RedlightPhysicalObservationResult $readback 'product.json' 6>&1 | Out-String
+Require ($readback.qualificationStatus -eq 'partial' -and $message -match 'observations were skipped') 'Show an explicit skipped result.'
 
 $changed = New-RedlightSurfaceObservation
 $script:verifications = 0

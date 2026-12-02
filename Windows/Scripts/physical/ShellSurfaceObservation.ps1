@@ -131,3 +131,37 @@ function Read-RedlightSurfaceObservation($Evidence, [ValidateSet('neutral', 'war
         )."
     }
 }
+
+function Get-RedlightSurfaceVerdict($Evidence, [bool]$AutomatedPassed) {
+    $answers = @($Evidence.surfaces.GetEnumerator())
+    $failed = @($answers | Where-Object { $_.Value.result -eq 'fail' } | ForEach-Object Key)
+    $passed = @($answers | Where-Object { $_.Value.result -eq 'pass' }).Count
+    $skipped = @($answers | Where-Object { $_.Value.result -eq 'skip' }).Count
+    $outcome = if ($failed.Count) { 'failed' }
+        elseif ($passed -eq $answers.Count -and $passed -gt 0 -and $Evidence.neutralVerified -and $Evidence.warmVerified) { 'passed' }
+        elseif ($passed -gt 0) { 'partial' }
+        elseif ($skipped -gt 0) { 'skipped' }
+        else { 'notObserved' }
+    @{
+        outcome = $outcome
+        qualificationStatus = $(if (!$AutomatedPassed -or $outcome -eq 'failed') { 'failed' }
+            elseif ($outcome -eq 'passed') { 'passed' } else { 'partial' })
+        summary = $(switch ($outcome) {
+            'failed' { "Windows surface observation failed: $($failed -join ', ')." }
+            'passed' { 'All three Windows surface observations passed.' }
+            'partial' { "Windows surface observations were partial ($passed of $($answers.Count) passed)." }
+            'skipped' { 'Windows surface observations were skipped.' }
+            default { 'No Windows surface observations were recorded.' }
+        })
+    }
+}
+
+function Write-RedlightPhysicalObservationResult($Report, [string]$EvidencePath) {
+    if (!$Report.passed) { throw "Automated product checks did not pass. See $EvidencePath." }
+    if (!$Report.windowsSurfaces.summary -or $Report.qualificationStatus -notin @('passed', 'partial', 'failed')) {
+        throw "Windows surface observations could not be read. See $EvidencePath."
+    }
+    $message = "Automated product checks passed. $($Report.windowsSurfaces.summary) See $EvidencePath."
+    if ($Report.qualificationStatus -eq 'failed') { throw $message }
+    Write-Host $message
+}

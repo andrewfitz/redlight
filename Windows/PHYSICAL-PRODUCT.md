@@ -58,6 +58,8 @@ First open each panel on the indicated monitor with Redlight off. Close the pane
 
 `product.json` records the monitor, backend and each answer in `windowsSurfaces`. These are operator observations. A surface can stay unchanged even when the automated test verifies Redlight output and restoration. This is possible with a window-based fallback. Let the harness finish and verify restoration before changing Windows HDR settings. If you interrupt the test, leave the display connected and allow cleanup to finish.
 
+The report keeps the automated result in `passed` and the combined verdict in `qualificationStatus`. A surface you mark `fail` fails this qualification after teardown and evidence bundling. Skipped or incomplete observations are reported as partial qualification and do not imply a visual pass.
+
 On a duplicated SDR desktop, the launcher asks which screen you can inspect. Choose one identifiable screen, or select all only if you can see every duplicate during each neutral and warm comparison. The report lists the complete duplicate group and the screens you selected. An observation from one screen covers only that screen.
 
 ## Opt-in HDR check
