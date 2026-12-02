@@ -137,6 +137,8 @@ Replace the example executable path with the path to the packaged shell. The bui
 
 The interactive suite opens the popup by clicking the Redlight icon in Explorer. Pin Redlight in **Taskbar settings → Other system tray icons**, then add `-RequireTrayToggle` to require coverage of a second click while the popup is open. Add `-TrayScreenshotDirectory D:\RedlightBuild\tray` to capture the same controls in light and dark appearance with the filter off.
 
+On a known-capable QA rig with one unmirrored SDR display, add `-RequireDesktopColorTransform` with the native package. Start with the `REDLIGHT_WINDOWS` renderer overrides unset. The harness requires the default warm state to use the desktop-wide color transform and verifies Windows’ independent matrix readback. Run retained tint, explicit compositor and display isolation checks separately. Ordinary physical runs continue to accept applicable fallbacks.
+
 On a dedicated test desktop with no running Redlight instance, run the crash and reconnect check in unelevated Windows PowerShell. It requires the packaged app to select the **Windows desktop-wide color transform** for its active SDR display and to start with a neutral output. The explicit `-TerminateOwnedFixtureProcesses` option lets the fixture terminate only the shell and host it verifies for its temporary profile. The report records Explorer tray recovery, the transform during each interruption, saved levels after **Reconnect**, and neutral output after Settings **Quit**.
 
 ```powershell

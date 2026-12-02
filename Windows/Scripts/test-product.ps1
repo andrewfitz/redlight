@@ -27,6 +27,8 @@ param(
 
     [switch]$RequireAutomaticCompositor,
 
+    [switch]$RequireDesktopColorTransform,
+
     [ValidateSet('Layered', 'DirectComposition')]
     [string]$ExpectedTintBackend,
 
@@ -41,7 +43,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($CollectDiagnostics) { . (Join-Path $PSScriptRoot 'GpuEngineCounters.ps1') }
-if ($ObserveWindowsSurfaces) {
+if ($ObserveWindowsSurfaces -or $RequireDesktopColorTransform) {
     $physicalScripts = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'ShellSurfaceObservation.ps1')) {
         $PSScriptRoot
     } else { Join-Path $PSScriptRoot 'physical' }
@@ -58,6 +60,29 @@ if (-not ('RedlightAcceptance.Native' -as [type])) {
 function Assert-True([bool]$Condition, [string]$Message) {
     if (!$Condition) { throw $Message }
 }
+
+function Assert-DefaultDesktopColorTransformMode {
+    Assert-True ($Architecture -eq $HostArchitecture) '-RequireDesktopColorTransform requires a native package.'
+    Assert-True (!$ExpectedTintBackend -and !$RequireAutomaticCompositor -and !$TrayFilterOnly -and !$ExerciseDisplayIsolation) `
+        '-RequireDesktopColorTransform cannot be combined with a forced backend, focused tray tint or display isolation.'
+    foreach ($variable in 'REDLIGHT_WINDOWS_SDR_GAMMA', 'REDLIGHT_WINDOWS_DESKTOP_TRANSFORM',
+        'REDLIGHT_WINDOWS_MONITOR_COMPOSITOR', 'REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY', 'REDLIGHT_WINDOWS_GPU_TINT') {
+        Assert-True ([string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($variable, 'Process'))) `
+            "Clear $variable before testing the default desktop-wide color transform."
+    }
+}
+
+function Assert-DefaultDesktopColorTransformOutput([object[]]$Inventory, $Status, [string]$Source, [string]$DisplayKey) {
+    Assert-True ($Inventory.Count -eq 1 -and
+        (Get-RedlightSurfaceDisplay $Inventory $Source 'sdr' $DisplayKey)) `
+        '-RequireDesktopColorTransform requires exactly one unmirrored SDR target matching the primary display.'
+    $active = @($Status.outputReports | Where-Object { $_.state -in @('active', 'partial') })
+    Assert-True ($active.Count -eq 1 -and $active[0].key -eq $DisplayKey -and $active[0].state -eq 'active' -and
+        $active[0].backend -eq 'Windows desktop-wide color transform') `
+        "The default warm state did not use the desktop-wide transform on the primary SDR target. Active backends: $($active.backend -join ', ')."
+}
+
+if ($RequireDesktopColorTransform) { Assert-DefaultDesktopColorTransformMode }
 
 function Assert-Equal($Actual, $Expected, [string]$Label) {
     Assert-True ($Actual -eq $Expected) "$Label expected '$Expected', got '$Actual'."
@@ -1161,6 +1186,11 @@ try {
     $display = @($initial.displays)[0]
     $results.responsiveMs = $cold.ElapsedMilliseconds
     $results.initial = $initial
+    if ($RequireDesktopColorTransform) {
+        Assert-True ($initial.outputPreferences.preferSdrGamma -and $initial.outputPreferences.allowDesktopColorTransform -and
+            $null -ne $initial.outputPreferences.PSObject.Properties['useMonitorCompositor'] -and
+            $null -eq $initial.outputPreferences.useMonitorCompositor) 'The strict matrix test requires the stock renderer preferences.'
+    }
     if ($ExpectedTintBackend) {
         Assert-True ($null -eq $initial.outputPreferences.useMonitorCompositor) 'Retained tint checks require automatic output.'
     }
@@ -1380,8 +1410,17 @@ try {
         }
     }
     $usesMatrix = Test-DesktopMatrixBackend $tinted
+    if ($RequireDesktopColorTransform) {
+        $inventory = @([RedlightAcceptance.HdrProfileProbe]::Read())
+        $results.requiredDesktopColorTransform = [ordered]@{
+            source = $primaryScreen.DeviceName; displayKey = $display.key
+            observedBackend = $primaryOutput.backend; independentMatrixVerified = $false
+        }
+        Assert-DefaultDesktopColorTransformOutput $inventory $tinted $primaryScreen.DeviceName $display.key
+    }
     if ($usesMatrix) {
         $results.capture.activeDesktopMatrix = Wait-DesktopMatrix 55 85
+        if ($RequireDesktopColorTransform) { $results.requiredDesktopColorTransform.independentMatrixVerified = $true }
     } elseif (!$results.capture.gammaChanged) {
         $results.capture.active = Wait-For 'Warm, dimmed desktop pixel' { Read-Swatch $swatch } {
             param($pixel) $pixel[0] -ge 170 -and $pixel[0] -lt 250 -and
