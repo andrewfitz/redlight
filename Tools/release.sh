@@ -36,12 +36,29 @@ RELEASE_BASENAME="Redlight-$VERSION"
 ASSET_URL_PREFIX="https://github.com/$REPO/releases/download/$TAG/"
 VERSION_HISTORY_URL="https://github.com/$REPO/releases"
 
+check_release_tag() {
+    local remote_tags remote_target="" commit reference
+    remote_tags="$(git -C "$ROOT" ls-remote "https://github.com/$REPO.git" "refs/tags/$TAG" "refs/tags/$TAG^{}")"
+    while read -r commit reference; do
+        if [[ "$reference" == "refs/tags/$TAG^{}" ]]; then
+            remote_target="$commit"
+            break
+        fi
+        if [[ "$reference" == "refs/tags/$TAG" ]]; then remote_target="$commit"; fi
+    done <<< "$remote_tags"
+    if [[ -n "$remote_target" && "$remote_target" != "$TARGET" ]]; then
+        echo "error: GitHub tag $TAG points to $remote_target, but this release targets $TARGET." >&2
+        exit 1
+    fi
+}
+
 NOTES_MARKDOWN="$STAGE/release-notes.md"
 SNAPSHOT="$STAGE/artifacts"
 NOTES_HTML="$SNAPSHOT/$RELEASE_BASENAME.html"
 # Validate the matching changelog section before reserving a build number or building.
 python3 "$SOURCE/Tools/release-notes.py" render --changelog "$SOURCE/CHANGELOG.md" \
     --version "$VERSION" --markdown "$NOTES_MARKDOWN" --html "$STAGE/$RELEASE_BASENAME.html"
+check_release_tag
 
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
@@ -72,19 +89,8 @@ python3 "$SOURCE/Tools/release-notes.py" verify-appcast --appcast "$SNAPSHOT/app
     --notes-url "$ASSET_URL_PREFIX$RELEASE_BASENAME.html" \
     --history-url "$VERSION_HISTORY_URL"
 
-REMOTE_TAGS="$(git -C "$ROOT" ls-remote "https://github.com/$REPO.git" "refs/tags/$TAG" "refs/tags/$TAG^{}")"
-REMOTE_TARGET=""
-while read -r commit reference; do
-    if [[ "$reference" == "refs/tags/$TAG^{}" ]]; then
-        REMOTE_TARGET="$commit"
-        break
-    fi
-    if [[ "$reference" == "refs/tags/$TAG" ]]; then REMOTE_TARGET="$commit"; fi
-done <<< "$REMOTE_TAGS"
-if [[ -n "$REMOTE_TARGET" && "$REMOTE_TARGET" != "$TARGET" ]]; then
-    echo "error: GitHub tag $TAG points to $REMOTE_TARGET, but the release was built from $TARGET." >&2
-    exit 1
-fi
+# Check again in case the GitHub tag changed during the build.
+check_release_tag
 
 gh release create "$TAG" "$DMG" "$SNAPSHOT/appcast.xml" "$NOTES_HTML" \
     --repo "github.com/$REPO" --title "Redlight $VERSION" --notes-file "$NOTES_MARKDOWN" \
