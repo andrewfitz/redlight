@@ -25,8 +25,10 @@ $scripts | Sort-Object FullName | ForEach-Object { Write-Host $_.Name }
 
 $installer = Get-Content -LiteralPath (Join-Path $root 'test-install.ps1') -Raw
 $guard = $installer.IndexOf('Assert-ManualPhysicalState', $installer.IndexOf('if ($ManualPhysical) {', $installer.IndexOf('$manualEvidenceApproved = $false')))
-$consent = $installer.IndexOf("Read-Host 'Type TEST SETUP")
+$payload = $installer.IndexOf('Assert-PhysicalSetupPayload $archivePath')
+$consent = $installer.IndexOf('Confirm-ManualPhysicalSetup $setupName')
 $mutation = $installer.IndexOf('[void][IO.Directory]::CreateDirectory($testRoot)')
-if ($guard -lt 0 -or $consent -le $guard -or $mutation -le $consent) {
+if ($guard -lt 0 -or $payload -le $guard -or $consent -le $payload -or $mutation -le $consent) {
     throw 'Manual Setup lifecycle must check existing state and require consent before mutation.'
 }
+& (Join-Path $PSScriptRoot 'test-manual-physical-setup.ps1') -ScriptPath (Join-Path $root 'test-install.ps1')

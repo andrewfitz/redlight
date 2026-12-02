@@ -85,6 +85,52 @@ function Get-VerifiedPhysicalFile([string]$Path) {
     $digest.ToLowerInvariant()
 }
 
+function Assert-PhysicalSetupPayload([string]$ArchivePath, [string]$InstallerPath, [string]$ArchiveSha256) {
+    # The shipped Inno wizard embeds the ZIP verbatim with nocompression.
+    $archive = [IO.BinaryReader]::new([IO.File]::OpenRead($ArchivePath))
+    $setup = [IO.BinaryReader]::new([IO.File]::OpenRead($InstallerPath))
+    $digest = [Security.Cryptography.SHA256]::Create()
+    try {
+        $length = $archive.BaseStream.Length
+        $header = $archive.ReadBytes(128)
+        Assert-True ($header.Length -eq 128) 'The kit ZIP is too short.'
+        $encoding = [Text.Encoding]::GetEncoding(28591)
+        $needle = $encoding.GetString($header)
+        $start = 0L
+        $buffer = New-Object byte[] (1MB)
+        while ($start -le $setup.BaseStream.Length - $length) {
+            $setup.BaseStream.Position = $start
+            $chunk = $setup.ReadBytes(1MB)
+            $found = $encoding.GetString($chunk).IndexOf($needle, [StringComparison]::Ordinal)
+            if ($found -lt 0) {
+                $start += $chunk.Length - $header.Length + 1
+                continue
+            }
+            $offset = $start + $found
+            if ($offset -gt $setup.BaseStream.Length - $length) { break }
+            $setup.BaseStream.Position = $offset
+            $digest.Initialize()
+            $remaining = $length
+            while ($remaining -gt 0) {
+                $count = $setup.BaseStream.Read($buffer, 0, [int][Math]::Min($remaining, $buffer.Length))
+                Assert-True ($count -gt 0) 'Setup ended before its embedded ZIP was read.'
+                [void]$digest.TransformBlock($buffer, 0, $count, $buffer, 0)
+                $remaining -= $count
+            }
+            [void]$digest.TransformFinalBlock([byte[]]@(), 0, 0)
+            if ([BitConverter]::ToString($digest.Hash).Replace('-', '') -ieq $ArchiveSha256) { return }
+            $start = $offset + 1
+        }
+        throw 'Setup does not embed the exact kit ZIP. Download both files from the same build.'
+    } finally { $digest.Dispose(); $setup.Dispose(); $archive.Dispose() }
+}
+
+function Confirm-ManualPhysicalSetup([string]$SetupName) {
+    Write-Host 'This test installs, reinstalls, and removes a disposable Redlight copy in this account. Use a fresh account and keep this desktop unlocked.'
+    if ($SetupName -clike '*-unsigned.exe') { Write-Host 'This is an unsigned development build. Continue only if you trust its source.' }
+    Assert-True ((Read-Host 'Type TEST SETUP to approve installing and removing the fixture') -ceq 'TEST SETUP') 'Setup lifecycle test declined.'
+}
+
 function Assert-ManualPhysicalState {
     Assert-True (!$previousProfile -and ![Environment]::GetEnvironmentVariable('REDLIGHT_PROFILE_DIR', 'User') -and
         ![Environment]::GetEnvironmentVariable('REDLIGHT_PROFILE_DIR', 'Machine')) 'A Redlight profile override already exists.'
@@ -278,14 +324,14 @@ try {
         $results.archiveSha256 = Get-VerifiedPhysicalFile $archivePath
         $results.setupFile = $setupName
         $results.setupSha256 = Get-VerifiedPhysicalFile $SetupExe
+        Assert-PhysicalSetupPayload $archivePath $SetupExe $results.archiveSha256
+        $results.setupContainsExactArchive = $true
         $results.windowsBuild = [int]$os.BuildNumber
         if (!$EvidencePath) { $EvidencePath = "Redlight-installer-$([Guid]::NewGuid().ToString('N')).json" }
         $EvidencePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EvidencePath)
         Assert-True (!(Test-Path -LiteralPath $EvidencePath) -and (Test-Path -LiteralPath (Split-Path -Parent $EvidencePath) -PathType Container)) `
             'Use a new evidence file in an existing directory.'
-        Write-Host 'This test installs, reinstalls, and removes a disposable Redlight copy in this account. Use a fresh account and keep this desktop unlocked.'
-        if ($setupName -clike '*-unsigned.exe') { Write-Host 'This is an unsigned development build. Continue only if you trust its source.' }
-        Assert-True ((Read-Host 'Type TEST SETUP to approve installing and removing the fixture') -ceq 'TEST SETUP') 'Setup lifecycle test declined.'
+        Confirm-ManualPhysicalSetup $setupName
         Assert-True ((Get-VerifiedPhysicalFile $archivePath) -ceq $results.archiveSha256 -and
             (Get-VerifiedPhysicalFile $SetupExe) -ceq $results.setupSha256) 'The verified files changed while waiting for consent.'
         Assert-CleanInstallerTestState

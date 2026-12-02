@@ -60,7 +60,7 @@ Download the standalone AMD64 Setup EXE and its `.sha256` sidecar from the same 
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\test-install.ps1 -ManualPhysical -Archive .\Redlight-2.0.0-win-x64.zip -SetupExe .\Redlight-2.0.0-win-x64-setup-unsigned.exe
 ```
 
-The check verifies the ZIP and Setup checksums and stops if it finds an existing per-user installation, Redlight settings, registration or active Redlight process. When prompted, type `TEST SETUP` to approve installing, reinstalling and removing the fixture. Press Enter to decline. The automated check uses the standalone Setup EXE in silent mode, then opens the installed app and tests running-host reinstall, registered ordinary and quiet uninstall, and interruption recovery. It uses temporary test settings and restores the user PATH. The terminal prints the separate `Redlight-installer-…json` evidence file. Keep it with your portable results ZIP.
+The check verifies both checksums and confirms that Setup embeds the exact kit ZIP. It stops if it finds an existing per-user installation, Redlight settings, registration or active Redlight process. When prompted, type `TEST SETUP` to approve installing, reinstalling and removing the fixture. Press Enter to decline. The automated check uses the standalone Setup EXE in silent mode, then opens the installed app and tests running-host reinstall, registered ordinary and quiet uninstall, and interruption recovery. It uses temporary test settings and restores the user PATH. The terminal prints the separate `Redlight-installer-…json` evidence file. Keep it with your portable results ZIP.
 
 To use the visible installer outside the test, double-click the standalone Setup EXE. The lifecycle test needs the account to be empty when it starts.
 
