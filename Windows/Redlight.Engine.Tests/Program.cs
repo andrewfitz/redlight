@@ -11,6 +11,7 @@ try
     DisplayPanelInventory(Path.Combine(root, "panel-inventory"));
     StableStatus(Path.Combine(root, "stable-status"));
     RulesAndPause(Path.Combine(root, "rules"));
+    AppRuleModeTransitions(Path.Combine(root, "rule-mode-transitions"));
     VersionedAppRule(Path.Combine(root, "versioned-rule"));
     SaturationUnavailable(Path.Combine(root, "saturation-unavailable"));
     PopupRuleSliders(Path.Combine(root, "rule-sliders"));
@@ -301,6 +302,101 @@ static void ManualSmokeSequence(string path)
     var custom = Send(engine, """{"command":"limits","channel":"whitepoint","min":0,"max":100}""");
     Check(custom.ActivePreset == "night" && !custom.WhitepointAutoSettingsAreDefault,
         "A selected Manual preset must still report changes to the saved Auto settings.");
+}
+
+static void AppRuleModeTransitions(string path)
+{
+    var clock = new ManualClock();
+    var output = new TestOutput();
+    using var engine = new ProductEngine(path, output, new TestAuto(), clock);
+    engine.SetDisplays([Displays()[0]]);
+    Send(engine, """{"command":"master","value":"on"}""");
+    Send(engine, """{"command":"adaptive","value":"on"}""");
+    Send(engine, """{"command":"appsSet","bundleID":"hold.exe","rule":{"hold":{"color":20,"whitepoint":30}}}""");
+    Send(engine, """{"command":"appsSet","bundleID":"pause.exe","rule":{"pause":{}}}""");
+    Send(engine, """{"command":"appsSet","bundleID":"shift.exe","rule":{"shift":{"color":-20,"whitepoint":0}}}""");
+
+    DisplayEffect Frame(double advance = 0)
+    {
+        clock.Advance(TimeSpan.FromSeconds(advance));
+        engine.Refresh();
+        return output.Effects.Single();
+    }
+
+    ProductStatus EnterHoldThenPause()
+    {
+        engine.SetForegroundApp(new("hold.exe", "Hold"));
+        Check(Frame(3) is { Color: 20, Whitepoint: 30 }, "The Hold did not reach the display.");
+        var model = engine.Snapshot();
+        engine.SetForegroundApp(new("pause.exe", "Pause"));
+        Check(Frame() is { Color: 20, Whitepoint: 30 }, "Pause jumped away from the displayed Hold.");
+        Check(Frame(.2) is { Enabled: true, Color: > 20 and < 100, Whitepoint: > 30 and < 100 },
+            "Pause must fade the held frame toward neutral.");
+        return model;
+    }
+
+    var adaptiveModel = EnterHoldThenPause();
+    var visible = Frame();
+    var manual = Send(engine, """{"command":"adaptive","value":"off"}""");
+    Check(manual.Color.Set == adaptiveModel.Color.Set && manual.Whitepoint.Set == adaptiveModel.Whitepoint.Set && Frame() == visible,
+        "Auto off during app Pause saved the held frame or changed its fade.");
+    Send(engine, """{"command":"adaptive","value":"on"}""");
+    Check(Frame(.6) is { Enabled: false, Color: 100, Whitepoint: 100 }, "Changing modes restarted the app Pause fade.");
+    manual = Send(engine, """{"command":"adaptive","value":"off"}""");
+    Check(manual.Color.Set == adaptiveModel.Color.Set && manual.Whitepoint.Set == adaptiveModel.Whitepoint.Set,
+        "Turning Auto on then off behind a Pause kept part of the Hold as Manual.");
+    engine.FlushSettings();
+    using (var reloaded = new ProductEngine(path, new TestOutput(), clock: clock))
+    {
+        var saved = reloaded.Snapshot();
+        Check(!saved.Adaptive && saved.Color.Set == manual.Color.Set && saved.Whitepoint.Set == manual.Whitepoint.Set,
+            "The unshifted Manual values did not survive reopening the settings.");
+    }
+    engine.SetForegroundApp(null);
+    Check(Frame(1) is { Enabled: true } restored && restored.Color == manual.Color.Set && restored.Whitepoint == manual.Whitepoint.Set,
+        "Leaving app Pause must reveal Manual's model values.");
+
+    Send(engine, """{"command":"color","value":80}""");
+    Send(engine, """{"command":"whitepoint","value":85}""");
+    EnterHoldThenPause();
+    visible = Frame();
+    var preset = Send(engine, """{"command":"preset","value":"warm"}""");
+    Check(preset.ActivePreset == "warm" && Frame() == visible, "Selecting a preset interrupted the held Pause frame.");
+    Check(!Frame(.6).Enabled, "Selecting a preset extended the app Pause fade.");
+    engine.SetForegroundApp(null);
+    for (int i = 0; i < 8; ++i)
+    {
+        var frame = Frame(.1);
+        Check(frame.Color >= Math.Min(80, preset.Color.Set) - 1e-6 &&
+            frame.Whitepoint >= Math.Min(85, preset.Whitepoint.Set) - 1e-6,
+            "Leaving app Pause showed part of the previous app's Hold.");
+    }
+    Check(Frame(3) is { Enabled: true } presetFrame && presetFrame.Color == preset.Color.Set &&
+        presetFrame.Whitepoint == preset.Whitepoint.Set, "Leaving app Pause did not reveal the selected preset.");
+
+    Send(engine, """{"command":"limits","channel":"color","min":60,"max":100}""");
+    Send(engine, """{"command":"adaptive","value":"on"}""");
+    engine.SetForegroundApp(new("shift.exe", "Shift"));
+    var shiftedAuto = Frame(3);
+    var autoColor = engine.Snapshot().Color.Set;
+    Check(shiftedAuto.Color == Math.Max(60, autoColor - 20), "Auto Shift ignored its color band.");
+    var shiftedManual = Send(engine, """{"command":"adaptive","value":"off"}""");
+    Check(shiftedManual.Color.Set == autoColor && shiftedManual.Color.Target == autoColor - 20 &&
+        shiftedManual.Fading && Frame().Color == shiftedAuto.Color,
+        "Auto off under Shift must fade from its visible frame and keep the unshifted model.");
+    var halfway = Frame(1).Color;
+    Check(halfway < shiftedAuto.Color && halfway > shiftedManual.Color.Target && Frame(2).Color == shiftedManual.Color.Target,
+        "Auto off under Shift must interpolate to the Manual target without overshooting.");
+
+    Send(engine, """{"command":"limits","channel":"color","min":60,"max":60}""");
+    Send(engine, """{"command":"color","value":70}""");
+    Check(Frame().Color == 50, "Manual Shift must disregard the Auto pin.");
+    var fixedAuto = Send(engine, """{"command":"adaptive","value":"on"}""");
+    Check(fixedAuto.Color == new LevelStatus(60, 60) && fixedAuto.Fading && Frame().Color == 50 && Frame(3).Color == 60,
+        "A Fixed Auto channel must fade from the visible Manual Shift to the unshifted pin.");
+    Console.WriteLine($"App-rule transitions passed. Color/white point: Manual {manual.Color.Set}/{manual.Whitepoint.Set}, " +
+        $"Warm {preset.Color.Set}/{preset.Whitepoint.Set}. Shift color: Auto to Manual {shiftedAuto.Color} → {halfway} → {shiftedManual.Color.Target}, " +
+        "Manual to Fixed Auto 50 → 60.");
 }
 
 static void RulesAndPause(string path)
