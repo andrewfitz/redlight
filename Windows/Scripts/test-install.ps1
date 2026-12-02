@@ -58,6 +58,7 @@ $results = [ordered]@{
     installed = $installed
     powerShell = $PSVersionTable.PSVersion.ToString()
     headless = $Headless.IsPresent
+    registeredUninstalls = [ordered]@{}
 }
 
 function Assert-True([bool]$Condition, [string]$Message) {
@@ -122,6 +123,58 @@ function Wait-Window([Diagnostics.Process]$Process) {
         Start-Sleep -Milliseconds 100
     } while ($timer.ElapsedMilliseconds -lt 20000)
     throw 'The Redlight shell did not open its window.'
+}
+
+function Invoke-RegisteredUninstall([ValidateSet('UninstallString', 'QuietUninstallString')][string]$Name) {
+    $command = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name $Name
+    if ($command -notmatch '^"([^"]+)" (.+)$') { throw "$Name is malformed." }
+    $executable, $arguments = $Matches[1], $Matches[2]
+    $expectedPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $expectedScript = [regex]::Escape('-File "' + $launcher + '" -Uninstall')
+    Assert-True ($executable -eq $expectedPowerShell -and $arguments -match "(?:^|\s)$expectedScript(?:\s|$)") "$Name points outside the test installation."
+    if ($Name -eq 'UninstallString') {
+        Assert-True ($arguments -match '\s-ShowUninstallErrors(?:\s|$)' -and $arguments -notmatch '\s-NonInteractive(?:\s|$)') `
+            'The interactive uninstall registration does not select interactive error reporting.'
+    } else {
+        Assert-True ($arguments -match '\s-NonInteractive(?:\s|$)' -and $arguments -notmatch '\s-ShowUninstallErrors(?:\s|$)') `
+            'The quiet uninstall registration does not select noninteractive mode.'
+    }
+
+    $info = [Diagnostics.ProcessStartInfo]::new($executable, $arguments)
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $testMutex.ReleaseMutex()
+    $script:acquired = $false
+    $process = $null
+    try {
+        $process = [Diagnostics.Process]::Start($info)
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $process.StandardInput.Close()
+        $timedOut = -not $process.WaitForExit(90000)
+        if ($timedOut -and !$process.HasExited) { $process.Kill() }
+        $null = $process.WaitForExit(5000)
+        $null = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), 5000)
+        $record = [ordered]@{
+            exitCode = $(if ($process.HasExited) { $process.ExitCode } else { $null })
+            stdout = $(if ($stdout.IsCompleted) { $stdout.Result } else { '' })
+            stderr = $(if ($stderr.IsCompleted) { $stderr.Result } else { '' })
+        }
+        $results.registeredUninstalls[$Name] = $record
+        if ($timedOut -or $record.exitCode -ne 0) {
+            throw "$Name failed (timed out: $timedOut, exit code: $($record.exitCode)).`n$($record.stderr)`n$($record.stdout)"
+        }
+        Assert-True ($stdout.IsCompleted -and $stderr.IsCompleted) "$Name left its output streams open."
+    }
+    finally {
+        if ($process) { $process.Dispose() }
+        try { $script:acquired = $testMutex.WaitOne(15000) }
+        catch [Threading.AbandonedMutexException] { $script:acquired = $true }
+        Assert-True $script:acquired 'Could not reacquire the test mutex after uninstall.'
+    }
 }
 
 function Get-OptionalRegistryValue([string]$Path, [string]$Name = 'Redlight') {
@@ -374,38 +427,43 @@ try {
             $results.restartedHostPid = $after.Id
             $results.restoredManualColor = $status.color.target
         }
+        $uninstallWindow = Start-Process -FilePath $shell -WorkingDirectory $installed -PassThru
+        $null = $uninstallWindow.Handle
+        Wait-Window $uninstallWindow
+        Assert-True ($uninstallWindow.Path -eq $shell) 'The reopened window does not belong to the installed Redlight shell.'
+        Assert-True ((Wait-Host $hostExe).Id -eq $after.Id -and (Wait-Status $cli).running) `
+            'The installed host or its IPC was unavailable with the reopened shell.'
+        $results.uninstallHostPid = $after.Id
+        $results.uninstallShellPid = $uninstallWindow.Id
     }
 
     [IO.File]::WriteAllText($unownedFile, 'keep this')
     $savedPrefix = 'Redlight.saved-*'
     $savedBefore = @(Get-ChildItem -LiteralPath $installParent -Filter $savedPrefix -Directory |
         ForEach-Object { $_.FullName })
-    $uninstall = Get-ItemPropertyValue -LiteralPath $uninstallKey -Name QuietUninstallString
-    if ($uninstall -notmatch '^"([^"]+)" (.+)$') { throw 'QuietUninstallString is malformed.' }
-    $testMutex.ReleaseMutex()
-    $acquired = $false
-    try {
-        $uninstaller = Start-Process -FilePath $Matches[1] -ArgumentList $Matches[2] -Wait -PassThru
+    if ($Headless) {
+        Invoke-RegisteredUninstall 'QuietUninstallString'
+    } else {
+        Invoke-RegisteredUninstall 'UninstallString'
+        Assert-True ($after.WaitForExit(10000) -and $after.ExitCode -eq 0) 'Uninstall did not stop the original host cleanly.'
+        Assert-True ($uninstallWindow.WaitForExit(10000)) 'Uninstall did not close the original shell.'
+        $remaining = @(Get-Process -Name Redlight.Host, RedlightShell -ErrorAction SilentlyContinue |
+            Where-Object SessionId -eq $session)
+        Assert-True ($remaining.Count -eq 0) 'A Redlight host or shell remained in the test session after uninstall.'
+        $results.interactiveUninstallWhileRunning = $true
     }
-    finally {
-        try { $acquired = $testMutex.WaitOne(15000) }
-        catch [Threading.AbandonedMutexException] { $acquired = $true }
-        Assert-True $acquired 'Could not reacquire the test mutex after uninstall.'
-    }
-    Assert-True ($uninstaller.ExitCode -eq 0) "Registered uninstall returned $($uninstaller.ExitCode)."
     $savedAfter = @(Get-ChildItem -LiteralPath $installParent -Filter $savedPrefix -Directory |
         Where-Object { $_.FullName -notin $savedBefore })
     Assert-True ($savedAfter.Count -eq 1) 'Uninstall did not move the folder containing unmanaged files to safety.'
     $savedFile = Join-Path $savedAfter[0].FullName 'user-file.txt'
     Assert-True ([IO.File]::ReadAllText($savedFile) -eq 'keep this') 'Uninstall did not preserve the unmanaged file.'
     [IO.Directory]::Delete($savedAfter[0].FullName, $true)
-    if (-not $Headless) {
-        Assert-True ($after.HasExited -and $after.ExitCode -eq 0) 'Uninstall did not stop the host cleanly.'
-    }
-    foreach ($path in @($installed, $tombstone, $launcher, $shortcut, $resetShortcut, $appPathKey, $uninstallKey)) {
+    foreach ($path in @($installed, $backup, $stage, $tombstone, $launcher, $recoveryLauncher,
+            $shortcut, $resetShortcut, $appPathKey, $uninstallKey)) {
         Assert-True (-not (Test-Path -LiteralPath $path)) "Uninstall left behind $path."
     }
     Assert-True (-not (Get-OptionalRegistryValue $runKey)) 'Uninstall left behind the login Run entry.'
+    Assert-True ($null -eq (Get-OptionalRegistryValue $runKey $recoveryRunName)) 'Uninstall left behind the recovery Run entry.'
     $finalUserPath = Get-RawUserPath
     Assert-True (($finalUserPath | ConvertTo-Json -Compress) -ceq ($previousUserPath | ConvertTo-Json -Compress)) 'Uninstall did not restore the original user PATH.'
     $results.restoredUserPath = $true
@@ -429,7 +487,8 @@ try {
     $results.recoveredAtLogin = $true
     [IO.Directory]::Move($installed, $tombstone)
     Remove-Item -LiteralPath (Join-Path $tombstone 'Install-Redlight.ps1') -Force
-    & $launcher -Uninstall
+    if ($Headless) { & $launcher -Uninstall }
+    else { Invoke-RegisteredUninstall 'QuietUninstallString' }
     Assert-True (-not (Test-Path -LiteralPath $tombstone)) 'Setup did not finish an interrupted uninstall.'
     Assert-True (-not (Test-Path -LiteralPath $uninstallKey)) 'Interrupted uninstall left its Installed Apps entry.'
     $results.recoveredInterruptedUninstall = $true
@@ -460,7 +519,7 @@ finally {
         if ($acquired) { $testMutex.ReleaseMutex() }
         $testMutex.Dispose()
         $env:REDLIGHT_PROFILE_DIR = $previousProfile
-        $json = $results | ConvertTo-Json
+        $json = $results | ConvertTo-Json -Depth 4
         if ($EvidencePath) { Set-Content -LiteralPath $EvidencePath -Value $json -Encoding UTF8 }
         else { $json }
     }
