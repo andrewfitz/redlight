@@ -220,8 +220,9 @@ jobs:
                   $receipt = Join-Path $localEvidence 'installer.json'
                   & ./Windows/Scripts/test-install.ps1 -Archive $archive.FullName -SetupExe $setup.FullName -EvidencePath $receipt *> "$localEvidence/installer-console.txt"
                   $installed = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
-                  if (!$installed.passed -or !$installed.standaloneInstall -or !$installed.standaloneReinstallWhileRunning -or !$installed.uninstall) {
-                      throw 'Missing evidence for standalone installation, running-host replacement or registered uninstall.'
+                  if (!$installed.passed -or !$installed.standaloneInstall -or !$installed.standaloneReinstallWhileRunning -or
+                      !$installed.interactiveUninstallWhileRunning -or !$installed.uninstall) {
+                      throw 'Missing evidence for standalone installation, running-host replacement or interactive uninstall with the app running.'
                   }
                   $summary.installer = 'passed'
               }
