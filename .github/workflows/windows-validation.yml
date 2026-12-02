@@ -87,9 +87,11 @@ jobs:
         run: |
           ./Windows/Scripts/test-windows.ps1 -Architecture $env:REDLIGHT_VALIDATION_ARCH -BuildDirectory (Join-Path $env:RUNNER_TEMP 'redlight-validation') -IncludeSymbols:($env:REDLIGHT_RETAIN_SYMBOLS -eq 'true')
       - name: Test physical reporting and display lab packaging
+        env:
+          REDLIGHT_VALIDATION_ARCH: ${{ matrix.architecture }}
         run: |
           ./Windows/Scripts/tests/test-gpu-engine-counters.ps1
-          ./Windows/Scripts/tests/test-installed-observation.ps1
+          ./Windows/Scripts/tests/test-installed-observation.ps1 -Architecture $env:REDLIGHT_VALIDATION_ARCH
           ./Windows/Scripts/tests/test-physical-choices.ps1
           ./Windows/Scripts/tests/test-product-sleep-wake.ps1
           ./Windows/Scripts/tests/test-default-desktop-transform.ps1
@@ -100,7 +102,6 @@ jobs:
           & $desktop -NoProfile -NonInteractive -File ./Windows/Scripts/test-setup-drain.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Parse the bundled physical kit in Windows PowerShell
-        if: matrix.architecture == 'x64'
         env:
           PRODUCT_ARCHIVE: ${{ steps.validation.outputs.product-archive }}
         run: |
