@@ -50,6 +50,20 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Test-RedlightPhys
 
 This comparison checks registration and the sampled files. A matching manifest does not rehash the files it lists. The portable test still exercises the extracted copy. Testing the setup wizard, remaining installed files, and the installed app’s runtime behavior requires separate evidence.
 
+## Optional Setup lifecycle check
+
+Use a fresh disposable standard Windows account on the physical AMD64 PC. Keep the desktop unlocked. If you already installed or used Redlight in your normal account, run this check from a different account and leave your normal copy and settings in place.
+
+Download the standalone AMD64 Setup EXE and its `.sha256` sidecar from the same build as the kit. Put those two files in the extracted folder beside the product ZIP and its checksum. Open Windows PowerShell in that folder and run the following command. Use the exact file names from your build, including `-unsigned` when supplied.
+
+```powershell
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\test-install.ps1 -ManualPhysical -Archive .\Redlight-2.0.0-win-x64.zip -SetupExe .\Redlight-2.0.0-win-x64-setup-unsigned.exe
+```
+
+The check verifies the ZIP and Setup checksums and stops if it finds an existing per-user installation, Redlight settings, registration or active Redlight process. When prompted, type `TEST SETUP` to approve installing, reinstalling and removing the fixture. Press Enter to decline. The automated check uses the standalone Setup EXE in silent mode, then opens the installed app and tests running-host reinstall, registered ordinary and quiet uninstall, and interruption recovery. It uses temporary test settings and restores the user PATH. The terminal prints the separate `Redlight-installer-…json` evidence file. Keep it with your portable results ZIP.
+
+To use the visible installer outside the test, double-click the standalone Setup EXE. The lifecycle test needs the account to be empty when it starts.
+
 ## Record Start, Search and Quick Settings
 
 When the double-click launcher asks whether to record Windows surface observations, enter `Y`. Add `-ObserveWindowsSurfaces` to an SDR or HDR PowerShell command for the same prompts. This uses the isolated portable run and does not take screenshots.

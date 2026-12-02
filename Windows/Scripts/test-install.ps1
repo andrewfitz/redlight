@@ -6,11 +6,16 @@ param(
     [string]$Archive,
     [string]$EvidencePath,
     [string]$SetupExe,
-    [switch]$Headless
+    [switch]$Headless,
+    [switch]$ManualPhysical
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# The physical kit puts its launcher beside this script. Direct invocation from the kit always requires consent.
+if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Run-Redlight-Physical-Check.cmd') -PathType Leaf) {
+    $ManualPhysical = $true
+}
 $archivePath = (Resolve-Path -LiteralPath $Archive).Path
 if ($PSVersionTable.PSEdition -ne 'Desktop') {
     $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
@@ -18,6 +23,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop') {
     if ($EvidencePath) { $arguments += @('-EvidencePath', $EvidencePath) }
     if ($SetupExe) { $arguments += @('-SetupExe', (Resolve-Path -LiteralPath $SetupExe).Path) }
     if ($Headless) { $arguments += '-Headless' }
+    if ($ManualPhysical) { $arguments += '-ManualPhysical' }
     & $windowsPowerShell @arguments
     if ($LASTEXITCODE -ne 0) { throw "Installer verification exited with $LASTEXITCODE." }
     return
@@ -63,6 +69,36 @@ $results = [ordered]@{
 
 function Assert-True([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw $Message }
+}
+
+function Get-VerifiedPhysicalFile([string]$Path) {
+    $file = Get-Item -LiteralPath $Path
+    $sidecar = Get-Item -LiteralPath "$($file.FullName).sha256"
+    foreach ($entry in $file, $sidecar) {
+        Assert-True (!$entry.PSIsContainer -and !($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) `
+            "Expected an ordinary file at $($entry.FullName)."
+    }
+    $digest = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+    $published = (Get-Content -LiteralPath $sidecar.FullName -Raw).TrimEnd()
+    Assert-True ($published -ieq "$digest  $($file.Name)" -and $published.EndsWith("  $($file.Name)", [StringComparison]::Ordinal)) `
+        "SHA256 or name differs from the sidecar for $($file.Name)."
+    $digest.ToLowerInvariant()
+}
+
+function Assert-ManualPhysicalState {
+    Assert-True (!$previousProfile -and ![Environment]::GetEnvironmentVariable('REDLIGHT_PROFILE_DIR', 'User') -and
+        ![Environment]::GetEnvironmentVariable('REDLIGHT_PROFILE_DIR', 'Machine')) 'A Redlight profile override already exists.'
+    foreach ($path in @((Join-Path $localAppData 'Redlight'),
+            (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Redlight'), "$launcher.pending",
+            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Cinesomatic.Redlight_is1')) {
+        Assert-True (!(Test-Path -LiteralPath $path)) "Existing Redlight state at $path. Use a fresh disposable Windows account."
+    }
+    $saved = @(Get-ChildItem -LiteralPath $installParent -Filter 'Redlight.saved-*' -Force -ErrorAction SilentlyContinue)
+    Assert-True (!$saved.Count) 'Saved Redlight installation files already exist.'
+    $userPath = Get-RawUserPath
+    Assert-True (!$userPath -or $installed -notin ($userPath.Value -split ';')) 'The user PATH already points to Redlight.'
+    $active = @(Get-Process -Name redlight -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
+    Assert-True (!$active.Count) 'A Redlight command is active in this session.'
 }
 
 function Invoke-StandaloneSetup([bool]$AllowUnsigned, [int]$ExpectedExitCode, [string]$LogName) {
@@ -195,14 +231,10 @@ function Get-RawUserPath {
     finally { $key.Dispose() }
 }
 
-try {
-    try { $acquired = $testMutex.WaitOne(0) }
-    catch [Threading.AbandonedMutexException] { $acquired = $true }
-    Assert-True $acquired 'Another Redlight installer test is running.'
+function Assert-CleanInstallerTestState {
     foreach ($path in @($installed, $backup, $stage, $tombstone, $launcher, $recoveryLauncher, $shortcut, $resetShortcut, $appPathKey, $uninstallKey)) {
         Assert-True (-not (Test-Path -LiteralPath $path)) "Existing test state at $path."
     }
-    $installParent = Split-Path -Parent $installed
     if (Test-Path -LiteralPath $installParent) {
         $parent = Get-Item -LiteralPath $installParent -Force
         $redirected = $parent.Attributes -band [IO.FileAttributes]::ReparsePoint
@@ -217,6 +249,48 @@ try {
     Assert-True ($competitors.Count -eq 0) 'The desktop session already has a Redlight process.'
     if (-not $Headless) {
         Assert-True ($session -ne 0 -and [Environment]::UserInteractive) 'Use an interactive Windows session.'
+    }
+}
+
+$installParent = Split-Path -Parent $installed
+$manualEvidenceApproved = $false
+try {
+    try { $acquired = $testMutex.WaitOne(0) }
+    catch [Threading.AbandonedMutexException] { $acquired = $true }
+    Assert-True $acquired 'Another Redlight installer test is running.'
+    Assert-CleanInstallerTestState
+    if ($ManualPhysical) {
+        Assert-True (!$Headless -and $SetupExe -and $packageName -clike '*-win-x64' -and $env:SESSIONNAME -notlike 'RDP-*') `
+            'Manual physical Setup checks require the x64 archive and Setup in an unlocked local desktop session.'
+        $windowsIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        try {
+            $principal = [Security.Principal.WindowsPrincipal]::new($windowsIdentity)
+            Assert-True (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'Run from an unelevated disposable standard account.'
+        } finally { $windowsIdentity.Dispose() }
+        $processors = @(Get-CimInstance Win32_Processor)
+        $os = Get-CimInstance Win32_OperatingSystem
+        Assert-True ($processors.Count -gt 0 -and !@($processors | Where-Object Architecture -ne 9).Count -and
+            $os.ProductType -eq 1 -and [int]$os.BuildNumber -ge 26100) 'Use a native AMD64 PC running Windows 11 24H2 or newer.'
+        Assert-ManualPhysicalState
+        $SetupExe = (Resolve-Path -LiteralPath $SetupExe).Path
+        $setupName = [IO.Path]::GetFileName($SetupExe)
+        Assert-True ($setupName -cin @("$packageName-setup.exe", "$packageName-setup-unsigned.exe")) 'Setup must be the matching standalone installer for this ZIP.'
+        $results.archiveSha256 = Get-VerifiedPhysicalFile $archivePath
+        $results.setupFile = $setupName
+        $results.setupSha256 = Get-VerifiedPhysicalFile $SetupExe
+        $results.windowsBuild = [int]$os.BuildNumber
+        if (!$EvidencePath) { $EvidencePath = "Redlight-installer-$([Guid]::NewGuid().ToString('N')).json" }
+        $EvidencePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EvidencePath)
+        Assert-True (!(Test-Path -LiteralPath $EvidencePath) -and (Test-Path -LiteralPath (Split-Path -Parent $EvidencePath) -PathType Container)) `
+            'Use a new evidence file in an existing directory.'
+        Write-Host 'This test installs, reinstalls, and removes a disposable Redlight copy in this account. Use a fresh account and keep this desktop unlocked.'
+        if ($setupName -clike '*-unsigned.exe') { Write-Host 'This is an unsigned development build. Continue only if you trust its source.' }
+        Assert-True ((Read-Host 'Type TEST SETUP to approve installing and removing the fixture') -ceq 'TEST SETUP') 'Setup lifecycle test declined.'
+        Assert-True ((Get-VerifiedPhysicalFile $archivePath) -ceq $results.archiveSha256 -and
+            (Get-VerifiedPhysicalFile $SetupExe) -ceq $results.setupSha256) 'The verified files changed while waiting for consent.'
+        Assert-CleanInstallerTestState
+        Assert-ManualPhysicalState
+        $manualEvidenceApproved = $true
     }
 
     [void][IO.Directory]::CreateDirectory($testRoot)
@@ -332,6 +406,12 @@ try {
     Assert-True (Test-Path -LiteralPath $cli -PathType Leaf) 'CLI is missing from the Stream Deck discovery path.'
     $installedVersion = (& $cli --version | Out-String).Trim()
     Assert-True ($LASTEXITCODE -eq 0 -and $installedVersion -ceq $portableVersion) "Installed CLI version was '$installedVersion'."
+    if ($ManualPhysical) {
+        $stockInventory = (Get-FileHash -LiteralPath (Join-Path $package 'SHA256SUMS.txt')).Hash
+        $installedInventory = (Get-FileHash -LiteralPath (Join-Path $installed 'SHA256SUMS.txt')).Hash
+        Assert-True ($installedInventory -ceq $stockInventory) 'Setup installed a different inventory from the verified kit ZIP.'
+        $results.installedInventorySha256 = $installedInventory.ToLowerInvariant()
+    }
     $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
     Assert-True ($link.TargetPath -eq $shell) 'Start menu shortcut points to the wrong executable.'
     $shellFolder = (New-Object -ComObject Shell.Application).NameSpace((Split-Path -Parent $shortcut))
@@ -520,7 +600,15 @@ finally {
         $testMutex.Dispose()
         $env:REDLIGHT_PROFILE_DIR = $previousProfile
         $json = $results | ConvertTo-Json -Depth 4
-        if ($EvidencePath) { Set-Content -LiteralPath $EvidencePath -Value $json -Encoding UTF8 }
-        else { $json }
+        if ($ManualPhysical -and $manualEvidenceApproved) {
+            $stream = [IO.File]::Open($EvidencePath, [IO.FileMode]::CreateNew)
+            try {
+                $writer = [IO.StreamWriter]::new($stream)
+                try { $writer.WriteLine($json) } finally { $writer.Dispose() }
+            } finally { $stream.Dispose() }
+            Write-Host "Installer evidence: $EvidencePath"
+        }
+        elseif (!$ManualPhysical -and $EvidencePath) { Set-Content -LiteralPath $EvidencePath -Value $json -Encoding UTF8 }
+        elseif (!$ManualPhysical) { $json }
     }
 }

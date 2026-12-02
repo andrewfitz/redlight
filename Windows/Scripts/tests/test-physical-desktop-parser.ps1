@@ -5,6 +5,9 @@ param([Parameter(Mandatory)][string]$KitDirectory)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $KitDirectory).Path
+if (!(Test-Path -LiteralPath (Join-Path $root 'test-install.ps1') -PathType Leaf)) {
+    throw 'The physical kit is missing its optional manual Setup lifecycle script.'
+}
 $scripts = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter '*.ps1')
 if (!$scripts.Count) { throw 'Extract the physical kit before testing its Windows PowerShell scripts.' }
 $failures = foreach ($script in $scripts) {
@@ -19,3 +22,11 @@ $failures = foreach ($script in $scripts) {
 if ($failures) { throw ($failures -join [Environment]::NewLine) }
 Write-Host "Windows PowerShell $($PSVersionTable.PSVersion) parsed all $($scripts.Count) physical kit scripts."
 $scripts | Sort-Object FullName | ForEach-Object { Write-Host $_.Name }
+
+$installer = Get-Content -LiteralPath (Join-Path $root 'test-install.ps1') -Raw
+$guard = $installer.IndexOf('Assert-ManualPhysicalState', $installer.IndexOf('if ($ManualPhysical) {', $installer.IndexOf('$manualEvidenceApproved = $false')))
+$consent = $installer.IndexOf("Read-Host 'Type TEST SETUP")
+$mutation = $installer.IndexOf('[void][IO.Directory]::CreateDirectory($testRoot)')
+if ($guard -lt 0 -or $consent -le $guard -or $mutation -le $consent) {
+    throw 'Manual Setup lifecycle must check existing state and require consent before mutation.'
+}

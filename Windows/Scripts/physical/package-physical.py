@@ -48,6 +48,7 @@ def main():
         (physical / "Test-RedlightHdr.ps1", "Test-RedlightHdr.ps1"),
         (physical / "HdrProfileProbe.cs", "HdrProfileProbe.cs"),
         (scripts / "test-product.ps1", "test-product.ps1"),
+        (scripts / "test-install.ps1", "test-install.ps1"),
         (scripts / "ProductSwatch.cs", "ProductSwatch.cs"),
         (scripts / "GpuEngineCounters.ps1", "GpuEngineCounters.ps1"),
         (scripts.parent / "PHYSICAL-PRODUCT.md", "README.md"),
