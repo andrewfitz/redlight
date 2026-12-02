@@ -34,6 +34,9 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Hdr')]
     [switch]$AllowTemporaryHdrProfile,
 
+    [Parameter(ParameterSetName = 'Hdr')]
+    [switch]$CheckHdrModeRecovery,
+
     [Parameter(Mandatory, ParameterSetName = 'HdrFallback')]
     [ValidateSet('Auto', 'ScRgb', 'Layered')]
     [string]$HdrFallback,
@@ -172,7 +175,9 @@ try {
     }
     $shell = Join-Path $payload 'RedlightShell.exe'
     if ($hdrRun) {
-        $hdrOptions = if ($HdrFallback) { @{ Fallback = $HdrFallback } } else { @{ AllowTemporaryHdrProfile = $true } }
+        $hdrOptions = if ($HdrFallback) { @{ Fallback = $HdrFallback } } else {
+            @{ AllowTemporaryHdrProfile = $true; CheckHdrModeRecovery = $CheckHdrModeRecovery }
+        }
         & (Join-Path $PSScriptRoot 'Test-RedlightHdr.ps1') -Executable $shell -DisplaySource $HdrDisplay `
             -ExpectedPathId $ExpectedHdrPathId -ExpectedMonitorPath $ExpectedHdrMonitorPath `
             -ObserveHdr:$ObserveHdr -ObserveWindowsSurfaces:$ObserveWindowsSurfaces -EvidencePath $result @hdrOptions

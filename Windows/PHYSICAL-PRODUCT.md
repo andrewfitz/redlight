@@ -90,7 +90,7 @@ Pick one source reported as `hdr` and replace `\\.\DISPLAY1` with that source be
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -HdrDisplay '\\.\DISPLAY1' -AllowTemporaryHdrProfile -ObserveHdr
 ```
 
-`-AllowTemporaryHdrProfile` authorizes the packaged app to temporarily install and select generated HDR profiles on the selected target. The test uses an isolated Redlight settings directory and snapshots the exact Windows profile selection before starting. Keep the display connected and leave its HDR and color-profile settings alone throughout the test.
+`-AllowTemporaryHdrProfile` authorizes the packaged app to temporarily install and select generated HDR profiles on the selected target. The test uses an isolated Redlight settings directory and snapshots the exact Windows profile selection before starting. Keep the display connected and leave its Windows color-profile settings alone. Change **Use HDR** only when the optional mode recovery check prompts you.
 
 For the visual prompts, open the included `HDR-Reference.png` in an HDR-capable viewer on the selected screen. Verify that the viewer is presenting HDR. You can substitute a known HDR test pattern and record the viewer and content in the prompt. The bundled 16-bit scene uses full-range Rec.2020 RGB and ST 2084 PQ. The upper row contains neutral patches encoded at 0, 1, 20, 100, 203, 400, 600, and 1000 cd/m² from left to right. The lower row contains saturated and mixed-color patches. Actual panel luminance depends on the display, viewer, tone mapping, and calibration. Keep the pattern windowed and record `skip` for any visible behavior you cannot verify. Omit `-ObserveHdr` for a run limited to host and Windows readback.
 
@@ -101,6 +101,18 @@ After Pause, Peek, Off, disabling the selected display and Quit, the test verifi
 An automated HDR pass can have partial or skipped visual evidence. The `visualEvidence` field reports `operatorObservation` when every prompted phase received a pass, `partial` when only some did, `skipped` when the recorded answers were all skips, or `notObserved` when there were no answers. A visual failure is recorded as `failed` and fails the overall check.
 
 If the test fails and a generated profile is still active, leave the tested monitor connected, quit the packaged Redlight instance, and run `redlight.exe restore-hdr` from the extracted package directory retained with the evidence. Recheck the profile list and panel baseline before reopening Redlight or rerunning the test.
+
+### HDR mode-change recovery
+
+To check recovery from HDR to SDR and back while Redlight is running, add `-CheckHdrModeRecovery` to the native HDR command. The double-click launcher uses the original sequence. This extension requires readable Windows profile defaults and hashes for any named default on every active display.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -HdrDisplay '\\.\DISPLAY1' -AllowTemporaryHdrProfile -CheckHdrModeRecovery -ObserveHdr
+```
+
+When prompted after the dimming test, select the indicated monitor in **Settings > System > Display > HDR**, turn **Use HDR** off, and press Enter once the desktop settles. Wait for the kit to verify SDR, then turn **Use HDR** back on for the same display and press Enter again. Some displays expose a separate SDR wide-color mode. This check requires Windows to report SDR. Keep the monitors and Windows profile settings as they were at setup. With `-ObserveHdr`, use the reference pattern to record whether HDR dimming returns after the second toggle.
+
+The kit waits for three consecutive matching readbacks in each mode. It checks that the generated profile is removed in SDR, the original profile readback is restored, and the same packaged host applies HDR dimming again with the same settings. After Quit it verifies the full HDR baseline and removal of generated profiles. `product.json` records the result in `hdrModeRecovery` and the transition readbacks in `modeRecoverySdr` and `modeRecoveryHdr`. Standard runs and fallback runs record this check as skipped. If a transition fails while **Use HDR** may still be off, follow the cleanup prompt to turn it back on for the selected monitor.
 
 ### HDR fallback without profile changes
 

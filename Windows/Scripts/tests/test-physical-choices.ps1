@@ -45,6 +45,25 @@ $unknown = [pscustomobject](New-Display 4 'unknown' $false)
 $mirrored = [pscustomobject](New-Display 5 'hdr' $true)
 $mirrored.Source = $native.Source
 
+$changedMode = [pscustomobject](New-Display 2 'sdr' $true)
+Require ((Get-RedlightModeRecoveryDisplay $native @($sdr, $changedMode) 'sdr').PathId -eq $native.PathId) 'Accept SDR on the same unmirrored target with other monitors connected.'
+Require (!(Get-RedlightModeRecoveryDisplay $native @($sdr, $changedMode) 'hdr')) 'Require HDR to return on the original target, even when another SDR display is present.'
+Require (!(Get-RedlightModeRecoveryDisplay $native @($sdr, $native) 'sdr')) 'Reject a toggle on the wrong monitor.'
+Require (!(Get-RedlightModeRecoveryDisplay $native @($changedMode, $mirrored) 'sdr')) 'Reject a mirrored source during recovery.'
+$changedMode.MonitorPath = 'replacement'
+Require (!(Get-RedlightModeRecoveryDisplay $native @($changedMode) 'sdr')) 'Reject hardware replacement that reuses source and path IDs.'
+$changedMode.MonitorPath = $native.MonitorPath
+$changedMode.PathId = 'newPath'
+Require (!(Get-RedlightModeRecoveryDisplay $native @($changedMode) 'sdr')) 'Reject a path change on the same monitor.'
+$changedMode.PathId = $native.PathId
+$changedMode.Mode = 'advancedColor'
+Require (!(Get-RedlightModeRecoveryDisplay $native @($changedMode) 'sdr')) 'Require a confirmed SDR mode.'
+Require (Test-RedlightModeRecoveryBaseline @($native, $sdr)) 'Known missing defaults permit a recovery check.'
+$sdr.System.Standard.Name = 'calibration.icc'
+Require (!(Test-RedlightModeRecoveryBaseline @($native, $sdr))) 'Require the file hash for a named profile on another active display.'
+$sdr.System.Standard.Sha256 = 'fixture-hash'
+Require (Test-RedlightModeRecoveryBaseline @($native, $sdr)) 'Verified named profiles permit a recovery check.'
+
 $result = Choose @($sdr) @('9', '2')
 Require ($result.Arguments.Backend -eq 'MonitorCompositor') 'SDR choices must use the existing backend parameters.'
 Require (Test-RedlightPhysicalSelection $result @($sdr)) 'An all-SDR desktop must allow the SDR route.'
@@ -91,6 +110,11 @@ foreach ($name in 'warm', 'pause', 'peekReleased', 'off', 'dim', 'displayOff', '
 }
 Require ((Get-RedlightVisualEvidence $phases $true $true) -eq 'operatorObservation') 'All fallback visual phases must pass for complete visual evidence.'
 Require ((Get-RedlightVisualEvidence $phases $true $false) -eq 'partial') 'Native checks also need observations of saturation and inversion.'
+$phases.desaturate = @{ observation = 'pass' }
+$phases.invert = @{ observation = 'pass' }
+Require ((Get-RedlightVisualEvidence $phases $true $false $true) -eq 'partial') 'Mode recovery runs require observation of the recovered HDR effect for complete visual evidence.'
+$phases.modeRecoveryHdr = @{ observation = 'pass' }
+Require ((Get-RedlightVisualEvidence $phases $true $false $true) -eq 'operatorObservation') 'Record the return of the HDR effect as part of complete visual evidence.'
 
 $surfaceKey = 'windows:monitor:' + $sdr.MonitorPath.ToUpperInvariant()
 $single = Get-RedlightSurfaceDisplay @($sdr, $native) $sdr.Source 'sdr' $surfaceKey
@@ -194,6 +218,26 @@ $tokens = $null
 $errors = $null
 $scriptAst = [Management.Automation.Language.Parser]::ParseFile($hdrRunner, [ref]$tokens, [ref]$errors)
 Require (!$errors.Count) 'The HDR runner must parse before its command sequence can be checked.'
+$runner = Join-Path (Split-Path $PSScriptRoot) 'physical/Test-RedlightPhysical.ps1'
+$null = [Management.Automation.Language.Parser]::ParseFile($runner, [ref]$tokens, [ref]$errors)
+Require (!$errors.Count) 'The physical runner must parse with the mode recovery switch.'
+& {
+    $phaseReader = $scriptAst.Find({ param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Save-HdrPhase'
+    }, $false)
+    # The real readback poller must discard earlier matches after a transient mode change.
+    $body = [scriptblock]::Create($phaseReader.Extent.Text)
+    . $body
+    $samples = [Collections.Generic.Queue[string]]::new([string[]]@('sdr', 'sdr', 'unknown', 'sdr', 'sdr', 'sdr'))
+    $report = @{ phases = @{} }
+    $Fallback = $false
+    $ObserveHdr = $false
+    function Read-HdrPhase { @{ mode = $samples.Dequeue() } }
+    function Start-Sleep { param([int]$Milliseconds) }
+    Save-HdrPhase 'modeRecoverySdr' { param($readback) $readback.mode -eq 'sdr' } '' -StableSamples 3
+    Require ($samples.Count -eq 0 -and $report.phases.modeRecoverySdr.consecutiveMatchingSamples -eq 3) `
+        'A transient mode must reset the consecutive matching samples required for recovery.'
+}
 $workflow = $scriptAst.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] } | Select-Object -Last 1
 $sequence = @($workflow.Body.FindAll({ param($node)
     $node -is [Management.Automation.Language.CommandAst] -and

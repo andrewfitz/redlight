@@ -119,10 +119,34 @@ function Test-RedlightPhysicalSelection($Selection, [object[]]$Displays) {
     $display.Count -eq 1 -and (Get-RedlightHdrOptions $display[0] $Displays)[$Selection.Mode]
 }
 
-function Get-RedlightVisualEvidence([Collections.IDictionary]$Phases, [bool]$Requested, [bool]$Fallback) {
+function Get-RedlightModeRecoveryDisplay($Target, [object[]]$Displays, [string]$Mode) {
+    $matching = @($Displays | Where-Object {
+        $_.Source -eq $Target.Source -or $_.PathId -eq $Target.PathId -or $_.MonitorPath -eq $Target.MonitorPath
+    })
+    if ($matching.Count -eq 1 -and $matching[0].Source -eq $Target.Source -and
+        $matching[0].PathId -eq $Target.PathId -and $matching[0].MonitorPath -eq $Target.MonitorPath -and
+        $matching[0].Mode -eq $Mode) { $matching[0] }
+}
+
+function Test-RedlightModeRecoveryBaseline([object[]]$Displays) {
+    $emptyOrSuccess = @(0, -2147024894, -2147023728)
+    foreach ($display in $Displays) {
+        foreach ($scope in @($display.System, $display.User)) {
+            if (!$scope -or $scope.AssociationResult -notin $emptyOrSuccess) { return $false }
+            foreach ($profile in @($scope.Standard, $scope.Extended)) {
+                if (!$profile -or $profile.Result -notin $emptyOrSuccess -or
+                    ($profile.Name -and !$profile.Sha256)) { return $false }
+            }
+        }
+    }
+    $Displays.Count -gt 0
+}
+
+function Get-RedlightVisualEvidence([Collections.IDictionary]$Phases, [bool]$Requested, [bool]$Fallback, [bool]$ModeRecovery) {
     if (!$Requested) { return 'notObserved' }
     $expected = @('warm', 'pause', 'peekReleased', 'off', 'dim', 'displayOff', 'quit')
     if (!$Fallback) { $expected += 'desaturate', 'invert' }
+    if ($ModeRecovery) { $expected += 'modeRecoveryHdr' }
     $answers = @($expected | ForEach-Object { $Phases[$_].observation })
     if ('fail' -in $answers) { return 'failed' }
     $count = @($answers | Where-Object { $_ -eq 'pass' }).Count

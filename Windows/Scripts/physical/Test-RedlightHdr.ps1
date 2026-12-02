@@ -10,6 +10,7 @@ param(
     [string]$ExpectedMonitorPath,
     [Parameter(Mandatory)][string]$EvidencePath,
     [Parameter(Mandatory, ParameterSetName = 'Profile')][switch]$AllowTemporaryHdrProfile,
+    [Parameter(ParameterSetName = 'Profile')][switch]$CheckHdrModeRecovery,
     [Parameter(Mandatory, ParameterSetName = 'Fallback')]
     [ValidateSet('Auto', 'ScRgb', 'Layered')][string]$Fallback,
     [switch]$ObserveHdr,
@@ -53,6 +54,10 @@ $report = [ordered]@{
     visualEvidence = 'notObserved'
     displaySource = $DisplaySource
     phases = [ordered]@{}
+    hdrModeRecovery = [ordered]@{
+        outcome = $(if ($CheckHdrModeRecovery) { 'pending' } else { 'skipped' })
+        reason = $(if ($Fallback) { 'Requires the HDR calibration profile route.' } elseif (!$CheckHdrModeRecovery) { 'Not requested.' })
+    }
     commands = [Collections.Generic.List[string]]::new()
     errors = [Collections.Generic.List[string]]::new()
 }
@@ -64,6 +69,7 @@ $attemptedStart = $false
 $baseline = $null
 $installedBefore = @()
 $displayKey = $null
+$restoreHdrMode = $false
 
 function ComparisonJson($Value) {
     ConvertTo-Json -InputObject $Value -Depth 8 -Compress
@@ -103,7 +109,7 @@ function Read-HdrPhase {
     $status = Invoke-HdrCli @('status')
     $native = @([RedlightAcceptance.HdrProfileProbe]::Read())
     $installed = @([RedlightAcceptance.HdrProfileProbe]::InstalledRedlightProfiles())
-    [ordered]@{
+    $phase = [ordered]@{
         native = $native
         hostRunning = [bool]$status.running
         output = $status.outputReports | Where-Object key -eq $displayKey | Select-Object -First 1
@@ -119,6 +125,14 @@ function Read-HdrPhase {
         generatedFilesStillInstalled = @($installed | Where-Object { $_ -notin $installedBefore })
         previousGeneratedFilesMissing = @($installedBefore | Where-Object { $_ -notin $installed })
     }
+    if ($CheckHdrModeRecovery) {
+        $hostProcess = @(Get-Process -Name 'Redlight.Host' -ErrorAction SilentlyContinue |
+            Where-Object { $_.SessionId -eq $sessionId -and $_.Path -eq $hostExe })
+        $phase.hostIdentity = if ($hostProcess.Count -eq 1) {
+            [ordered]@{ id = $hostProcess[0].Id; startedUtcTicks = $hostProcess[0].StartTime.ToUniversalTime().Ticks }
+        }
+    }
+    $phase
 }
 
 function Test-ActiveProfile($Readback) {
@@ -162,15 +176,18 @@ function Test-ActiveFallback($Readback) {
         $output.state -eq 'active' -and $output.displayMode -eq 'hdr' -and $output.profileState -ne 'active'
 }
 
-function Save-HdrPhase([string]$Name, [scriptblock]$Accept, [string]$Prompt) {
+function Save-HdrPhase([string]$Name, [scriptblock]$Accept, [string]$Prompt, [int]$StableSamples = 1) {
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    $consecutive = 0
     do {
         $readback = Read-HdrPhase
         $report.phases[$Name] = $readback
         if ($Fallback -and !(Test-UnchangedProfiles $readback)) {
             throw "The display configuration or profile readback changed during HDR fallback phase $Name."
         }
-        if (& $Accept $readback) {
+        if (& $Accept $readback) { $consecutive++ } else { $consecutive = 0 }
+        if ($StableSamples -gt 1) { $readback.consecutiveMatchingSamples = $consecutive }
+        if ($consecutive -ge $StableSamples) {
             if ($ObserveHdr -and $Prompt) {
                 do { $answer = Read-Host "$Prompt Enter pass, fail or skip" }
                 until ($answer -in @('pass', 'fail', 'skip'))
@@ -183,6 +200,42 @@ function Save-HdrPhase([string]$Name, [scriptblock]$Accept, [string]$Prompt) {
         Start-Sleep -Milliseconds 250
     } while ([DateTime]::UtcNow -lt $deadline)
     throw "HDR $Name did not reach the expected state. See the Windows profile and host readback."
+}
+
+function Test-ModeRecoveryHost($Readback, $Before) {
+    $Readback.hostIdentity -and (ComparisonJson $Readback.hostIdentity) -ceq (ComparisonJson $Before.hostIdentity) -and
+        $Readback.hostRunning -and $Readback.on -and $Readback.displayEnabled -and !$Readback.fading -and
+        !$Readback.pausedUntil -and !$Readback.peeking -and !$Readback.outputError -and
+        $Readback.otherActiveOutputs.Count -eq 0 -and $Readback.color -eq $Before.color -and
+        $Readback.whitepoint -eq $Before.whitepoint
+}
+
+function Confirm-HdrModeRecovery {
+    $before = $report.phases.displayOn
+    if (!(Test-ModeRecoveryHost $before $before) -or $before.whitepoint -ne 55) {
+        throw 'The active HDR readback did not identify one running packaged host with dimming enabled.'
+    }
+    $monitor = "$($target.Name -replace '[\p{Cc}]', '') ($($target.Source))"
+    $script:restoreHdrMode = $true
+    $null = Read-Host "On $monitor, turn Use HDR OFF in Settings > System > Display > HDR. Keep the display connected and press Enter when it settles"
+    Save-HdrPhase 'modeRecoverySdr' {
+        param($r)
+        $sdr = Get-RedlightModeRecoveryDisplay $target $r.native 'sdr'
+        $sdr -and (Test-ModeRecoveryHost $r $before) -and $r.output.displayMode -eq 'sdr' -and
+            $r.output.profileState -ne 'active' -and $r.generatedFilesStillInstalled.Count -eq 0 -and
+            $r.previousGeneratedFilesMissing.Count -eq 0 -and $sdr.ScopeResult -eq $target.ScopeResult -and
+            $sdr.Scope -eq $target.Scope -and (ComparisonJson $sdr.System) -ceq (ComparisonJson $target.System) -and
+            (ComparisonJson $sdr.User) -ceq (ComparisonJson $target.User) -and
+            (ComparisonJson @($r.native | Where-Object PathId -ne $target.PathId)) -ceq
+                (ComparisonJson @($baseline | Where-Object PathId -ne $target.PathId))
+    } '' -StableSamples 3
+    $null = Read-Host "On the same $monitor, turn Use HDR back ON and press Enter when it settles"
+    Save-HdrPhase 'modeRecoveryHdr' {
+        param($r)
+        (Get-RedlightModeRecoveryDisplay $target $r.native 'hdr') -and
+            (Test-ModeRecoveryHost $r $before) -and (Test-ActiveProfile $r)
+    } 'Did the HDR dimming return on the selected monitor?' -StableSamples 3
+    $script:restoreHdrMode = $false
 }
 
 function Save-Restored([string]$Name, [string]$Prompt, [scriptblock]$Check = { $true }) {
@@ -232,6 +285,10 @@ try {
     if (($ExpectedPathId -and $target.PathId -ne $ExpectedPathId) -or
         ($ExpectedMonitorPath -and $target.MonitorPath -ne $ExpectedMonitorPath)) {
         throw 'The selected HDR display changed. Reopen the launcher and select the display again.'
+    }
+    if ($CheckHdrModeRecovery -and (!(Get-RedlightModeRecoveryDisplay $target $baseline 'hdr') -or
+        !(Test-RedlightModeRecoveryBaseline $baseline))) {
+        throw 'The HDR mode recovery check requires one stable target and a verifiable Windows profile baseline on every active display.'
     }
     $currentUserScope = $target.ScopeResult -eq 0 -and $target.Scope -eq 1
     $usableMhc2 = $target.CalibrationResult -eq 0 -and $target.SupportsMhc2 -and
@@ -378,19 +435,37 @@ try {
     Save-Restored 'displayOff' 'Did disabling the selected display restore its baseline appearance?' { param($r) !$r.displayEnabled }
     $null = Invoke-HdrCli @('display', $selector, 'on')
     Save-Active 'displayOn'
+    if ($CheckHdrModeRecovery) { Confirm-HdrModeRecovery }
     Stop-HdrHost
     Save-Restored 'quit' 'Did Quit restore the baseline appearance?' { param($r) !$r.hostRunning }
     if (Test-Path -LiteralPath $journal) { throw 'The HDR recovery journal remains after Quit.' }
+    if ($CheckHdrModeRecovery) { $report.hdrModeRecovery.outcome = 'passed' }
     $attemptedStart = $false
     $report.passed = $true
 } catch {
     $report.errors.Add($_.Exception.Message)
+    if ($CheckHdrModeRecovery) {
+        $report.hdrModeRecovery.outcome = 'failed'
+        $report.hdrModeRecovery.reason = $_.Exception.Message
+    }
     throw
 } finally {
     if ($attemptedStart) {
+        if ($restoreHdrMode) {
+            Write-Warning 'Set Use HDR back to ON for the selected monitor in Windows Settings to restore the original display mode.'
+        }
         try {
             Stop-HdrHost
+        } catch {
+            $report.errors.Add($_.Exception.Message)
+            Write-Warning "The HDR host could not be stopped. Keep the isolated profile and evidence under $(Split-Path $EvidencePath)."
+        }
+        try {
+            if ($restoreHdrMode) {
+                $null = Read-Host 'In Settings, confirm Use HDR is back ON for the selected monitor, then press Enter to verify cleanup'
+            }
             Save-Restored 'cleanup' '' { param($r) !$r.hostRunning }
+            if (Test-Path -LiteralPath $journal) { throw 'The HDR recovery journal remains after cleanup.' }
         } catch {
             $report.errors.Add($_.Exception.Message)
             Write-Warning "HDR cleanup requires attention. Keep the isolated profile and evidence under $(Split-Path $EvidencePath)."
@@ -398,7 +473,7 @@ try {
     }
     $env:REDLIGHT_PROFILE_DIR = $previousProfile
     $env:REDLIGHT_WINDOWS_FORCE_LAYERED_OVERLAY = $previousForcedOverlay
-    $report.visualEvidence = Get-RedlightVisualEvidence $report.phases ([bool]$ObserveHdr) ([bool]$Fallback)
+    $report.visualEvidence = Get-RedlightVisualEvidence $report.phases ([bool]$ObserveHdr) ([bool]$Fallback) ([bool]$CheckHdrModeRecovery)
     if ($ObserveWindowsSurfaces) {
         $verdict = Get-RedlightSurfaceVerdict $report.windowsSurfaces $report.passed
         $report.windowsSurfaces.outcome = $verdict.outcome
