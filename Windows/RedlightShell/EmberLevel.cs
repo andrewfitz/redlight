@@ -602,7 +602,7 @@ internal sealed class EmberLevel : StackPanel
     {
         var direction = upper ? "high" : "low";
         var name = $"{title} {direction} limit";
-        var editor = PercentSlider(name, $"EditLimit-{channel}-{direction}");
+        var editor = PercentSlider(name, $"EditLimit-{channel}-{direction}", FormatValue);
         editor.Width = 170;
         var pinned = low == high;
         editor.Minimum = !pinned && upper ? low : 0;
@@ -653,9 +653,13 @@ internal sealed class EmberLevel : StackPanel
 
     private sealed record Flag(Grid Body, TextBlock Text, Border Plate, Polygon Tip, EmberLimitThumb Host);
 
-    private static Slider PercentSlider(string label, string id)
+    private static Slider PercentSlider(string label, string id, Func<double, string>? valueText = null)
     {
-        var control = new Slider { Minimum = 0, Maximum = 100, StepFrequency = 1, SmallChange = 1, LargeChange = 10 };
+        Slider control = valueText is null ? new Slider() : new LimitEditorSlider(valueText);
+        control.Minimum = 0;
+        control.Maximum = 100;
+        control.StepFrequency = control.SmallChange = 1;
+        control.LargeChange = 10;
         AutomationProperties.SetName(control, label);
         AutomationProperties.SetAutomationId(control, id);
         return control;

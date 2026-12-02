@@ -790,6 +790,48 @@ function Test-MainSliderDrag($Popup,[string]$Channel,[int[]]$Stops,[int]$Ceiling
     [ordered]@{ channel=$Channel; stops=$samples; grabberContrast=$inkContrast; released=$range.Current.Value; hostTarget=$settled.$Channel.target }
 }
 
+function Test-LimitEditorValues($Popup) {
+    $prior = (Invoke-Redlight @('status')).limits.whitepoint
+    try {
+        $null = Invoke-Redlight @('limits','whitepoint','36','79')
+        foreach ($side in 'high','low') {
+            $upper = $side -eq 'high'
+            $before = if ($upper) { 79 } else { 36 }
+            $flag = Wait-Control $Popup "Limit-whitepoint-$side"
+            $null = Wait-For 'The main control shows the expected limit' {
+                $flag.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern).Current.Value
+            } { param($value) $value -eq $before }
+            $flag.SetFocus()
+            Wait-PopupForeground $Popup
+            [RedlightAcceptance.Native]::PressKey(0x0D)
+            $editor = Wait-For "The $side limit editor takes focus" {
+                [Windows.Automation.AutomationElement]::FocusedElement
+            } { param($element) $element -and $element.Current.AutomationId -eq "EditLimit-whitepoint-$side" }
+            $range = $editor.GetCurrentPattern([Windows.Automation.RangeValuePattern]::Pattern)
+            $text = $editor.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+            Assert-Equal $range.Current.Minimum $(if ($upper) { 36 } else { 0 }) 'Edit limit numeric minimum'
+            Assert-Equal $range.Current.Maximum $(if ($upper) { 100 } else { 80 }) 'Edit limit numeric maximum'
+            Assert-True (!$range.Current.IsReadOnly) 'The numeric limit must remain writable.'
+            Assert-Equal $text.Current.Value "$before%" 'Absolute limit value at focus'
+            [RedlightAcceptance.Native]::PressKey(0x27)
+            $next = $before + 1
+            $null = Wait-For 'One arrow advances both numeric and formatted limit values' {
+                $range.Current.Value -eq $next -and $text.Current.Value -eq "$next%"
+            } { param($matchesValue) $matchesValue }
+            [RedlightAcceptance.Native]::PressKey(0x09)
+            $null = Wait-For 'Apply receives keyboard focus' {
+                [Windows.Automation.AutomationElement]::FocusedElement.Current.AutomationId
+            } { param($id) $id -eq "ApplyLimit-whitepoint-$side" }
+            [RedlightAcceptance.Native]::PressKey(0x0D)
+            $null = Wait-For 'Apply commits the edited bound' { (Invoke-Redlight @('status')).limits.whitepoint } {
+                param($bounds) $bounds.max -eq 80 -and $bounds.min -eq $(if ($upper) { 36 } else { 37 })
+            }
+        }
+    } finally {
+        $null = Invoke-Redlight @('limits','whitepoint',[string]$prior.min,[string]$prior.max)
+    }
+}
+
 function Test-SolarTint($Popup) {
     $prior = Invoke-Redlight @('status')
     $warm = $null
@@ -2099,6 +2141,8 @@ try {
     }
     $results.ui.learnedChartsAccessible = $true
     Invoke-Control (Wait-Control $window 'SettingsBack')
+    Test-LimitEditorValues $window
+    $results.ui.limitEditorsExposeAbsoluteValues = $true
     $results.ui.solarTint = Test-SolarTint $window
     $previousLimits = (Invoke-Redlight @('status')).limits.color
     $null = Invoke-Redlight @('limits','color','50','50')

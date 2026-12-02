@@ -660,14 +660,18 @@ internal sealed partial class SettingsPage : StackPanel
         messageSeverity = severity;
         if (error is null)
             return;
+        bool alreadyOpen = error.IsOpen;
         error.Severity = severity;
         error.Message = text ?? "";
         error.IsOpen = text is not null;
         if (text is not null)
         {
             error.StartBringIntoView();
-            FrameworkElementAutomationPeer.CreatePeerForElement(error)?.RaiseNotificationEvent(
-                AutomationNotificationKind.Other, AutomationNotificationProcessing.ImportantMostRecent, text, "SettingsMessage");
+            // InfoBar announces itself on opening. A repeated or updated warning
+            // in an already-open bar needs its own notification.
+            if (alreadyOpen)
+                FrameworkElementAutomationPeer.CreatePeerForElement(error)?.RaiseNotificationEvent(
+                    AutomationNotificationKind.Other, AutomationNotificationProcessing.ImportantMostRecent, text, "SettingsMessage");
         }
     }
 
