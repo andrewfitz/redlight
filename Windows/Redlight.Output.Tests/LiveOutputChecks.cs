@@ -128,14 +128,14 @@ internal static class LiveOutputChecks
         using (var laterTopmost = new DesktopSwatch(startOffscreen: true))
         {
             laterTopmost.SetColor(bluePatch);
-            laterTopmost.MoveBelowFilterToSamplePoint(useCompositor ? "Redlight color effect" : "Redlight display tint",
+            laterTopmost.MoveIntoFilteredArea(useCompositor ? "Redlight color effect" : "Redlight display tint",
                 Environment.ProcessId);
             laterTopmost.WaitFor(pixel => Matches(pixel, bluePatch));
             Require(DesktopSwatch.GetForegroundWindow() == foreground,
                 "Restoring the filter above a new topmost window changed the foreground window.");
         }
         swatch.WaitFor(pixel => Matches(pixel, 0xffffff));
-        Console.WriteLine("A newly shown topmost window stayed filtered without changing foreground focus.");
+        Console.WriteLine("A topmost window moved into the filtered area and stayed filtered without changing foreground focus.");
         if (expectGpuTint)
             VerifyCrossProcessClick(swatch, tint);
 

@@ -62,22 +62,25 @@ internal sealed class DesktopSwatch : IDisposable
             }
             Thread.Sleep(25);
         } while (timer.Elapsed < TimeSpan.FromSeconds(4));
-        throw new InvalidOperationException("The filter did not regain its position above an offscreen topmost swatch.");
+        throw new InvalidOperationException("The filter did not regain its position above the topmost swatch.");
     }
 
-    internal void MoveBelowFilterToSamplePoint(string filterTitle, int processId)
+    internal void MoveIntoFilteredArea(string filterTitle, int processId)
     {
-        WaitForFilterAbove(filterTitle, processId);
+        // Let the offscreen show notification settle. The move preserves Z-order
+        // so the filter has to react when the existing window enters its area.
+        Thread.Sleep(400);
         const uint noActivateOrReorder = 0x0014;
         if (!SetWindowPos(window, 0, originX, originY, Size, Size, noActivateOrReorder))
             throw new InvalidOperationException("The offscreen swatch could not move into the sample.");
+        WaitForFilterAbove(filterTitle, processId);
     }
 
     internal static void RunClickTarget(int filterProcess)
     {
         using var swatch = new DesktopSwatch(startOffscreen: true);
         swatch.SetColor(ClickTargetColor);
-        swatch.MoveBelowFilterToSamplePoint("Redlight display tint", filterProcess);
+        swatch.MoveIntoFilteredArea("Redlight display tint", filterProcess);
         Console.WriteLine(swatch.window);
         while (swatch.clicks == 0 && GetMessage(out var message, 0, 0, 0) > 0)
             DispatchMessage(in message);

@@ -32,8 +32,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private readonly string windowClass = $"Redlight.Output.{Guid.NewGuid():N}";
     private readonly WindowProcedure procedure;
     private readonly WinEventProcedure orderProcedure;
-    private nint foregroundOrderHook, objectOrderHook;
+    private nint foregroundOrderHook, objectOrderHook, windowLocationHook;
     private bool checkOrderPending, orderRetryTimer;
+    private const uint ObjectLocationChanged = 0x800B;
     private const nuint OrderRetryTimerId = 2;
     private const nuint HdrUpdateTimerId = 3;
     private const nuint SettingsTimerId = 4;
@@ -547,7 +548,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             StopWindowOrderWatch();
             return;
         }
-        if (foregroundOrderHook != 0 && objectOrderHook != 0)
+        if (foregroundOrderHook != 0 && objectOrderHook != 0 && windowLocationHook != 0)
             return;
 
         // Skip only our rendering thread. The HUD runs on the services thread.
@@ -556,7 +557,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             foregroundOrderHook = SetWinEventHook(3, 3, 0, orderProcedure, 0, 0, skipOwnThread);
         if (objectOrderHook == 0)
             objectOrderHook = SetWinEventHook(0x8002, 0x8004, 0, orderProcedure, 0, 0, skipOwnThread);
-        if (foregroundOrderHook == 0 || objectOrderHook == 0)
+        if (windowLocationHook == 0)
+            windowLocationHook = SetWinEventHook(ObjectLocationChanged, ObjectLocationChanged, 0, orderProcedure, 0, 0, skipOwnThread);
+        if (foregroundOrderHook == 0 || objectOrderHook == 0 || windowLocationHook == 0)
         {
             if (!orderRetryTimer)
                 orderRetryTimer = SetTimer(watcher, OrderRetryTimerId, 2000, 0) != 0;
@@ -575,7 +578,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             UnhookWinEvent(foregroundOrderHook);
         if (objectOrderHook != 0)
             UnhookWinEvent(objectOrderHook);
-        foregroundOrderHook = objectOrderHook = 0;
+        if (windowLocationHook != 0)
+            UnhookWinEvent(windowLocationHook);
+        foregroundOrderHook = objectOrderHook = windowLocationHook = 0;
         if (checkOrderPending)
         {
             KillTimer(watcher, OrderCheckTimerId);
@@ -593,6 +598,10 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     {
         if (checkOrderPending || (overlays.Count == 0 && compositors.Count == 0) ||
             window == 0 || childId != 0 || eventId == 0x8003) // EVENT_OBJECT_HIDE
+            return;
+        // A topmost window can enter the filtered area without changing its Z-order.
+        const int extendedStyle = -20, topmostStyle = 0x8;
+        if (eventId == ObjectLocationChanged && (objectId != 0 || (GetWindowLong(window, extendedStyle) & topmostStyle) == 0))
             return;
         // Reordering top-level children can be reported on the desktop's client object.
         if (window != GetDesktopWindow() && (objectId != 0 || GetAncestor(window, 2) != window))
@@ -620,7 +629,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         {
             if (!GetWindowRect(filter, out Rect bounds))
                 continue;
-            // A topmost window on another monitor can move here without changing its Z-order.
+            // Only raise the filter for windows that intersect its monitor.
             inspectedWindows.Clear();
             for (nint above = GetWindow(filter, 3); above != 0 && inspectedWindows.Add(above); above = GetWindow(above, 3))
             {

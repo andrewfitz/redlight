@@ -104,6 +104,9 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     internal static extern nint GetWindow(nint window, uint command);
 
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    internal static extern int GetWindowLong(nint window, int index);
+
     [DllImport("user32.dll")]
     internal static extern bool IsWindowVisible(nint window);
 
