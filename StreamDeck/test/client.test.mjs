@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -109,13 +110,26 @@ const stdioFixture = `
       { status: { running: true, pid: process.pid, args } };
     process.stdout.write(JSON.stringify(reply) + "\\n");
   });
+  process.send("ready");
 `;
 
 test("Persistent CLI serializes concurrent requests and recovers without retrying mutations", async (t) => {
   let launches = 0;
   const transport = new StdioTransport(async () => {
     launches += 1;
-    return spawn(process.execPath, ["-e", stdioFixture], { stdio: "pipe", windowsHide: true });
+    const child = spawn(process.execPath, ["-e", stdioFixture], {
+      stdio: ["pipe", "pipe", "pipe", "ipc"],
+      windowsHide: true,
+    });
+    try {
+      // Time the transport request after the interpreter has installed its reader.
+      const [message] = await once(child, "message", { signal: AbortSignal.timeout(8_000) });
+      assert.equal(message, "ready");
+      return child;
+    } catch (error) {
+      child.kill();
+      throw error;
+    }
   }, 750);
   t.after(() => transport.close());
 
