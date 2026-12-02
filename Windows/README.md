@@ -68,7 +68,7 @@ Diagnostics writes the report to standard output and returns exit code 0 when th
 
 ### Emergency display reset
 
-Open **Redlight - Reset display** from Start, or press **Windows+R**, enter `redlight.exe reset --force`, and press **Enter**. For a portable copy, use the full quoted path to the extracted `redlight.exe` followed by `reset --force`.
+If the tray shows **Engine disconnected**, try **Reconnect**. If the host still fails to respond and the screen stays tinted, open **Redlight - Reset display** from Start, or press **Windows+R**, enter `redlight.exe reset --force`, and press **Enter**. For a portable copy, use the full quoted path to the extracted `redlight.exe` followed by `reset --force`.
 
 The command works with Redlight closed. If the host is running, the command requests a graceful shutdown first. If the host hangs, the command can terminate a verified desktop owner from the same Redlight installation. The command recovers Redlight-owned HDR profile associations and checks each active SDR source on the unlocked local desktop. For SDR it prefers a matching captured calibration and otherwise applies a linear ramp, which may temporarily replace custom calibration. To recover only HDR profiles after a crash, close Redlight and run `redlight.exe restore-hdr`. Reconnect a display if its recovery is pending. Uninstall preserves the installation while a profile still needs recovery. Run it in PowerShell for per-display results or add `--json` for machine-readable results. The reset preserves your preferences. Check the per-display results for any calibration or profile that still needs recovery before reopening Redlight. Quit and uninstall restore only display state that Redlight still owns.
 
