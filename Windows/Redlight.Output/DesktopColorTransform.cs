@@ -25,6 +25,7 @@ internal interface IDesktopColorTransformNative : IDisposable
 {
     bool Available { get; }
     uint? LocalSession();
+    uint? LocalSessionForRestore();
     string? SessionIdentity() => null;
     string? BlockReason(uint session, IReadOnlyCollection<string> activeOutputKeys);
     string? TopologyError(IReadOnlyCollection<string> activeOutputKeys);
@@ -274,7 +275,7 @@ internal sealed class DesktopColorTransform(IDesktopColorTransformNative native,
         Error = reason;
         if (HasPendingRestore)
         {
-            if (native.LocalSession() != ownerSession)
+            if (native.LocalSessionForRestore() != ownerSession)
             {
                 Error = "The local desktop is unavailable, so the previous color transform could not be restored.";
                 return;
@@ -288,7 +289,7 @@ internal sealed class DesktopColorTransform(IDesktopColorTransformNative native,
             if (Matches(current, owned) || Matches(current, unverified))
             {
                 // Read before writing so a later change made by Windows or another app is preserved.
-                if (native.LocalSession() != ownerSession ||
+                if (native.LocalSessionForRestore() != ownerSession ||
                     !Matches(native.Read(), current) || !native.Write(Identity) || !Matches(native.Read(), Identity))
                 {
                     Error = "Windows did not confirm restoration of the desktop color transform.";

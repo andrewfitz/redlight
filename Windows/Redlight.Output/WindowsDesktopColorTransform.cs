@@ -28,7 +28,10 @@ internal sealed class WindowsDesktopColorTransform : IDesktopColorTransformNativ
             (Architecture.X64, 0x8664) or (Architecture.Arm64, 0xaa64);
     }
 
-    public uint? LocalSession()
+    // Restoring a matrix already owned by this session remains safe while the
+    // lock screen owns input. An active console and the Default thread desktop
+    // are still required. Only a new transform requires Default to own input.
+    public uint? LocalSessionForRestore()
     {
         if (!Available || !ProcessIdToSessionId((uint)Environment.ProcessId, out uint session) ||
             session == 0 || session != WTSGetActiveConsoleSessionId() ||
@@ -49,6 +52,14 @@ internal sealed class WindowsDesktopColorTransform : IDesktopColorTransformNativ
         }
         if (!local || !HasName(GetProcessWindowStation(), "WinSta0") ||
             !HasName(GetThreadDesktop(GetCurrentThreadId()), "Default"))
+            return null;
+
+        return session;
+    }
+
+    public uint? LocalSession()
+    {
+        if (LocalSessionForRestore() is not uint session)
             return null;
 
         const uint desktopReadObjects = 1;

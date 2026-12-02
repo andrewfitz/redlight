@@ -114,6 +114,27 @@ internal static class DesktopColorTransformTests
         Check(native.Writes == 8 && !native.HasLock && native.Current.AsSpan().SequenceEqual(identity),
             "Exit restores only the original session's owned matrix");
 
+        var lockScreen = new FakeNative { Stamp = "console-1" };
+        var lockRecovery = new FakeRecovery();
+        using var lockOutput = new DesktopColorTransform(lockScreen, lockRecovery);
+        lockOutput.Apply([Effect(first, 0)], [first]);
+        Check(lockRecovery.Record is not null, "Applying a transform records its original session");
+        lockScreen.DefaultDesktopHasInput = false;
+        lockOutput.Apply([], [first]);
+        Check(lockScreen.Writes == 2 && !lockOutput.HasPendingRestore && !lockScreen.HasLock &&
+            lockRecovery.Record is null && lockScreen.Current.SequenceEqual(identity),
+            "Lock restores an owned matrix and clears recovery state in the original console session");
+        lockOutput.Apply([Effect(first, 0)], [first]);
+        Check(lockScreen.Writes == 2 && !lockOutput.IsActive, "Lock prevents a new color transform");
+        lockScreen.DefaultDesktopHasInput = true;
+        lockOutput.Apply([Effect(first, 0)], [first]);
+        Check(lockOutput.IsActive && lockScreen.Current.SequenceEqual(gray), "Unlock reapplies the requested transform");
+        lockScreen.DefaultDesktopHasInput = false;
+        lockScreen.Current = inverse;
+        lockOutput.Apply([], [first]);
+        Check(lockScreen.Writes == 3 && !lockOutput.HasPendingRestore && lockScreen.Current.SequenceEqual(inverse),
+            "Restore while locked preserves a matrix set by Windows or another app");
+
         var transient = new FakeNative { LoseReadbackAfterWrite = true };
         using var recoverable = new DesktopColorTransform(transient);
         recoverable.Apply([Effect(first, 0)], [first]);
@@ -268,6 +289,7 @@ internal static class DesktopColorTransformTests
         public bool HasLock { get; private set; }
         public bool AllowLock { get; set; } = true;
         public uint? Session { get; set; } = 1;
+        public bool DefaultDesktopHasInput { get; set; } = true;
         public string? Stamp { get; init; }
         public string? Blocked { get; set; }
         public Func<int, string?>? OnPreflight { get; init; }
@@ -280,7 +302,8 @@ internal static class DesktopColorTransformTests
         private int preflights;
         public float[] Current { get; set; } = new ColorTransformDemand(100, false).Matrix();
 
-        public uint? LocalSession() => Session;
+        public uint? LocalSession() => DefaultDesktopHasInput ? Session : null;
+        public uint? LocalSessionForRestore() => Session;
         public string? SessionIdentity() => Stamp;
         public string? BlockReason(uint session, IReadOnlyCollection<string> activeOutputKeys) =>
             OnPreflight?.Invoke(++preflights) ?? Blocked;
