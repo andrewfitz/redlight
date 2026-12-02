@@ -398,6 +398,9 @@ namespace RedlightAcceptance
         [DllImport("gdi32.dll")]
         private static extern bool DeleteDC(IntPtr dc);
 
+        [DllImport("gdi32.dll", EntryPoint = "CreateDCW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern IntPtr CreateDisplayDC(string display, string device, string output, IntPtr initData);
+
         [DllImport("gdi32.dll")]
         private static extern bool GetDeviceGammaRamp(IntPtr dc, [Out] ushort[] sample);
 
@@ -499,6 +502,18 @@ namespace RedlightAcceptance
             IntPtr screen = GetDC(IntPtr.Zero);
             try { return GetDeviceGammaRamp(screen, samples) ? samples : null; }
             finally { ReleaseDC(IntPtr.Zero, screen); }
+        }
+
+        public static ushort[] DisplayGamma(string display)
+        {
+            IntPtr context = CreateDisplayDC(display, null, null, IntPtr.Zero);
+            if (context == IntPtr.Zero) return null;
+            try
+            {
+                var samples = new ushort[3 * 256];
+                return GetDeviceGammaRamp(context, samples) ? samples : null;
+            }
+            finally { DeleteDC(context); }
         }
     }
 }

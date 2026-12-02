@@ -675,14 +675,23 @@ function Read-IsolationSwatches {
         primaryColor = Read-Swatch $swatch 84
         secondaryWhite = Read-Swatch $secondarySwatch
         secondaryColor = Read-Swatch $secondarySwatch 84
+        primaryGamma = [RedlightAcceptance.Native]::DisplayGamma($primaryScreen.DeviceName)
+        secondaryGamma = [RedlightAcceptance.Native]::DisplayGamma($secondaryScreen.DeviceName)
     }
 }
 
-function Test-IsolationSwatches($Sample, [bool]$PrimaryTinted) {
+function Test-IsolationSwatches($Sample, [string]$PrimaryBackend) {
     $baseline = $results.displayIsolation.baseline
     if (($Sample.secondaryWhite -join ',') -ne ($baseline.secondaryWhite -join ',') -or
-        ($Sample.secondaryColor -join ',') -ne ($baseline.secondaryColor -join ',')) { return $false }
-    if ($PrimaryTinted) {
+        ($Sample.secondaryColor -join ',') -ne ($baseline.secondaryColor -join ',') -or
+        ($baseline.secondaryGamma.Count -eq 768 -and
+            ($Sample.secondaryGamma -join ',') -ne ($baseline.secondaryGamma -join ','))) { return $false }
+    $gammaMatches = ($Sample.primaryGamma -join ',') -eq ($baseline.primaryGamma -join ',')
+    if ($PrimaryBackend -eq 'Windows SDR gamma ramp') {
+        return $baseline.primaryGamma.Count -eq 768 -and $Sample.primaryGamma.Count -eq 768 -and !$gammaMatches
+    }
+    if ($baseline.primaryGamma.Count -eq 768 -and !$gammaMatches) { return $false }
+    if ($PrimaryBackend) {
         $pixel = $Sample.primaryWhite
         return $pixel[0] -gt ($pixel[1] + 40) -and $pixel[1] -gt ($pixel[2] + 40)
     }
@@ -1102,7 +1111,7 @@ function Test-PhysicalSleepWake($Report) {
     Assert-True (Test-SleepWakeHost $Report.before.hostPid $runtime.StartTime) 'The test host changed during post-Sleep measurements.'
     if ($secondarySwatch) {
         $Report.after.isolation = Wait-For 'Primary tint leaves secondary swatch unchanged after Sleep' { Read-IsolationSwatches } {
-            param($sample) Test-IsolationSwatches $sample $true
+            param($sample) Test-IsolationSwatches $sample $backend
         }
     }
     $Report.state = 'passed'
@@ -1655,8 +1664,13 @@ try {
             $null = Invoke-Redlight @('display', [string]$display.number, 'on')
             $isolation = Wait-PrimaryOnly
             $results.displayIsolation.activeOutput = $isolation.outputReports
+            $isolationBackend = ($isolation.outputReports | Where-Object key -eq $display.key).backend
+            if ($isolationBackend -eq 'Windows SDR gamma ramp') {
+                $results.displayIsolation.measurement = 'Per-source gamma readback and GDI CAPTUREBLT desktop pixels'
+                Assert-True ($results.displayIsolation.baseline.primaryGamma.Count -eq 768) 'Primary gamma baseline was unreadable.'
+            }
             $results.displayIsolation.primaryTinted = Wait-For 'Primary tint leaves secondary swatch unchanged' { Read-IsolationSwatches } {
-                param($sample) Test-IsolationSwatches $sample $true
+                param($sample) Test-IsolationSwatches $sample $isolationBackend
             }
             $clicks = [int]$swatch.Tag
             $point = $swatch.PointToScreen([Drawing.Point]::new(48, 48))
@@ -1672,7 +1686,7 @@ try {
                     @($s.outputReports | Where-Object { $_.key -eq $display.key -and $_.state -eq 'inactive' }).Count -eq 1
             }
             $results.displayIsolation.afterDisable = Wait-For 'Disabling the primary restores both swatches to baseline' { Read-IsolationSwatches } {
-                param($sample) Test-IsolationSwatches $sample $false
+                param($sample) Test-IsolationSwatches $sample
             }
             $null = Invoke-Redlight @('off')
             $null = Invoke-Redlight @('display', 'all', 'on')
@@ -2571,9 +2585,11 @@ try {
         $secondarySwatch.Show()
         $null = Invoke-Redlight @('display', 'all', 'off')
         $null = Invoke-Redlight @('display', [string]$display.number, 'on')
-        $null = Wait-PrimaryOnly
+        $isolationBeforeQuit = Wait-PrimaryOnly
+        $isolationBackendBeforeQuit = ($isolationBeforeQuit.outputReports | Where-Object key -eq $display.key).backend
+        $results.displayIsolation.backendBeforeQuit = $isolationBackendBeforeQuit
         $results.displayIsolation.beforeQuit = Wait-For 'Primary tint and untouched secondary before Quit' { Read-IsolationSwatches } {
-            param($sample) Test-IsolationSwatches $sample $true
+            param($sample) Test-IsolationSwatches $sample $isolationBackendBeforeQuit
         }
     }
     if ($ExerciseSleepWake) {
@@ -2595,9 +2611,13 @@ try {
     }
     if ($secondarySwatch) {
         $results.displayIsolation.afterQuit = Wait-For 'Quit restores both swatches to baseline' { Read-IsolationSwatches } {
-            param($sample) Test-IsolationSwatches $sample $false
+            param($sample) Test-IsolationSwatches $sample
         }
-        $results.displayIsolation.state = 'passed'
+        if ('Windows SDR gamma ramp' -in @($isolationBackend, $isolationBackendBeforeQuit) -and
+            $results.displayIsolation.baseline.secondaryGamma.Count -ne 768) {
+            $results.displayIsolation.state = 'unverified'
+            $results.displayIsolation.reason = 'The secondary driver did not provide a baseline gamma ramp for comparison.'
+        } else { $results.displayIsolation.state = 'passed' }
         $secondarySwatch.Hide()
     }
     if ($results.capture.gammaChanged) {

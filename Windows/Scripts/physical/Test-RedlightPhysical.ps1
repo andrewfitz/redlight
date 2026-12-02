@@ -16,6 +16,9 @@ param(
     [Parameter(ParameterSetName = 'Sdr')]
     [switch]$ConfirmSdrDesktop,
 
+    [Parameter(ParameterSetName = 'Sdr')]
+    [switch]$ExerciseSleepWake,
+
     [Parameter(Mandatory, ParameterSetName = 'ListHdr')]
     [switch]$ListHdrDisplays,
 
@@ -192,7 +195,13 @@ try {
             }
         }
         & $harness -Executable $shell -Architecture x64 -HostArchitecture x64 -EvidencePath $result `
-            -CollectDiagnostics -ExerciseDisplayIsolation -ObserveWindowsSurfaces:$ObserveWindowsSurfaces @tintChecks | Out-Null
+            -CollectDiagnostics -ExerciseDisplayIsolation -ObserveWindowsSurfaces:$ObserveWindowsSurfaces `
+            -ExerciseSleepWake:$ExerciseSleepWake @tintChecks | Out-Null
+        if ($ExerciseSleepWake) {
+            $sleepWake = (Get-Content -LiteralPath $result -Raw | ConvertFrom-Json).sleepWake
+            if ($sleepWake.state -eq 'unverified') { Write-Warning "Sleep and wake unverified. $($sleepWake.reason)" }
+            else { Write-Host "Sleep and wake: $($sleepWake.state)." }
+        }
     }
     if (!$ObserveWindowsSurfaces) { Write-Host "Product checks passed. See $result." }
 } catch {

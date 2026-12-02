@@ -91,6 +91,7 @@ jobs:
           ./Windows/Scripts/tests/test-gpu-engine-counters.ps1
           ./Windows/Scripts/tests/test-installed-observation.ps1
           ./Windows/Scripts/tests/test-physical-choices.ps1
+          ./Windows/Scripts/tests/test-product-sleep-wake.ps1
           ./Windows/Scripts/tests/test-default-desktop-transform.ps1
           python -m unittest discover -s Windows/Scripts/tests -p 'test_*.py'
       - name: Test installer process drain in Windows PowerShell

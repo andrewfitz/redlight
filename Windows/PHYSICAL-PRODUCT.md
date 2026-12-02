@@ -14,7 +14,7 @@ The launcher checks the product ZIP against its published checksum, then runs th
 
 The product report includes Windows GPU engine counters during five seconds of active and disabled idle time and during the Manual slider exercises. Each engine row reports its own busy time and utilization for the host, shell, or session desktop window manager. The desktop manager includes composition for other apps in the session. Only engine instances present at both ends of the workload have a measured interval. When the driver exposes no usable counters the report marks the measurement unavailable. [Windows GPU engine accounting](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/)
 
-With two or more eligible extended SDR outputs, the harness pairs the primary display with the first qualifying secondary display. It captures digital GDI swatches at baseline, with tint on the primary, after disabling tint, and after Quit. The secondary swatch must stay unchanged. When the harness cannot confirm a qualifying pair, `product.json` records the isolation check as skipped.
+With two or more eligible extended SDR outputs, the harness pairs the primary display with the first qualifying secondary display. It checks digital swatches and available per-source gamma readback at baseline, with tint on the primary, after disabling tint, and after Quit. With hardware gamma active, the primary ramp must change and the secondary ramp must remain at baseline. With a window-based renderer, the primary swatch must visibly change. If the secondary driver does not expose a ramp during a hardware gamma test, the report marks isolation as unverified. If the harness cannot confirm a qualifying display pair, it records the check as skipped. [Windows gamma ramp readback](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getdevicegammaramp)
 
 To test the experimental per-display compositor on this machine, run a separate pass after the default run completes and the desktop looks normal.
 
@@ -36,7 +36,17 @@ powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Test-RedlightPhys
 
 The terminal prints the run folder under `%LOCALAPPDATA%\Redlight-Physical-Evidence`. The printed `Redlight-results-…zip` bundles `inventory.json`, `product.json` and any failure report. These records include local display and process details. The run retains the extracted package under `package` so a cleanup failure leaves the exact binaries available. After the test has quit, you can omit that subfolder when sharing evidence. Add a text file with the monitor details and what you saw before, during and after the run. If the desktop looks wrong after a failure, keep the evidence, open Redlight from its tray icon and choose **Quit** in Settings, and restart Windows if the effect remains. Confirm the baseline before retrying.
 
-A pass covers the tested portable package, OS, graphics driver, and desktop configuration. Installer and update behavior require separate tests. The SDR swatch samples digital desktop pixels and, where applicable, gamma readback. Mark visible tint and restoration from your own observations. An optical match to macOS requires panel measurements. Physical ARM64, other display configurations, sleep or hot-plug, exclusive fullscreen, protected video and other capture paths need their own trials.
+A pass covers the tested portable package, OS, graphics driver, and desktop configuration. Installer and update behavior require separate tests. The SDR swatch samples digital desktop pixels and, where applicable, gamma readback. Mark visible tint and restoration from your own observations. An optical match to macOS requires panel measurements. Physical ARM64, other display configurations, hot-plug, exclusive fullscreen, protected video and other capture paths need their own trials.
+
+## Optional SDR sleep and wake check
+
+Run the SDR test with `-ExerciseSleepWake` to check recovery on the same local desktop and monitor. When the console prompts, select **Start → Power → Sleep**, wait for the PC to sleep, then wake and unlock it. Press Enter in the console after returning. If Windows does not offer Sleep, enter `S` to skip.
+
+```powershell
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -ExerciseSleepWake
+```
+
+The report requires fresh, paired Windows kernel power events for traditional standby or Modern Standby before it checks recovery. It compares the host, settings, display output and active readback before and after the transition. If Windows supplies no matching events, `product.json` marks wake unverified. The standard Quit check then verifies restoration. A Modern Standby event pair identifies a Windows standby session. Measuring time in the lowest hardware power state requires separate instrumentation. [Windows Modern Standby](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/modern-standby)
 
 ## Compare a per-user installation with the kit
 
