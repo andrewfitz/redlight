@@ -15,6 +15,7 @@ internal static class TrayTests
 
         CheckPeekAnimation();
         CheckPeekGeometry();
+        CheckPeekFrameReuse();
 
         foreach (int size in new[] { 16, 20, 24, 32, 48 })
         {
@@ -119,6 +120,35 @@ internal static class TrayTests
             "The transparent pupil should follow the gaze direction.");
 
         static byte Alpha(byte[] image, int column, int row) => image[40 + (row * size + column) * 4 + 3];
+    }
+
+    private static void CheckPeekFrameReuse()
+    {
+        var frames = new TrayPeekFrames();
+        foreach (int size in new[] { 16, 32, 48, TrayPeekFrames.MaximumSize })
+        foreach (uint foreground in new uint[] { 0x001A7BF2, 0x00F0E0D0 })
+        {
+            for (int step = -TrayPeekAnimation.GazeSteps; step <= TrayPeekAnimation.GazeSteps; step++)
+            {
+                double gaze = (double)step / TrayPeekAnimation.GazeSteps;
+                byte[] cached = frames.Render(size, foreground, gaze);
+                foreach (var level in Enum.GetValues<TrayLevel>())
+                {
+                    byte[] original = TrayGlyph.Draw(level, size, foreground, peekMix: 1, gaze: gaze);
+                    Check(cached.AsSpan().SequenceEqual(original), $"Cached {size}px Peek gaze {gaze} changed RT_ICON bytes for {level}.");
+                }
+                Check(ReferenceEquals(cached, frames.Render(size, foreground, gaze)), "A repeated full Peek frame should reuse its image buffer.");
+            }
+        }
+
+        var center = frames.Render(16, 0x00F0E0D0, 0);
+        Check(ReferenceEquals(center, frames.Render(16, 0x00F0E0D0, -0d)), "Signed zero must share the center gaze slot.");
+        _ = frames.Render(32, 0x00F0E0D0, 0);
+        Check(!ReferenceEquals(center, frames.Render(16, 0x00F0E0D0, 0)), "Changing DPI should evict the previous size.");
+
+        center = frames.Render(16, 0x00F0E0D0, 0);
+        _ = frames.Render(16, 0x001A7BF2, 0);
+        Check(!ReferenceEquals(center, frames.Render(16, 0x00F0E0D0, 0)), "Changing the taskbar foreground should evict the previous palette.");
     }
 
     private static void Check(bool condition, string message)

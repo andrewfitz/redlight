@@ -17,6 +17,7 @@ public sealed partial class NativeDesktopServices
     private nint openPopup;
     private bool peeking, trayTimerRunning;
     private readonly TrayPeekAnimation trayPeek = new();
+    private TrayPeekFrames? trayPeekFrames;
     private nint icon;
     private bool ownsIcon, trayAdded, trayV4;
     private TrayLevel trayLevel;
@@ -75,6 +76,8 @@ public sealed partial class NativeDesktopServices
             if (!trayTimerRunning)
                 trayPeek.Set(peeking, false, now);
         }
+        if (!peeking || !trayPeek.IsRunning)
+            trayPeekFrames = null;
         StopTrayTimerIfIdle();
     }
 
@@ -111,7 +114,9 @@ public sealed partial class NativeDesktopServices
         if (appearance == renderedIcon)
             return false;
 
-        byte[] image = TrayGlyph.Draw(trayLevel, pixels, foreground, peekMix, gaze);
+        byte[] image = peeking && trayPeek.IsRunning && peekMix == 1 && pixels <= TrayPeekFrames.MaximumSize
+            ? (trayPeekFrames ??= new()).Render(pixels, foreground, gaze)
+            : TrayGlyph.Draw(trayLevel, pixels, foreground, peekMix, gaze);
         nint replacement = Native.CreateIconFromResourceEx(image, (uint)image.Length, true, 0x00030000, pixels, pixels, 0);
         if (replacement == 0 && icon != 0)
             return false;
@@ -210,6 +215,7 @@ public sealed partial class NativeDesktopServices
 
     private void RemoveTray()
     {
+        trayPeekFrames = null;
         onTrayWindowDestroyed?.Invoke(window);
         if (trayAdded)
         {

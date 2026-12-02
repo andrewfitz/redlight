@@ -3,6 +3,7 @@ namespace Redlight.Services;
 internal sealed class TrayPeekAnimation
 {
     private const int SwapMilliseconds = 200, GazeMilliseconds = 1800;
+    internal const int GazeSteps = 8;
     private static readonly double GazeLimit = Math.Tanh(2.4);
 
     private double amount, gaze;
@@ -15,7 +16,7 @@ internal sealed class TrayPeekAnimation
         get
         {
             double frameAmount = Math.Round(amount * 12) / 12;
-            return (frameAmount, frameAmount == 0 ? 0 : Math.Round(gaze * 8) / 8);
+            return (frameAmount, frameAmount == 0 ? 0 : Math.Round(gaze * GazeSteps) / GazeSteps);
         }
     }
 
