@@ -66,10 +66,32 @@ public static class ShortcutInput {
         return text.ToString();
     }
 
+    static long pressBefore, pressAfter, releaseBefore, releaseAfter;
+    public static long TickFrequency { get { return System.Diagnostics.Stopwatch.Frequency; } }
+    public static long[] LastPKeyCalls() {
+        return new long[] { pressBefore, pressAfter, releaseBefore, releaseAfter };
+    }
+
     public static void Key(ushort key, bool down) {
         var input = new Input { Type = 1, Data = new Payload { Keyboard = new KeyboardInput { Key = key, Flags = down ? 0u : 2u } } };
-        if (SendInput(1, new [] { input }, Marshal.SizeOf(typeof(Input))) != 1)
-            throw new System.ComponentModel.Win32Exception();
+        if (key != 0x50) {
+            if (SendInput(1, new [] { input }, Marshal.SizeOf(typeof(Input))) != 1)
+                throw new System.ComponentModel.Win32Exception();
+            return;
+        }
+        var data = new [] { input };
+        int size = Marshal.SizeOf(typeof(Input));
+        long before = System.Diagnostics.Stopwatch.GetTimestamp();
+        uint sent = SendInput(1, data, size);
+        long after = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (sent != 1) throw new System.ComponentModel.Win32Exception();
+        if (down) {
+            pressBefore = before;
+            pressAfter = after;
+        } else {
+            releaseBefore = before;
+            releaseAfter = after;
+        }
     }
 }
 '@
@@ -159,6 +181,20 @@ function Tap([int]$Key) {
     return [Math]::Round($timer.Elapsed.TotalMilliseconds, 1)
 }
 
+function Get-PKeyTiming {
+    $downBefore, $downAfter, $upBefore, $upAfter = [ShortcutInput]::LastPKeyCalls()
+    $frequency = [ShortcutInput]::TickFrequency
+    [ordered]@{
+        downBeforeTicks = $downBefore
+        downAfterTicks = $downAfter
+        upBeforeTicks = $upBefore
+        upAfterTicks = $upAfter
+        ticksPerSecond = $frequency
+        minMs = [Math]::Round((1000.0 * ($upBefore - $downAfter)) / $frequency, 3)
+        maxMs = [Math]::Round((1000.0 * ($upAfter - $downBefore)) / $frequency, 3)
+    }
+}
+
 function Get-HudObservation {
     $hwnd = [ShortcutInput]::FindHud()
     if ($hwnd -eq [IntPtr]::Zero) { return $null }
@@ -191,6 +227,7 @@ try {
 
     $foreground = [ShortcutInput]::GetForegroundWindow()
     $checks.pauseTapInjectionMs = Tap 0x50
+    $checks.pausePKeySendInput = Get-PKeyTiming
     $pauseHudTitle = 'Paused ' + [char]0xb7 + ' 30 min'
     Until 'pause HUD' {
         $window = [ShortcutInput]::FindWindow('Redlight.ValueHud', $pauseHudTitle)
@@ -226,6 +263,7 @@ try {
 
     $null = Invoke-DesktopCommand @{ command = 'outputPreferences'; excludeCompositorFromCapture = $false }
     $checks.resumeTapInjectionMs = Tap 0x50
+    $checks.resumePKeySendInput = Get-PKeyTiming
     Until 'resume HUD' {
         $resume = [ShortcutInput]::FindWindow('Redlight.ValueHud', 'Resumed')
         $resume -ne [IntPtr]::Zero -and [ShortcutInput]::IsWindowVisible($resume)
@@ -342,6 +380,6 @@ finally {
     }
 }
 
-$json = $checks | ConvertTo-Json
+$json = $checks | ConvertTo-Json -Depth 6
 if ($EvidencePath) { $json | Set-Content -Encoding UTF8 $EvidencePath }
 $json
