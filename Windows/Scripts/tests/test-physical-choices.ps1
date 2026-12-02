@@ -64,10 +64,12 @@ Require (!(Test-RedlightModeRecoveryBaseline @($native, $sdr))) 'Require the fil
 $sdr.System.Standard.Sha256 = 'fixture-hash'
 Require (Test-RedlightModeRecoveryBaseline @($native, $sdr)) 'Verified named profiles permit a recovery check.'
 
-$result = Choose @($sdr) @('9', '2')
-Require ($result.Arguments.Backend -eq 'MonitorCompositor') 'SDR choices must use the existing backend parameters.'
+$result = Choose @($sdr) @('9', '2', '')
+Require ($result.Arguments.Backend -eq 'MonitorCompositor' -and !$result.Arguments.ExerciseSleepWake) 'SDR choices must retain their backend with no sleep check by default.'
 Require (Test-RedlightPhysicalSelection $result @($sdr)) 'An all-SDR desktop must allow the SDR route.'
 Require (!(Test-RedlightPhysicalSelection $result @($sdr, $fallback))) 'An active HDR path must invalidate a pending SDR selection.'
+$result = Choose @($sdr) @('1', 'y')
+Require ($result.Arguments.Backend -eq 'Default' -and $result.Arguments.ExerciseSleepWake) 'Opt in to the sleep and wake check from the SDR launcher.'
 Require (!(Choose @($sdr) @('0'))) 'Skip must not route to the SDR test.'
 Require (!(Choose @($sdr, $unknown) @())) 'An unknown display mode must not be assumed to be SDR.'
 Require (!(Choose @($native, $mirrored) @())) 'A mirrored HDR source must not offer a runnable HDR test.'
@@ -81,14 +83,23 @@ Require (!(Test-RedlightPhysicalSelection $result @($sdr, $native, $fallback))) 
 $fallback.CalibrationResult = 0
 
 Require (!(Choose @($native) @('1', '1', ''))) 'No temporary profile test without explicit consent.'
-$result = Choose @($native) @('1', '1', 'YES', 'y')
+$result = Choose @($native) @('1', '1', 'YES', '', 'y')
 Require ($result.Arguments.HdrDisplay -eq $native.Source -and $result.Arguments.AllowTemporaryHdrProfile -and
-    $result.Arguments.ObserveHdr -and !$result.Arguments.ContainsKey('HdrFallback')) 'Explicit consent and visual evidence select the native HDR test.'
+    $result.Arguments.ObserveHdr -and !$result.Arguments.CheckHdrModeRecovery -and
+    !$result.Arguments.ContainsKey('HdrFallback')) 'Explicit consent and visual evidence select the native HDR test without mode recovery by default.'
 $native.MonitorPath = 'replacement'
 Require (!(Test-RedlightPhysicalSelection $result @($native))) 'Do not retarget to a replacement monitor which reused the same display IDs.'
 $native.MonitorPath = $result.MonitorPath
 $native.PathId = 'changed'
 Require (!(Test-RedlightPhysicalSelection $result @($native))) 'Do not retarget after display IDs change.'
+
+$result = Choose @($native, $sdr) @('1', '1', 'YES', 'Y', '')
+Require ($result.Arguments.CheckHdrModeRecovery -and (Test-RedlightPhysicalSelection $result @($native, $sdr))) 'Opt in to mode recovery on an eligible native HDR monitor.'
+$sdr.System.Standard.Sha256 = $null
+Require (!(Test-RedlightPhysicalSelection $result @($native, $sdr))) 'Recheck readback for every monitor before starting mode recovery.'
+$result = Choose @($native, $sdr) @('1', '1', 'YES', '')
+Require (!$result.Arguments.CheckHdrModeRecovery -and (Test-RedlightPhysicalSelection $result @($native, $sdr))) 'The ordinary native check can still run when mode recovery readback is unavailable.'
+$sdr.System.Standard.Sha256 = 'fixture-hash'
 
 $result = Choose @($native) @('1', '2', '')
 Require ($result.Arguments.HdrFallback -eq 'Layered' -and !$result.Arguments.ContainsKey('AllowTemporaryHdrProfile')) 'Layered remains separate from native profile changes.'

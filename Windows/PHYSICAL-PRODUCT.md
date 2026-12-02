@@ -40,7 +40,7 @@ A pass covers the tested portable package, OS, graphics driver, and desktop conf
 
 ## Optional SDR sleep and wake check
 
-Run the SDR test with `-ExerciseSleepWake` to check recovery on the same local desktop and monitor. When the console prompts, select **Start → Power → Sleep**, wait for the PC to sleep, then wake and unlock it. Press Enter in the console after returning. If Windows does not offer Sleep, enter `S` to skip.
+After selecting an SDR test in the double-click launcher, answer `Y` to include sleep and wake. For a direct PowerShell run, use `-ExerciseSleepWake`. When the console prompts, select **Start → Power → Sleep**, wait for the PC to sleep, then wake and unlock it. Press Enter in the console after returning. If Windows does not offer Sleep, enter `S` to skip.
 
 ```powershell
 powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -ExerciseSleepWake
@@ -114,7 +114,7 @@ If the test fails and a generated profile is still active, leave the tested moni
 
 ### HDR mode-change recovery
 
-To check recovery from HDR to SDR and back while Redlight is running, add `-CheckHdrModeRecovery` to the native HDR command. The double-click launcher uses the original sequence. This extension requires readable Windows profile defaults and hashes for any named default on every active display.
+To check recovery from HDR to SDR and back while Redlight is running, answer `Y` to the mode recovery prompt when selecting the Windows HDR calibration profile test. The launcher offers it when every active display has readable Windows profile defaults and hashes for any named default. For a direct PowerShell run, add `-CheckHdrModeRecovery` to the native HDR command.
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Test-RedlightPhysical.ps1 -HdrDisplay '\\.\DISPLAY1' -AllowTemporaryHdrProfile -CheckHdrModeRecovery -ObserveHdr

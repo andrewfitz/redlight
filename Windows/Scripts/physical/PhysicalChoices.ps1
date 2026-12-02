@@ -57,7 +57,10 @@ function Select-RedlightPhysicalRun([object[]]$Displays, [scriptblock]$Read = { 
         Write-Host '4. SDR layered tint'
         $choice = Read-RedlightMenuChoice $Read 'Select an SDR test' 4
         if (!$choice) { return $null }
-        return @{ Arguments = @{ Backend = @('Default', 'MonitorCompositor', 'GpuTint', 'Layered')[$choice - 1] } }
+        $arguments = @{ Backend = @('Default', 'MonitorCompositor', 'GpuTint', 'Layered')[$choice - 1] }
+        $sleepWake = [string](& $Read 'Also test recovery after putting this PC to Sleep and waking it? Enter Y to include this check [y/N]')
+        if ($sleepWake.Trim() -ieq 'y') { $arguments.ExerciseSleepWake = $true }
+        return @{ Arguments = $arguments }
     }
 
     $targets = @(
@@ -102,6 +105,10 @@ function Select-RedlightPhysicalRun([object[]]$Displays, [scriptblock]$Read = { 
         $consent = [string](& $Read 'Type YES to allow these temporary changes, or press Enter to skip')
         if ($consent.Trim() -cne 'YES') { return $null }
         $arguments.AllowTemporaryHdrProfile = $true
+        if (Test-RedlightModeRecoveryBaseline $Displays) {
+            $modeRecovery = [string](& $Read 'Also test recovery by turning HDR off and back on when prompted? Enter Y to include this check [y/N]')
+            if ($modeRecovery.Trim() -ieq 'y') { $arguments.CheckHdrModeRecovery = $true }
+        }
     } else {
         $arguments.HdrFallback = $mode
     }
@@ -116,7 +123,8 @@ function Test-RedlightPhysicalSelection($Selection, [object[]]$Displays) {
         $_.Source -eq $Selection.Arguments.HdrDisplay -and $_.PathId -eq $Selection.PathId -and
             $_.MonitorPath -eq $Selection.MonitorPath
     })
-    $display.Count -eq 1 -and (Get-RedlightHdrOptions $display[0] $Displays)[$Selection.Mode]
+    $display.Count -eq 1 -and (Get-RedlightHdrOptions $display[0] $Displays)[$Selection.Mode] -and
+        (!$Selection.Arguments.CheckHdrModeRecovery -or (Test-RedlightModeRecoveryBaseline $Displays))
 }
 
 function Get-RedlightModeRecoveryDisplay($Target, [object[]]$Displays, [string]$Mode) {
