@@ -221,7 +221,9 @@ internal sealed class WindowsDesktopColorTransform : IDesktopColorTransformNativ
     private static unsafe string? DisplaySafetyError(IReadOnlyCollection<string> activeOutputKeys)
     {
         const string unknownTargets = "Windows could not match Redlight's display list to every active desktop target.";
-        if (QueryActive(OnlyActivePaths | 0x10 /* QDC_VIRTUAL_MODE_AWARE */, MaxPaths, MaxModes) is not { } config ||
+        bool clones = activeOutputKeys.Any(key => key.StartsWith("windows:clone:", StringComparison.OrdinalIgnoreCase));
+        uint flags = clones ? OnlyActivePaths | 0x10 /* QDC_VIRTUAL_MODE_AWARE */ : OnlyActivePaths;
+        if (QueryActive(flags, MaxPaths, MaxModes) is not { } config ||
             config.Paths.Length == 0 || config.Modes.Length == 0)
             return unknownTargets;
 
@@ -232,20 +234,6 @@ internal sealed class WindowsDesktopColorTransform : IDesktopColorTransformNativ
         foreach (var group in config.Paths.GroupBy(path => (path.Source.Adapter, path.Source.Id)))
         {
             var (adapter, id) = group.Key;
-            var source = new SourceName { Header = new(1, (uint)sizeof(SourceName), adapter, id) };
-            if (DisplayConfigGetDeviceInfo(&source.Header) != 0 || ReadName(source.Name, 32) is not { } sourceName)
-                return unknownTargets;
-
-            var modes = config.Modes.Where(mode => mode.Type == 1 && mode.Adapter == adapter && mode.Id == id).ToArray();
-            if (modes is not [var mode] || mode.Data[0] == 0 || mode.Data[1] == 0 ||
-                group.Any(path => !HasSourceMode(config.Modes, path.Source, path.Flags)))
-                return unknownTargets;
-            long left = (int)mode.Data[3], top = (int)mode.Data[4];
-            long right = left + mode.Data[0], bottom = top + mode.Data[1];
-            if (rectangles.Any(other => left < other.Right && other.Left < right && top < other.Bottom && other.Top < bottom))
-                return unknownTargets;
-            rectangles.Add((left, top, right, bottom));
-
             var members = new List<DisplayConfiguration.Output>();
             foreach (var path in group)
             {
@@ -260,6 +248,29 @@ internal sealed class WindowsDesktopColorTransform : IDesktopColorTransformNativ
                     return unknownTargets;
                 members.Add(new(monitorPath, "", ColorMode.Sdr, null, adapter, id, path.Target.Adapter, path.Target.Id));
             }
+            if (!clones)
+            {
+                // An independent CCD target already has its exact v1 physical recovery key.
+                // Clone-mode indices and legacy GDI child enumeration are unnecessary here.
+                if (members.Count != 1 || MatrixKey(members) is not { } singleton || !keys.Add(singleton))
+                    return unknownTargets;
+                continue;
+            }
+
+            var source = new SourceName { Header = new(1, (uint)sizeof(SourceName), adapter, id) };
+            if (DisplayConfigGetDeviceInfo(&source.Header) != 0 || ReadName(source.Name, 32) is not { } sourceName)
+                return unknownTargets;
+
+            var modes = config.Modes.Where(mode => mode.Type == 1 && mode.Adapter == adapter && mode.Id == id).ToArray();
+            if (modes is not [var mode] || mode.Data[0] == 0 || mode.Data[1] == 0 ||
+                group.Any(path => !HasSourceMode(config.Modes, path.Source, path.Flags)))
+                return unknownTargets;
+            long left = (int)mode.Data[3], top = (int)mode.Data[4];
+            long right = left + mode.Data[0], bottom = top + mode.Data[1];
+            if (rectangles.Any(other => left < other.Right && other.Left < right && top < other.Bottom && other.Top < bottom))
+                return unknownTargets;
+            rectangles.Add((left, top, right, bottom));
+
             var gdiPaths = new List<string>();
             for (uint index = 0; ; index++)
             {

@@ -151,6 +151,13 @@ internal static class DesktopColorTransformTests
             !DisplayConfiguration.HasSourceMode(modes, sourcePath, 8) &&
             DisplayConfiguration.HasSourceMode(modes, sourcePath with { ModeIndex = (1u << 16) | 7 }, 8),
             "Virtual source modes must resolve the high index and never treat the clone group ID as a mode index");
+        var reported = sourcePath with { ModeIndex = 0x0001ffff };
+        Check(DisplayConfiguration.HasSourceMode(modes, reported, 1) &&
+            !DisplayConfiguration.HasSourceMode(modes, reported with { Id = 5 }, 1) &&
+            !DisplayConfiguration.HasSourceMode(modes, reported with { Adapter = new(9, 1) }, 1) &&
+            !DisplayConfiguration.HasSourceMode(modes, reported with { ModeIndex = 0x00010005 }, 1) &&
+            !DisplayConfiguration.HasSourceMode(modes, reported with { ModeIndex = 0xffffffff }, 1),
+            "The observed active-only packed sentinel must resolve the exact source mode in a mixed clone topology");
         var a = new DisplayConfiguration.Output("Path#A", "", DisplayConfiguration.ColorMode.Sdr, false, source, 4, source, 10);
         var b = a with { MonitorPath = "Path#B", TargetId = 11 };
         var key = DisplayConfiguration.MatrixKey([a, b], ["PATH#b", "path#a"]);

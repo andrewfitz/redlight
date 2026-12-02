@@ -93,8 +93,12 @@ internal static unsafe partial class DisplayConfiguration
 
     internal static bool HasSourceMode(Mode[] modes, SourcePath source, uint flags)
     {
-        uint index = (flags & 8 /* DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE */) != 0
-            ? source.ModeIndex >> 16 : source.ModeIndex;
+        // On a virtual-mode-aware query Windows can return a packed source index for
+        // an independent monitor with PATH_ACTIVE alone and INVALID_CLONE_GROUP_ID
+        // in the low word. Treat only that sentinel as packed without the support flag.
+        bool packed = (flags & 8 /* DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE */) != 0 ||
+            (source.ModeIndex & 0xffff) == 0xffff;
+        uint index = packed ? source.ModeIndex >> 16 : source.ModeIndex;
         return index < modes.Length && modes[index].Type == 1 && modes[index].Adapter == source.Adapter &&
             modes[index].Id == source.Id;
     }
