@@ -1,0 +1,21 @@
+#Requires -Version 5.1
+#Requires -PSEdition Desktop
+[CmdletBinding()]
+param([Parameter(Mandatory)][string]$KitDirectory)
+
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath $KitDirectory).Path
+$scripts = @(Get-ChildItem -LiteralPath $root -Recurse -File -Filter '*.ps1')
+if (!$scripts.Count) { throw 'Extract the physical kit before testing its Windows PowerShell scripts.' }
+$failures = foreach ($script in $scripts) {
+    $tokens = $null
+    $errors = $null
+    $null = [Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors)
+    foreach ($error in $errors) {
+        '{0}:{1}:{2}: {3} [{4}]' -f $script.FullName, $error.Extent.StartLineNumber,
+            $error.Extent.StartColumnNumber, $error.Message, $error.ErrorId
+    }
+}
+if ($failures) { throw ($failures -join [Environment]::NewLine) }
+Write-Host "Windows PowerShell $($PSVersionTable.PSVersion) parsed all $($scripts.Count) physical kit scripts."
+$scripts | Sort-Object FullName | ForEach-Object { Write-Host $_.Name }

@@ -84,14 +84,20 @@ function Select-RedlightSurfaceWitnesses($Evidence, $Display, [string]$DisplayKe
 }
 
 function Read-RedlightSurfaceObservation($Evidence, [ValidateSet('neutral', 'warm')][string]$Phase,
-    [scriptblock]$Verify, [scriptblock]$Read = { param($Prompt) Read-Host $Prompt }) {
+    [scriptblock]$Verify, [scriptblock]$Read = { param($Prompt) Read-Host $Prompt }, [int]$SettleSeconds = 0) {
     $keys = [ordered]@{ Start = 'Windows key'; Search = 'Win+S'; 'Quick Settings' = 'Win+A' }
     $phaseLabel = if ($Phase -eq 'neutral') { 'Neutral' } else { 'Warm' }
     $verifiedField = $Phase + 'Verified'
     if ($Phase -eq 'warm' -and !$Evidence.neutralVerified) {
         throw 'Verify the neutral appearance before recording a warm comparison.'
     }
-    if (!(& $Verify)) {
+    $deadline = [DateTime]::UtcNow.AddSeconds($SettleSeconds)
+    $ready = & $Verify
+    while (!$ready -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 100
+        $ready = & $Verify
+    }
+    if (!$ready) {
         $Evidence.reason = "$phaseLabel effect or monitor could not be verified."
         throw $Evidence.reason
     }

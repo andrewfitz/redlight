@@ -1224,7 +1224,7 @@ try {
             $results.windowsSurfaces.reason = 'Windows did not confirm the primary SDR swatch and output on a stable monitor or duplicate group.'
             Write-Warning $results.windowsSurfaces.reason
         } elseif (Select-RedlightSurfaceWitnesses $results.windowsSurfaces $surfaceDisplay $display.key) {
-            Read-RedlightSurfaceObservation $results.windowsSurfaces 'neutral' {
+            Read-RedlightSurfaceObservation $results.windowsSurfaces 'neutral' -SettleSeconds $TimeoutSeconds -Verify {
                 $status = Invoke-Redlight @('status')
                 $status.running -and !$status.on -and !$status.fading -and !$status.outputError -and
                     @($status.outputReports | Where-Object { $_.state -in @('active', 'partial') }).Count -eq 0 -and
@@ -1416,7 +1416,7 @@ try {
     $results.capture.clickThrough = $true
     if ($surfaceDisplay) {
         $results.windowsSurfaces.backend = $primaryOutput.backend
-        Read-RedlightSurfaceObservation $results.windowsSurfaces 'warm' {
+        Read-RedlightSurfaceObservation $results.windowsSurfaces 'warm' -SettleSeconds $TimeoutSeconds -Verify {
             $status = Invoke-Redlight @('status')
             $status.running -and $status.on -and !$status.fading -and !$status.outputError -and
                 $status.color.target -eq 55 -and $status.whitepoint.target -eq 85 -and

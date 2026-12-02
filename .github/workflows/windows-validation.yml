@@ -92,6 +92,19 @@ jobs:
           ./Windows/Scripts/tests/test-installed-observation.ps1
           ./Windows/Scripts/tests/test-physical-choices.ps1
           python -m unittest discover -s Windows/Scripts/tests -p 'test_*.py'
+      - name: Parse the bundled physical kit in Windows PowerShell
+        if: matrix.architecture == 'x64'
+        env:
+          PRODUCT_ARCHIVE: ${{ steps.validation.outputs.product-archive }}
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'redlight-physical-parser'
+          python ./Windows/Scripts/physical/package-physical.py --product-zip $env:PRODUCT_ARCHIVE --output $work
+          $kit = Get-ChildItem -LiteralPath $work -File -Filter '*-physical-check.zip'
+          $extracted = Join-Path $work 'extracted'
+          Expand-Archive -LiteralPath $kit.FullName -DestinationPath $extracted
+          $desktop = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+          & $desktop -NoProfile -NonInteractive -File ./Windows/Scripts/tests/test-physical-desktop-parser.ps1 -KitDirectory $extracted
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Provision the pinned Inno Setup compiler
         id: inno
         run: |

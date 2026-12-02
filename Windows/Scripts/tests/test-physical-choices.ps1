@@ -121,6 +121,10 @@ try {
     $aborted = $_.Exception.Message -match 'changed during observation'
 }
 Require ($aborted -and !$changed.neutralVerified -and $changed.surfaces.Start.neutral -eq 'notObserved') 'Do not accept answers after the monitor or effect changes.'
+$settled = New-RedlightSurfaceObservation
+$script:verifications = 0
+Read-RedlightSurfaceObservation $settled 'neutral' { (++$script:verifications) -ge 2 } { '' } -SettleSeconds 2
+Require ($settled.neutralVerified -and $script:verifications -eq 5) 'Wait for the effect to settle before the first prompt.'
 
 $first = [pscustomobject](New-Display 6 'sdr' $false)
 $second = [pscustomobject](New-Display 7 'sdr' $false)

@@ -312,7 +312,7 @@ try {
         }
     }
     if ($surfaceDisplay -and (Select-RedlightSurfaceWitnesses $report.windowsSurfaces $surfaceDisplay $displayKey)) {
-        Read-RedlightSurfaceObservation $report.windowsSurfaces 'neutral' {
+        Read-RedlightSurfaceObservation $report.windowsSurfaces 'neutral' -SettleSeconds 15 -Verify {
             $phase = Read-HdrPhase
             $phase.hostRunning -and !$phase.on -and !$phase.fading -and !$phase.outputError -and
                 $phase.output.profileState -ne 'active' -and (Test-UnchangedProfiles $phase) -and
@@ -323,7 +323,7 @@ try {
     Save-Active 'warm' 'Did neutral HDR patches become visibly warmer on the selected monitor only?'
     if ($surfaceDisplay) {
         $report.windowsSurfaces.backend = $report.phases.warm.output.backend
-        Read-RedlightSurfaceObservation $report.windowsSurfaces 'warm' {
+        Read-RedlightSurfaceObservation $report.windowsSurfaces 'warm' -SettleSeconds 15 -Verify {
             $phase = Read-HdrPhase
             $active = if ($Fallback) {
                 (Test-ActiveFallback $phase) -and (Test-UnchangedProfiles $phase)
