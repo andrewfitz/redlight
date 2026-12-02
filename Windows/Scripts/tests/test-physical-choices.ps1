@@ -104,35 +104,43 @@ Require (!(Test-RedlightSurfaceDisplay @($replacement) $single $surfaceKey)) 'Re
 $surfaces = New-RedlightSurfaceObservation
 $surfaces.backend = 'Windows desktop-wide color transform'
 Require (Select-RedlightSurfaceWitnesses $surfaces $single $surfaceKey { throw 'Single monitors need no witness prompt.' }) 'Record the single monitor directly.'
-$answers = [Collections.Generic.Queue[string]]::new([string[]]@('seen', '', 'seen', 'pass', 'fail'))
+$answers = [Collections.Generic.Queue[string]]::new([string[]]@('seen', '', 'seen', 'seen', 'pass', 'skip', 'fail'))
 $read = { param($Prompt) $answers.Dequeue() }
 Read-RedlightSurfaceObservation $surfaces 'neutral' { $true } $read
 Read-RedlightSurfaceObservation $surfaces 'warm' { $true } $read
 Require ($surfaces.neutralVerified -and $surfaces.warmVerified -and $answers.Count -eq 0) 'Both states must be verified and comparison prompts must skip unobserved baselines.'
 Require ($surfaces.surfaces.Start.result -eq 'pass' -and $surfaces.surfaces.Search.result -eq 'skip' -and
-    $surfaces.surfaces['Quick Settings'].result -eq 'fail') 'Keep positive, skipped and failed surface observations distinct.'
+    $surfaces.surfaces['Quick Settings'].result -eq 'skip' -and
+    $surfaces.surfaces['Redlight tray menu'].result -eq 'fail') 'Record an unchanged tray menu as a failure even when Start visibly warms.'
 $verdict = Get-RedlightSurfaceVerdict $surfaces $true
 $readback = @{ passed = $true; qualificationStatus = $verdict.qualificationStatus; windowsSurfaces = $verdict } |
     ConvertTo-Json -Depth 5 | ConvertFrom-Json
 $reportedFailure = $false
 try { Write-RedlightPhysicalObservationResult $readback 'product.json' }
 catch {
-    $reportedFailure = $_.Exception.Message -match 'Automated product checks passed. Windows surface observation failed: Quick Settings.'
+    $reportedFailure = $_.Exception.Message -match 'Automated product checks passed. Windows surface observation failed: Redlight tray menu.'
 }
 Require ($reportedFailure -and $readback.qualificationStatus -eq 'failed') 'A reported surface failure must fail qualification after automation passes.'
 
-$surfaces.surfaces['Quick Settings'].result = 'skip'
+$surfaces.surfaces['Redlight tray menu'].result = 'skip'
 $verdict = Get-RedlightSurfaceVerdict $surfaces $true
 $readback.qualificationStatus = $verdict.qualificationStatus
 $readback.windowsSurfaces = $verdict
 $message = Write-RedlightPhysicalObservationResult $readback 'product.json' 6>&1 | Out-String
-Require ($readback.qualificationStatus -eq 'partial' -and $message -match 'observations were partial \(1 of 3 passed\)') 'Show an explicit partial result.'
+Require ($readback.qualificationStatus -eq 'partial' -and $message -match 'observations were partial \(1 of 4 passed\)') 'Show an explicit partial result.'
 $surfaces.surfaces.Start.result = 'skip'
 $verdict = Get-RedlightSurfaceVerdict $surfaces $true
 $readback.qualificationStatus = $verdict.qualificationStatus
 $readback.windowsSurfaces = $verdict
 $message = Write-RedlightPhysicalObservationResult $readback 'product.json' 6>&1 | Out-String
 Require ($readback.qualificationStatus -eq 'partial' -and $message -match 'observations were skipped') 'Show an explicit skipped result.'
+
+$allSurfaces = New-RedlightSurfaceObservation
+Read-RedlightSurfaceObservation $allSurfaces 'neutral' { $true } { 'seen' }
+Read-RedlightSurfaceObservation $allSurfaces 'warm' { $true } { 'pass' }
+$verdict = Get-RedlightSurfaceVerdict $allSurfaces $true
+$passedAll = $verdict.qualificationStatus -eq 'passed' -and $verdict.summary -eq 'All 4 desktop surface observations passed.'
+Require $passedAll 'Require a warm comparison for the tray menu as well as the three Windows panels.'
 
 $changed = New-RedlightSurfaceObservation
 $script:verifications = 0
@@ -146,7 +154,7 @@ Require ($aborted -and !$changed.neutralVerified -and $changed.surfaces.Start.ne
 $settled = New-RedlightSurfaceObservation
 $script:verifications = 0
 Read-RedlightSurfaceObservation $settled 'neutral' { (++$script:verifications) -ge 2 } { '' } -SettleSeconds 2
-Require ($settled.neutralVerified -and $script:verifications -eq 5) 'Wait for the effect to settle before the first prompt.'
+Require ($settled.neutralVerified -and $script:verifications -eq (2 + $settled.surfaces.Count)) 'Wait for the effect to settle before the first prompt.'
 
 $first = [pscustomobject](New-Display 6 'sdr' $false)
 $second = [pscustomobject](New-Display 7 'sdr' $false)

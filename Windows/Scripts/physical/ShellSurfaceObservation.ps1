@@ -41,6 +41,7 @@ function New-RedlightSurfaceObservation {
             Start = [ordered]@{ neutral = 'notObserved'; result = 'notObserved' }
             Search = [ordered]@{ neutral = 'notObserved'; result = 'notObserved' }
             'Quick Settings' = [ordered]@{ neutral = 'notObserved'; result = 'notObserved' }
+            'Redlight tray menu' = [ordered]@{ neutral = 'notObserved'; result = 'notObserved' }
         }
     }
 }
@@ -85,7 +86,12 @@ function Select-RedlightSurfaceWitnesses($Evidence, $Display, [string]$DisplayKe
 
 function Read-RedlightSurfaceObservation($Evidence, [ValidateSet('neutral', 'warm')][string]$Phase,
     [scriptblock]$Verify, [scriptblock]$Read = { param($Prompt) Read-Host $Prompt }, [int]$SettleSeconds = 0) {
-    $keys = [ordered]@{ Start = 'Windows key'; Search = 'Win+S'; 'Quick Settings' = 'Win+A' }
+    $keys = [ordered]@{
+        Start = 'Windows key'
+        Search = 'Win+S'
+        'Quick Settings' = 'Win+A'
+        'Redlight tray menu' = 'click the Redlight icon, under Show hidden icons if needed'
+    }
     $phaseLabel = if ($Phase -eq 'neutral') { 'Neutral' } else { 'Warm' }
     $verifiedField = $Phase + 'Verified'
     if ($Phase -eq 'warm' -and !$Evidence.neutralVerified) {
@@ -110,6 +116,9 @@ function Read-RedlightSurfaceObservation($Evidence, [ValidateSet('neutral', 'war
             'Enter pass if the panel visibly warmed/dimmed, fail if it stayed unchanged, or skip if unsure.'
         }
         Write-Host "Open $surface ($($keys[$surface])) on the selected monitor(s). If you chose all duplicates, observe every one. Skip if you cannot confirm the panel there. Close it before returning here. $verb"
+        if ($surface -eq 'Redlight tray menu') {
+            Write-Host 'Compare the menu background behind the Redlight title. Press Escape to close the menu.'
+        }
         $options = if ($Phase -eq 'neutral') { @('seen', 'skip') } else { @('pass', 'fail', 'skip') }
         do {
             $answer = ([string](& $Read "$surface ($($options -join '/'))")).Trim().ToLowerInvariant()
@@ -148,7 +157,7 @@ function Get-RedlightSurfaceVerdict($Evidence, [bool]$AutomatedPassed) {
             elseif ($outcome -eq 'passed') { 'passed' } else { 'partial' })
         summary = $(switch ($outcome) {
             'failed' { "Windows surface observation failed: $($failed -join ', ')." }
-            'passed' { 'All three Windows surface observations passed.' }
+            'passed' { "All $passed desktop surface observations passed." }
             'partial' { "Windows surface observations were partial ($passed of $($answers.Count) passed)." }
             'skipped' { 'Windows surface observations were skipped.' }
             default { 'No Windows surface observations were recorded.' }
