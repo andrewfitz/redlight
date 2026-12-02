@@ -65,7 +65,7 @@ internal static unsafe partial class DisplayConfiguration
 
     internal static IReadOnlyDictionary<string, List<Output>>? TryActiveOutputs()
     {
-        if (QueryActive(OnlyActivePaths, 128, 512) is not { } configuration)
+        if (QueryActive(OnlyActivePaths, 128, 512) is not { } configuration || configuration.Paths.Length == 0)
             return null;
         var outputs = new Dictionary<string, List<Output>>(StringComparer.OrdinalIgnoreCase);
 
@@ -90,6 +90,10 @@ internal static unsafe partial class DisplayConfiguration
         }
         return outputs;
     }
+
+    internal static bool InventoryAvailabilityChanged(bool hadCompleteInventory,
+        IReadOnlyDictionary<string, List<Output>>? configured) =>
+        hadCompleteInventory != (configured is not null);
 
     internal static bool HasSourceMode(Mode[] modes, SourcePath source, uint flags)
     {

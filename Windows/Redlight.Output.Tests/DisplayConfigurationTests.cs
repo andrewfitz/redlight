@@ -20,6 +20,15 @@ internal static class DisplayConfigurationTests
             ["DISPLAY2"] = [sdr]
         };
 
+        Check(!InventoryAvailabilityChanged(hadCompleteInventory: true, outputs),
+            "Healthy inventory does not require a refresh unless the topology changed.");
+        Check(InventoryAvailabilityChanged(hadCompleteInventory: true, null),
+            "The first incomplete poll must refresh previously verified inventory.");
+        Check(!InventoryAvailabilityChanged(hadCompleteInventory: false, null),
+            "An incomplete poll does not change already-unknown inventory.");
+        Check(InventoryAvailabilityChanged(hadCompleteInventory: false, outputs),
+            "A complete poll must restore verified inventory after an incomplete poll.");
+
         Check(ResolveProfileTarget(outputs, "HDR-MONITOR", requireHdr: true) == ProfileTarget(hdr));
         Check(ResolveProfileTarget(outputs, "sdr-monitor", requireHdr: true) is null);
         outputs["DISPLAY1"] = [hdr with { Mode = ColorMode.Sdr }];
@@ -41,9 +50,9 @@ internal static class DisplayConfigurationTests
         Check(ResolveProfileTarget(outputs, "hdr-monitor", requireHdr: false) is null);
     }
 
-    private static void Check(bool condition)
+    private static void Check(bool condition, string message = "Display mode or HDR profile target classification failed.")
     {
         if (!condition)
-            throw new InvalidOperationException("Display mode or HDR profile target classification failed.");
+            throw new InvalidOperationException(message);
     }
 }

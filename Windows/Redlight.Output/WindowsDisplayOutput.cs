@@ -77,6 +77,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private IReadOnlyList<DisplayOutputReport> reports = Array.Empty<DisplayOutputReport>();
     private nint instance, watcher;
     private bool disposed, stopped, applying, nativeWatch, nativeRetryPending, suspended, inventoryRetryPending;
+    private bool hasCompleteInventory;
     private int refreshPending;
     private bool profilesChanged, settingsCheckPending, watchingCompositorAccessibility;
     private bool desktopAvailable = true, displaySleeping;
@@ -710,9 +711,14 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         {
             if (gpuTint?.IsValid() == false)
                 DisableGpuTint("Windows lost the DirectComposition tint device.");
-            if (inventoryError is not null || inventoryRetryPending || ColorTopologyChanged())
+            if (inventoryError is not null || inventoryRetryPending)
+            {
                 Refresh();
-            else if (AccessibilityChanged() || nativeRetryPending || gammaSources.Count != 0 ||
+                return;
+            }
+            if (RefreshChangedColorTopology())
+                return;
+            if (AccessibilityChanged() || nativeRetryPending || gammaSources.Count != 0 ||
                 gpuTintIdleSince != 0 && gpuTint is not null ||
                 hdrApplicationFailures.Values.Any(failure => Environment.TickCount64 >= failure.RetryAfter) ||
                 hdrTintFailures.Values.Any(failure => Environment.TickCount64 >= failure.RetryAfter) ||
@@ -728,13 +734,22 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         }
     }
 
-    private bool ColorTopologyChanged()
+    private bool RefreshChangedColorTopology()
+    {
+        var configured = DisplayConfiguration.TryActiveOutputs();
+        if (!DisplayConfiguration.InventoryAvailabilityChanged(hasCompleteInventory, configured) &&
+            (configured is null || !ColorTopologyChanged(configured)))
+            return false;
+
+        // Act on the snapshot that triggered this refresh, including an incomplete inventory.
+        Refresh(configured);
+        return true;
+    }
+
+    private bool ColorTopologyChanged(IReadOnlyDictionary<string, List<DisplayConfiguration.Output>> configured)
     {
         // HDR switches can bypass WM_DISPLAYCHANGE when the display geometry is unchanged.
         // Poll CCD for mode and HDR reference-white changes. Profile APIs run on actual changes.
-        var configured = DisplayConfiguration.TryActiveOutputs();
-        if (configured is null)
-            return false;
         return screens.Any(screen =>
         {
             var targets = configured.GetValueOrDefault(screen.Source);
@@ -786,13 +801,16 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
             request.Completion.SetException(failure);
     }
 
-    private void Refresh()
+    private void Refresh() => Refresh(DisplayConfiguration.TryActiveOutputs());
+
+    private void Refresh(IReadOnlyDictionary<string, List<DisplayConfiguration.Output>>? configured)
     {
         Screen[] discovered;
         try
         {
-            discovered = EnumerateScreens();
+            discovered = EnumerateScreens(configured);
             inventoryError = null;
+            hasCompleteInventory = configured is not null;
         }
         catch (Win32Exception error)
         {
@@ -862,10 +880,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         }
     }
 
-    private Screen[] EnumerateScreens()
+    private Screen[] EnumerateScreens(IReadOnlyDictionary<string, List<DisplayConfiguration.Output>>? configured)
     {
         var output = new List<Screen>();
-        var configured = DisplayConfiguration.TryActiveOutputs();
         inventoryRetryPending = configured is null && GetSystemMetrics(SmRemoteSession) == 0 &&
             GetSystemMetrics(SmRemoteControl) == 0;
         Win32Exception? callbackError = null;
