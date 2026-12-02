@@ -88,7 +88,7 @@ function Get-RedlightInstalledObservation([string]$LocalAppData, [string]$Payloa
 
         $result.files = [ordered]@{}
         $names = 'Redlight.Host.exe', 'RedlightShell.exe', 'redlight.exe', 'Redlight.Host.dll',
-            'RedlightShell.dll', 'Redlight.Engine.dll', 'Redlight.Updates.dll', 'SHA256SUMS.txt'
+            'RedlightShell.dll', 'Redlight.Engine.dll', 'Redlight.Output.dll', 'Redlight.Updates.dll', 'SHA256SUMS.txt'
         foreach ($name in $names) {
             $entry = [ordered]@{ status = 'inaccessible' }
             $result.files[$name] = $entry

@@ -29,7 +29,7 @@ try {
         Write-ExecutableFixture (Join-Path $payload $name) 0x8664 1
         Copy-Item -LiteralPath (Join-Path $payload $name) -Destination $install
     }
-    foreach ($name in 'Redlight.Host.dll', 'RedlightShell.dll', 'Redlight.Engine.dll', 'Redlight.Updates.dll', 'SHA256SUMS.txt') {
+    foreach ($name in 'Redlight.Host.dll', 'RedlightShell.dll', 'Redlight.Engine.dll', 'Redlight.Output.dll', 'Redlight.Updates.dll', 'SHA256SUMS.txt') {
         [IO.File]::WriteAllText((Join-Path $payload $name), "stock $name")
         Copy-Item -LiteralPath (Join-Path $payload $name) -Destination $install
     }
@@ -49,7 +49,7 @@ try {
         DisplayVersion = $version
     }
     $result = Get-RedlightInstalledObservation $localAppData $payload $version
-    if ($result.status -cne 'match' -or $result.files.Count -ne 8 -or
+    if ($result.status -cne 'match' -or $result.files.Count -ne 9 -or
         $result.files['redlight.exe'].installedSha256 -ne $result.files['redlight.exe'].packageSha256) {
         throw 'Matching registration and sampled files were not recognized.'
     }
@@ -65,7 +65,7 @@ try {
     }
     $script:registration.DisplayVersion = $version
 
-    foreach ($name in 'Redlight.Engine.dll', 'SHA256SUMS.txt') {
+    foreach ($name in 'Redlight.Engine.dll', 'Redlight.Output.dll', 'SHA256SUMS.txt') {
         [IO.File]::WriteAllText((Join-Path $install $name), "different $name")
         $result = Get-RedlightInstalledObservation $localAppData $payload $version
         if ($result.status -cne 'mismatch' -or $result.files[$name].status -cne 'mismatch' -or
