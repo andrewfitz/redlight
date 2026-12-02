@@ -91,9 +91,9 @@ internal static unsafe partial class DisplayConfiguration
         return outputs;
     }
 
-    internal static bool InventoryAvailabilityChanged(bool hadCompleteInventory,
-        IReadOnlyDictionary<string, List<Output>>? configured) =>
-        hadCompleteInventory != (configured is not null);
+    internal static bool InventorySourcesChanged(IReadOnlySet<string>? previous,
+        IReadOnlyDictionary<string, List<Output>>? current) =>
+        current is null ? previous is not null : previous is null || !previous.SetEquals(current.Keys);
 
     internal static bool HasSourceMode(Mode[] modes, SourcePath source, uint flags)
     {

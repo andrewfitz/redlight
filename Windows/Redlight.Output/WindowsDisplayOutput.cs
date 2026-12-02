@@ -77,7 +77,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private IReadOnlyList<DisplayOutputReport> reports = Array.Empty<DisplayOutputReport>();
     private nint instance, watcher;
     private bool disposed, stopped, applying, nativeWatch, nativeRetryPending, suspended, inventoryRetryPending;
-    private bool hasCompleteInventory;
+    private HashSet<string>? configuredSources;
     private int refreshPending;
     private bool profilesChanged, settingsCheckPending, watchingCompositorAccessibility;
     private bool desktopAvailable = true, displaySleeping;
@@ -737,7 +737,7 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
     private bool RefreshChangedColorTopology()
     {
         var configured = DisplayConfiguration.TryActiveOutputs();
-        if (!DisplayConfiguration.InventoryAvailabilityChanged(hasCompleteInventory, configured) &&
+        if (!DisplayConfiguration.InventorySourcesChanged(configuredSources, configured) &&
             (configured is null || !ColorTopologyChanged(configured)))
             return false;
 
@@ -810,7 +810,9 @@ public sealed class WindowsDisplayOutput : IDisplayOutput
         {
             discovered = EnumerateScreens(configured);
             inventoryError = null;
-            hasCompleteInventory = configured is not null;
+            // Keep the CCD sources separate from the GDI screen list. A new source can
+            // appear in a poll without changing any previous screen or its color mode.
+            configuredSources = configured?.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
         catch (Win32Exception error)
         {

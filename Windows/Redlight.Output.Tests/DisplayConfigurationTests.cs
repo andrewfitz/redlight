@@ -20,14 +20,24 @@ internal static class DisplayConfigurationTests
             ["DISPLAY2"] = [sdr]
         };
 
-        Check(!InventoryAvailabilityChanged(hadCompleteInventory: true, outputs),
-            "Healthy inventory does not require a refresh unless the topology changed.");
-        Check(InventoryAvailabilityChanged(hadCompleteInventory: true, null),
+        var previousSources = new HashSet<string>(["display2", "display1"], StringComparer.OrdinalIgnoreCase);
+        Check(!InventorySourcesChanged(previousSources, outputs),
+            "Source names may differ in order or case without requiring a refresh.");
+        Check(InventorySourcesChanged(previousSources, null),
             "The first incomplete poll must refresh previously verified inventory.");
-        Check(!InventoryAvailabilityChanged(hadCompleteInventory: false, null),
+        Check(!InventorySourcesChanged(null, null),
             "An incomplete poll does not change already-unknown inventory.");
-        Check(InventoryAvailabilityChanged(hadCompleteInventory: false, outputs),
+        Check(InventorySourcesChanged(null, outputs),
             "A complete poll must restore verified inventory after an incomplete poll.");
+        outputs["DISPLAY3"] = [sdr with { SourceId = 7, TargetId = 3 }];
+        Check(InventorySourcesChanged(previousSources, outputs),
+            "Adding an independent display must refresh the inventory even if every existing target is unchanged.");
+        outputs.Remove("DISPLAY2");
+        Check(InventorySourcesChanged(previousSources, outputs),
+            "Replacing an independent source must refresh the inventory even if the source count stays the same.");
+        outputs.Remove("DISPLAY3");
+        Check(InventorySourcesChanged(previousSources, outputs), "Removing a source must refresh the inventory.");
+        outputs["DISPLAY2"] = [sdr];
 
         Check(ResolveProfileTarget(outputs, "HDR-MONITOR", requireHdr: true) == ProfileTarget(hdr));
         Check(ResolveProfileTarget(outputs, "sdr-monitor", requireHdr: true) is null);
