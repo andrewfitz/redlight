@@ -20,7 +20,7 @@ namespace RedlightShell;
 
 internal sealed partial class RedlightWindow : Window
 {
-    private readonly IProductClient client;
+    private readonly RedlightClient client;
     private readonly EmberPalette palette = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim connection = new(1);
@@ -91,7 +91,7 @@ internal sealed partial class RedlightWindow : Window
     private string displaySignature = "";
     private string presetSignature = "";
 
-    public RedlightWindow(IProductClient client)
+    public RedlightWindow(RedlightClient client)
     {
         this.client = client;
         modePane.MotionEnded += () => PagerHeightSettled?.Invoke();
@@ -291,7 +291,7 @@ internal sealed partial class RedlightWindow : Window
         footer.Children.Add(settingsLink);
         controls.Children.Add(footer);
 
-        root.Loaded += async (_, _) => { if (popupVisible) await Refresh(true); };
+        root.Loaded += async (_, _) => await RefreshOnOpen();
         poll.Tick += async (_, _) => await Refresh();
         previewRenewal.Tick += (_, _) => QueuePreviewRenewal();
         writes.Tick += async (_, _) => await FlushWrites();
@@ -312,6 +312,8 @@ internal sealed partial class RedlightWindow : Window
 
     private bool popupVisible;
     private int popupSession;
+    private int openingSession = -1;
+    private CancellationTokenSource? openingRead;
 
     internal FrameworkElement PopupContent => pagePager;
 
@@ -324,6 +326,7 @@ internal sealed partial class RedlightWindow : Window
 
     internal void HostExited()
     {
+        openingRead?.Cancel();
         closeAfterHostExit = true;
         if (popupVisible)
             Disconnect("The Redlight engine has stopped.");
@@ -352,6 +355,7 @@ internal sealed partial class RedlightWindow : Window
             whitepoint.CancelInteraction();
             saturation.CancelInteraction();
             popupSession++;
+            openingRead?.Cancel();
             EndAppRulePopupSession();
             modeSelectionMotion?.Stop();
             modeSelectionMotion = null;
@@ -374,7 +378,18 @@ internal sealed partial class RedlightWindow : Window
         suppressNextModeSlide = true;
         BeginAppRulePopupSession();
         if (PopupContent.IsLoaded)
-            _ = Refresh(true);
+            _ = RefreshOnOpen();
+    }
+
+    private async Task RefreshOnOpen()
+    {
+        if (!popupVisible || closeAfterHostExit || lifetime.IsCancellationRequested || openingSession == popupSession)
+            return;
+        openingSession = popupSession;
+        using var read = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        openingRead = read;
+        try { await Refresh(initial: true, opening: read.Token); }
+        finally { if (ReferenceEquals(openingRead, read)) openingRead = null; }
     }
 
     private bool Paused => Timestamp(status, "pausedUntil") > DateTimeOffset.Now;
@@ -387,9 +402,10 @@ internal sealed partial class RedlightWindow : Window
             DispatcherQueue.TryEnqueue(ApplyStatus);
     }
 
-    private async Task Refresh(bool initial = false, bool waitForConnection = false)
+    private async Task Refresh(bool initial = false, bool waitForConnection = false, CancellationToken? opening = null)
     {
-        if (lifetime.IsCancellationRequested)
+        var token = opening ?? lifetime.Token;
+        if (token.IsCancellationRequested)
             return;
         if (!initial)
         {
@@ -401,8 +417,8 @@ internal sealed partial class RedlightWindow : Window
         int session = popupSession;
         if (initial || waitForConnection)
         {
-            try { await connection.WaitAsync(lifetime.Token); }
-            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
+            try { await connection.WaitAsync(token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
         }
         bool receivedStatus = false;
         try
@@ -414,8 +430,22 @@ internal sealed partial class RedlightWindow : Window
                 refreshAfterInput = true;
                 return;
             }
-            var reply = await client.SendAsync(new { command = "status" }, startIfMissing: initial, cancellationToken: lifetime.Token);
-            if (session != popupSession)
+            JsonElement reply;
+            if (opening.HasValue && status.ValueKind == JsonValueKind.Undefined)
+            {
+                reply = await OpeningStatus.ReadAsync(client.ReadOpeningStatusAsync, timeout =>
+                {
+                    RedlightApp.LogFailure(timeout);
+                    var changed = EmberControls.SetLiveText(stateLine, "Waiting for the Redlight engine to respond…");
+                    stateRow.Visibility = Visibility.Visible;
+                    EmberControls.RaiseLiveRegion(stateLine, changed);
+                }, token);
+            }
+            else if (opening.HasValue)
+                reply = await client.ReadOpeningStatusAsync(startIfMissing: true, token);
+            else
+                reply = await client.SendAsync(new { command = "status" }, startIfMissing: initial, cancellationToken: token);
+            if (session != popupSession || token.IsCancellationRequested)
                 return;
             var next = Get(reply, "status");
             if (Bool(reply, "ok") && next.ValueKind == JsonValueKind.Object)
@@ -431,12 +461,12 @@ internal sealed partial class RedlightWindow : Window
                     replaceReason: initial);
             }
         }
-        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             var phase = receivedStatus ? "Applying the engine's status to the popup failed." : "Reading the engine's status failed.";
             RedlightApp.LogFailure(new InvalidOperationException(phase, ex));
-            if (session == popupSession)
+            if (session == popupSession && !token.IsCancellationRequested)
                 Disconnect(string.IsNullOrWhiteSpace(ex.Message) ? $"{phase} See shell-error.log for details." : ex.Message,
                     replaceReason: initial);
         }

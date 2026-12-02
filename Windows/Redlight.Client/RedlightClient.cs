@@ -38,8 +38,15 @@ public sealed class RedlightClient : IProductClient
         CancellationToken cancellationToken = default) =>
         SendCoreAsync(command, true, commandWhenStarting, cancellationToken);
 
+    // The opening popup may start its host once. Its second read waits for an endpoint
+    // even if startup hasn't created the owner mutex yet. Neither read restarts a quitting host.
+    public Task<JsonElement> ReadOpeningStatusAsync(bool startIfMissing, CancellationToken cancellationToken) =>
+        SendCoreAsync(new { command = "status" }, startIfMissing, null, cancellationToken,
+            mayRetryAfterQuit: false, waitForEndpoint: !startIfMissing);
+
     private static async Task<JsonElement> SendCoreAsync(object command, bool startIfMissing,
-        object? commandWhenStarting, CancellationToken cancellationToken, bool mayRetryAfterQuit = true)
+        object? commandWhenStarting, CancellationToken cancellationToken, bool mayRetryAfterQuit = true,
+        bool waitForEndpoint = false)
     {
         ArgumentNullException.ThrowIfNull(command);
         cancellationToken.ThrowIfCancellationRequested();
@@ -54,9 +61,10 @@ public sealed class RedlightClient : IProductClient
         using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
             PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
 
+        string timeoutMessage = "Timed out connecting to the Redlight engine.";
         try
         {
-            if (WindowsPipeAccess.IsMissing(pipeName))
+            if (!waitForEndpoint && WindowsPipeAccess.IsMissing(pipeName))
             {
                 if (!startIfMissing)
                 {
@@ -86,6 +94,7 @@ public sealed class RedlightClient : IProductClient
 
             using var exchange = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             exchange.CancelAfter(ExchangeTimeout);
+            timeoutMessage = "The Redlight engine did not answer the command in time.";
             // A transport failure after writing may leave the command applied.
             await PipeProtocol.WriteAsync(pipe, payload, exchange.Token).ConfigureAwait(false);
             var reply = await PipeProtocol.ReadAsync(pipe, exchange.Token).ConfigureAwait(false);
@@ -109,6 +118,7 @@ public sealed class RedlightClient : IProductClient
                 pipe.Dispose();
                 using var retiring = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 retiring.CancelAfter(StartupTimeout);
+                timeoutMessage = "Timed out waiting for the previous Redlight engine to exit.";
                 await WindowsPipeAccess.WaitForExitAsync(hostProcess, retiring.Token).ConfigureAwait(false);
                 return await SendCoreAsync(command, startIfMissing, commandWhenStarting, cancellationToken,
                     mayRetryAfterQuit: false).ConfigureAwait(false);
@@ -118,7 +128,7 @@ public sealed class RedlightClient : IProductClient
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new TimeoutException("Redlight's command host did not respond in time.");
+            throw new TimeoutException(timeoutMessage);
         }
     }
 

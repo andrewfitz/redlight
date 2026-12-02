@@ -1,4 +1,39 @@
 using RedlightShell;
+using System.Text.Json;
+
+await TestOpeningStatus();
+
+static async Task TestOpeningStatus()
+{
+    var success = JsonSerializer.SerializeToElement(new { ok = true, status = new { running = true } });
+    var quitting = JsonSerializer.SerializeToElement(new { ok = false, error = new { message = "Redlight is quitting." } });
+    foreach (var scenario in new[] { "ready", "slow", "stillSlow", "identity", "quitting", "hidden" })
+    {
+        using var cancellation = new CancellationTokenSource();
+        var reads = new List<bool>();
+        var notices = 0;
+        Task<JsonElement> Read(bool start, CancellationToken token)
+        {
+            reads.Add(start);
+            if (scenario == "hidden") cancellation.Cancel();
+            if (scenario == "identity") throw new UnauthorizedAccessException();
+            if (scenario == "stillSlow" || start && scenario is ("slow" or "hidden")) throw new TimeoutException();
+            return Task.FromResult(scenario == "quitting" ? quitting : success);
+        }
+        try
+        {
+            var reply = await OpeningStatus.ReadAsync(Read, _ => notices++, cancellation.Token);
+            if (scenario is not ("ready" or "slow" or "quitting") || !JsonElement.DeepEquals(reply, scenario == "quitting" ? quitting : success))
+                throw new InvalidOperationException($"Unexpected opening status for {scenario}.");
+        }
+        catch (OperationCanceledException) when (scenario == "hidden") { }
+        catch (UnauthorizedAccessException) when (scenario == "identity") { }
+        catch (TimeoutException) when (scenario == "stillSlow") { }
+        var shouldRetry = scenario is "slow" or "stillSlow";
+        if (!reads.SequenceEqual(shouldRetry ? new[] { true, false } : new[] { true }) || notices != (shouldRetry ? 1 : 0))
+            throw new InvalidOperationException($"Unexpected opening status attempts for {scenario}.");
+    }
+}
 
 static void Equal(double actual, double expected)
 {
