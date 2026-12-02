@@ -42,11 +42,11 @@ public sealed class RedlightClient : IProductClient
     // even if startup hasn't created the owner mutex yet. Neither read restarts a quitting host.
     public Task<JsonElement> ReadOpeningStatusAsync(bool startIfMissing, CancellationToken cancellationToken) =>
         SendCoreAsync(new { command = "status" }, startIfMissing, null, cancellationToken,
-            mayRetryAfterQuit: false, waitForEndpoint: !startIfMissing);
+            mayRetryAfterQuit: false, openingStatus: true);
 
     private static async Task<JsonElement> SendCoreAsync(object command, bool startIfMissing,
         object? commandWhenStarting, CancellationToken cancellationToken, bool mayRetryAfterQuit = true,
-        bool waitForEndpoint = false)
+        bool openingStatus = false)
     {
         ArgumentNullException.ThrowIfNull(command);
         cancellationToken.ThrowIfCancellationRequested();
@@ -64,9 +64,15 @@ public sealed class RedlightClient : IProductClient
         string timeoutMessage = "Timed out connecting to the Redlight engine.";
         try
         {
-            if (!waitForEndpoint && WindowsPipeAccess.IsMissing(pipeName))
+            if (WindowsPipeAccess.IsMissing(pipeName))
             {
-                if (!startIfMissing)
+                if (openingStatus && (!startIfMissing || IsOwned(ProductProfile.ProfileOwnerMutex)))
+                {
+                    if (OtherProfileOwnsDesktop())
+                        throw new HostDesktopInUseException();
+                    await pipe.ConnectAsync(startup.Token).ConfigureAwait(false);
+                }
+                else if (!startIfMissing)
                 {
                     if (!IsOwned(ProductProfile.ProfileOwnerMutex) && WindowsPipeAccess.IsMissing(pipeName))
                         throw new HostUnavailableException();

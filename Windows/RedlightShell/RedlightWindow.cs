@@ -21,6 +21,7 @@ namespace RedlightShell;
 internal sealed partial class RedlightWindow : Window
 {
     private readonly RedlightClient client;
+    private readonly OpeningStatus firstStatus = new();
     private readonly EmberPalette palette = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim connection = new(1);
@@ -203,7 +204,7 @@ internal sealed partial class RedlightWindow : Window
         controls.Children.Add(pauseLengths);
         retry = EmberControls.Button(palette, "Reconnect", "Reconnect");
         retry.Visibility = Visibility.Collapsed;
-        retry.Click += async (_, _) => await Refresh(true);
+        retry.Click += async (_, _) => await Reconnect();
         controls.Children.Add(retry);
         controls.Children.Add(new Border
         {
@@ -392,6 +393,8 @@ internal sealed partial class RedlightWindow : Window
         finally { if (ReferenceEquals(openingRead, read)) openingRead = null; }
     }
 
+    private Task Reconnect() => openingRead is null ? Refresh(initial: true) : Task.CompletedTask;
+
     private bool Paused => Timestamp(status, "pausedUntil") > DateTimeOffset.Now;
 
     private void OnUnitsChanged()
@@ -433,7 +436,7 @@ internal sealed partial class RedlightWindow : Window
             JsonElement reply;
             if (opening.HasValue && status.ValueKind == JsonValueKind.Undefined)
             {
-                reply = await OpeningStatus.ReadAsync(client.ReadOpeningStatusAsync, timeout =>
+                reply = await firstStatus.ReadAsync(client.ReadOpeningStatusAsync, timeout =>
                 {
                     RedlightApp.LogFailure(timeout);
                     var changed = EmberControls.SetLiveText(stateLine, "Waiting for the Redlight engine to respond…");
@@ -441,7 +444,7 @@ internal sealed partial class RedlightWindow : Window
                     EmberControls.RaiseLiveRegion(stateLine, changed);
                 }, token);
             }
-            else if (opening.HasValue)
+            else if (initial)
                 reply = await client.ReadOpeningStatusAsync(startIfMissing: true, token);
             else
                 reply = await client.SendAsync(new { command = "status" }, startIfMissing: initial, cancellationToken: token);
@@ -560,6 +563,8 @@ internal sealed partial class RedlightWindow : Window
         if (Get(next, "hostProcessId") is { ValueKind: JsonValueKind.Number } hostPid &&
             hostPid.TryGetInt32(out int pid) && pid > 0)
             HostIdentified?.Invoke(pid);
+        if (popupVisible && !poll.IsEnabled)
+            poll.Start();
         if (!capturedAppRule && connected && JsonElement.DeepEquals(status, next) &&
             paused == pausePill.Paused &&
             palette.HighContrast == EmberPalette.IsHighContrastEnabled() &&
@@ -569,8 +574,6 @@ internal sealed partial class RedlightWindow : Window
         connected = true;
         closeAfterHostExit = false;
         connectionFailure = null;
-        if (popupVisible && !poll.IsEnabled)
-            poll.Start();
         retry.Visibility = Visibility.Collapsed;
         lastSolarMinute = minute;
         return true;
@@ -1159,7 +1162,7 @@ internal sealed partial class RedlightWindow : Window
     {
         controlsReturnFocus = returnFocus;
         ShowError(null);
-        settings = new SettingsPage(palette, SendSettingsCommand, CloseSettings, () => Refresh(true), settingsDrafts,
+        settings = new SettingsPage(palette, SendSettingsCommand, CloseSettings, Reconnect, settingsDrafts,
             displayKey, AppWindow.Id, NavigateSettings, SettleSettingsCapture, closeShell: CloseShell, beginExternalDialog: BeginExternalDialog);
         if (section is not null)
             settings.ShowSection(section, direct: true);

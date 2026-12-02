@@ -12,6 +12,7 @@ static async Task TestOpeningStatus()
         using var cancellation = new CancellationTokenSource();
         var reads = new List<bool>();
         var notices = 0;
+        var opening = new OpeningStatus();
         Task<JsonElement> Read(bool start, CancellationToken token)
         {
             reads.Add(start);
@@ -22,7 +23,7 @@ static async Task TestOpeningStatus()
         }
         try
         {
-            var reply = await OpeningStatus.ReadAsync(Read, _ => notices++, cancellation.Token);
+            var reply = await opening.ReadAsync(Read, _ => notices++, cancellation.Token);
             if (scenario is not ("ready" or "slow" or "quitting") || !JsonElement.DeepEquals(reply, scenario == "quitting" ? quitting : success))
                 throw new InvalidOperationException($"Unexpected opening status for {scenario}.");
         }
@@ -32,6 +33,12 @@ static async Task TestOpeningStatus()
         var shouldRetry = scenario is "slow" or "stillSlow";
         if (!reads.SequenceEqual(shouldRetry ? new[] { true, false } : new[] { true }) || notices != (shouldRetry ? 1 : 0))
             throw new InvalidOperationException($"Unexpected opening status attempts for {scenario}.");
+        if (scenario == "hidden")
+        {
+            var reopened = await opening.ReadAsync((start, _) => start ? throw new InvalidOperationException("Reopening relaunched the host.")
+                : Task.FromResult(success), _ => throw new InvalidOperationException("Unexpected second launch."), CancellationToken.None);
+            if (!JsonElement.DeepEquals(reopened, success)) throw new InvalidOperationException("Reopening did not join startup.");
+        }
     }
 }
 
