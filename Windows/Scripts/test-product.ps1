@@ -38,10 +38,13 @@ param(
 
     [switch]$CollectDiagnostics,
 
-    [switch]$ObserveWindowsSurfaces
+    [switch]$ObserveWindowsSurfaces,
+
+    [switch]$ExerciseSleepWake
 )
 
 $ErrorActionPreference = 'Stop'
+if ($ExerciseSleepWake -and $TrayFilterOnly) { throw '-ExerciseSleepWake requires the full product fixture.' }
 if ($CollectDiagnostics) { . (Join-Path $PSScriptRoot 'GpuEngineCounters.ps1') }
 if ($ObserveWindowsSurfaces -or $RequireDesktopColorTransform) {
     $physicalScripts = if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'ShellSurfaceObservation.ps1')) {
@@ -928,6 +931,181 @@ function Wait-DesktopMatrix([double]$Color, [double]$Whitepoint, [double]$Satura
         }
         return $true
     }
+}
+
+function Get-WindowsSleepWakeEvents([long]$AfterRecord) {
+    $query = "*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and (EventID=42 or EventID=107 or EventID=506 or EventID=507) and EventRecordID>$AfterRecord]]"
+    try { $events = @(Get-WinEvent -LogName System -FilterXPath $query -Oldest -ErrorAction Stop) }
+    catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound,*') { return }
+        throw
+    }
+    foreach ($event in $events) {
+        $xml = [xml]$event.ToXml()
+        $data = @{}
+        foreach ($field in $xml.Event.EventData.Data) { $data[$field.Name] = $field.'#text' }
+        [pscustomobject]@{
+            recordId = $event.RecordId
+            eventId = $event.Id
+            utc = $event.TimeCreated.ToUniversalTime()
+            effectiveState = $data.EffectiveState
+            wakeFromState = $data.WakeFromState
+            scenario = $data.ScenarioInstanceId
+            scenarioV2 = $data.ScenarioInstanceIdV2
+            boot = $data.BootId
+        }
+    }
+}
+
+function Find-WindowsSleepWake {
+    param($Events)
+    $entry = $null
+    foreach ($event in $Events) {
+        if ($event.eventId -in 42, 506) {
+            $entry = $event
+            continue
+        }
+        if (!$entry -or $event.recordId -le $entry.recordId -or $event.utc -lt $entry.utc) { continue }
+        # SYSTEM_POWER_STATE values 2 through 4 are S1 through S3.
+        if ($entry.eventId -eq 42 -and $event.eventId -eq 107 -and
+            $entry.effectiveState -in '2', '3', '4' -and $event.wakeFromState -eq $entry.effectiveState) {
+            return [ordered]@{ kind = 'S1-S3'; sleep = $entry; wake = $event }
+        }
+        if ($entry.eventId -eq 506 -and $event.eventId -eq 507 -and
+            (!$entry.scenario -or !$event.scenario -or $entry.scenario -eq $event.scenario) -and
+            (!$entry.scenarioV2 -or !$event.scenarioV2 -or $entry.scenarioV2 -eq $event.scenarioV2) -and
+            (!$entry.boot -or !$event.boot -or $entry.boot -eq $event.boot)) {
+            return [ordered]@{ kind = 'ModernStandby'; sleep = $entry; wake = $event }
+        }
+        $entry = $null
+    }
+}
+
+function Get-SleepWakeOutputState($Status) {
+    $output = @($Status.outputReports | Where-Object {
+        $_.key -eq $display.key -and $_.state -eq 'active'
+    })
+    if (!$Status.running -or !$Status.enabled -or !$Status.on -or $Status.fading -or $Status.outputError -or
+        $Status.color.target -ne 55 -or $Status.whitepoint.target -ne 85 -or $output.Count -ne 1) { return }
+    $primaryDisplay = $Status.displays | Where-Object key -eq $display.key
+    [ordered]@{
+        displayKey = $output[0].key
+        backend = $output[0].backend
+        adaptive = $Status.adaptive
+        preset = $Status.activePreset
+        color = $Status.color.set
+        whitepoint = $Status.whitepoint.set
+        inverted = $primaryDisplay.inverted
+        saturationEnabled = $Status.saturationEnabled
+        saturation = $Status.saturation.target
+        outputPreferences = $Status.outputPreferences
+    }
+}
+
+function Test-SleepWakeHost([int]$ExpectedPid, [datetime]$ExpectedStart) {
+    $hosts = @(Get-Process -Name Redlight.Host -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
+    $hosts.Count -eq 1 -and $hosts[0].Id -eq $ExpectedPid -and $hosts[0].StartTime -eq $ExpectedStart -and
+        [RedlightAcceptance.Native]::ProcessImage($hosts[0].Handle) -eq $hostExe
+}
+
+function Test-PhysicalSleepWake($Report) {
+    $Report.state = 'unverified'
+    try {
+        $Report.systemLogWatermark = (Get-WinEvent -LogName System -MaxEvents 1 -ErrorAction Stop).RecordId
+        Assert-True ($Report.systemLogWatermark -gt 0) 'The Windows System log did not provide a record watermark.'
+    } catch {
+        $Report.reason = "Windows System log unavailable: $($_.Exception.Message)"
+        return
+    }
+
+    $Report.before = [ordered]@{
+        hostPid = $runtime.Id
+        hostStartUtc = $runtime.StartTime.ToUniversalTime()
+        source = $primaryScreen.DeviceName
+    }
+    Assert-True (Test-SleepWakeHost $Report.before.hostPid $runtime.StartTime) 'The test host changed before Sleep.'
+    $Report.before.settings = Wait-For 'Active settings before Sleep' {
+        Get-SleepWakeOutputState (Invoke-Redlight @('status'))
+    } { param($settings) $null -ne $settings }
+    $backend = $Report.before.settings.backend
+    if ($backend -eq 'Windows desktop-wide color transform') {
+        $Report.measurement = 'Windows fullscreen color matrix'
+        $Report.before.output = Wait-DesktopMatrix 55 85
+    } elseif ($backend -eq 'Windows SDR gamma ramp') {
+        $Report.measurement = 'Windows primary gamma ramp'
+        $Report.before.output = Wait-For 'Active primary gamma ramp before Sleep' { ,([RedlightAcceptance.Native]::PrimaryGamma()) } {
+            param($gamma) $gamma.Count -eq 768 -and ($gamma -join ',') -ne ($gammaBaseline -join ',')
+        }
+    } else {
+        $Report.measurement = 'GDI CAPTUREBLT swatches'
+        $Report.before.fixture = [ordered]@{}
+        $null = Open-PrimarySwatch $swatch $primaryScreen $Report.before.fixture
+        $Report.before.output = Wait-For 'Tinted desktop swatches before Sleep' { Read-TintSwatches } {
+            param($sample)
+            $sample.white[0] -gt ($sample.white[1] + 40) -and $sample.white[1] -gt ($sample.white[2] + 40) -and
+                !(Test-Rgb $sample.white $results.capture.baseline 2)
+        }
+    }
+
+    $Report.promptUtc = [datetime]::UtcNow
+    $answer = Read-Host 'Use Start > Power > Sleep. Wake and unlock this PC, then return here and press Enter. Enter S to skip if Sleep is unavailable'
+    $Report.returnUtc = [datetime]::UtcNow
+    $Report.returnFixture = [ordered]@{}
+    $null = Open-PrimarySwatch $swatch $primaryScreen $Report.returnFixture
+    if ($answer -eq 's') {
+        $Report.reason = 'The operator skipped Windows Sleep.'
+        return
+    }
+
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        try {
+            $Report.events = @(Get-WindowsSleepWakeEvents $Report.systemLogWatermark | Where-Object { $_.utc -ge $Report.promptUtc })
+            $Report.transition = Find-WindowsSleepWake $Report.events
+        } catch {
+            $Report.reason = "Windows sleep/wake evidence could not be read: $($_.Exception.Message)"
+            return
+        }
+        if ($Report.transition) { break }
+        Start-Sleep -Milliseconds 500
+    } while ($timer.Elapsed.TotalSeconds -lt 5)
+    if (!$Report.transition) {
+        $Report.reason = 'Windows System log did not confirm an S1-S3 or Modern Standby entry and exit after the prompt.'
+        return
+    }
+
+    Assert-True (Test-SleepWakeHost $Report.before.hostPid $runtime.StartTime) 'The test host changed across Sleep.'
+    Assert-Equal ([Windows.Forms.Screen]::PrimaryScreen.DeviceName) $Report.before.source 'Primary Windows source after Sleep'
+    $Report.after = [ordered]@{
+        hostPid = $runtime.Id
+        hostStartUtc = $runtime.StartTime.ToUniversalTime()
+        source = [Windows.Forms.Screen]::PrimaryScreen.DeviceName
+    }
+    $expectedSettings = ConvertTo-Json -InputObject $Report.before.settings -Depth 8 -Compress
+    $Report.after.settings = Wait-For 'Same active settings after Sleep' {
+        Get-SleepWakeOutputState (Invoke-Redlight @('status'))
+    } {
+        param($settings) $settings -and (ConvertTo-Json -InputObject $settings -Depth 8 -Compress) -ceq $expectedSettings
+    }
+    if ($backend -eq 'Windows desktop-wide color transform') {
+        $Report.after.output = Wait-DesktopMatrix 55 85
+    } elseif ($backend -eq 'Windows SDR gamma ramp') {
+        $Report.after.output = Wait-For 'Same active primary gamma ramp after Sleep' { ,([RedlightAcceptance.Native]::PrimaryGamma()) } {
+            param($gamma) ($gamma -join ',') -eq ($Report.before.output -join ',')
+        }
+    } else {
+        $Report.after.output = Wait-For 'Same tinted desktop swatches after Sleep' { Read-TintSwatches } {
+            param($sample) (Test-Rgb $sample.white $Report.before.output.white 2) -and
+                (Test-Rgb $sample.color $Report.before.output.color 2) -and (Test-Rgb $sample.black $Report.before.output.black 2)
+        }
+    }
+    Assert-True (Test-SleepWakeHost $Report.before.hostPid $runtime.StartTime) 'The test host changed during post-Sleep measurements.'
+    if ($secondarySwatch) {
+        $Report.after.isolation = Wait-For 'Primary tint leaves secondary swatch unchanged after Sleep' { Read-IsolationSwatches } {
+            param($sample) Test-IsolationSwatches $sample $true
+        }
+    }
+    $Report.state = 'passed'
 }
 
 function Test-TrayFilteredPixels($Form, $Report) {
@@ -2398,6 +2576,14 @@ try {
             param($sample) Test-IsolationSwatches $sample $true
         }
     }
+    if ($ExerciseSleepWake) {
+        $results.sleepWake = [ordered]@{}
+        try { Test-PhysicalSleepWake $results.sleepWake }
+        catch {
+            $results.sleepWake.state = 'failed'
+            $results.sleepWake.reason = $_.ToString()
+        }
+    }
     $null = Invoke-Redlight @('quit')
     Assert-True ($shell.WaitForExit(1000 * $TimeoutSeconds)) 'The shell stayed running after Quit with a live tint.'
     Assert-True ($runtime.WaitForExit(1000 * $TimeoutSeconds)) 'The host stayed running after Quit with a live tint.'
@@ -2439,6 +2625,7 @@ try {
     }
     $null = Invoke-Redlight @('quit')
     Assert-True ($runtime.WaitForExit(1000 * $TimeoutSeconds)) 'The host started by the CLI did not shut down.'
+    if ($results.sleepWake.state -eq 'failed') { throw $results.sleepWake.reason }
     $results.passed = $true
 } catch {
     $results.failure = $_.ToString()
