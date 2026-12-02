@@ -1220,11 +1220,10 @@ try {
         $results.windowsSurfaces = New-RedlightSurfaceObservation
         $surfaceDisplay = Get-RedlightSurfaceDisplay @([RedlightAcceptance.HdrProfileProbe]::Read()) `
             $primaryScreen.DeviceName 'sdr' $display.key
-        if ($surfaceDisplay) {
-            $results.windowsSurfaces.display = @{
-                source = $surfaceDisplay.Source; name = $surfaceDisplay.Name; mode = 'sdr'
-                key = $display.key; pathId = $surfaceDisplay.PathId
-            }
+        if (!$surfaceDisplay) {
+            $results.windowsSurfaces.reason = 'Windows did not confirm the primary SDR swatch and output on a stable monitor or duplicate group.'
+            Write-Warning $results.windowsSurfaces.reason
+        } elseif (Select-RedlightSurfaceWitnesses $results.windowsSurfaces $surfaceDisplay $display.key) {
             Read-RedlightSurfaceObservation $results.windowsSurfaces 'neutral' {
                 $status = Invoke-Redlight @('status')
                 $status.running -and !$status.on -and !$status.fading -and !$status.outputError -and
@@ -1232,8 +1231,7 @@ try {
                     (Test-RedlightSurfaceDisplay @([RedlightAcceptance.HdrProfileProbe]::Read()) $surfaceDisplay $display.key)
             }
         } else {
-            $results.windowsSurfaces.reason = 'Windows did not confirm the primary SDR swatch and output on one unmirrored monitor.'
-            Write-Warning $results.windowsSurfaces.reason
+            $surfaceDisplay = $null
         }
     }
     $swatch = New-Swatch $primaryScreen 'Redlight output test swatch'

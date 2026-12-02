@@ -1,14 +1,32 @@
 function Get-RedlightSurfaceDisplay([object[]]$Displays, [string]$Source, [string]$Mode, [string]$DisplayKey) {
-    $matches = @($Displays | Where-Object Source -eq $Source)
-    if ($matches.Count -ne 1) { return }
-    $display = $matches[0]
-    if ($display.Mode -eq $Mode -and $display.PathId -and $display.MonitorPath -and
-        ('windows:monitor:' + $display.MonitorPath.ToUpperInvariant()) -eq $DisplayKey) { $display }
+    $members = @($Displays | Where-Object Source -eq $Source | Sort-Object PathId)
+    if (!$members.Count -or @($members | Where-Object {
+        $_.Mode -ne $Mode -or [string]::IsNullOrWhiteSpace($_.PathId) -or [string]::IsNullOrWhiteSpace($_.MonitorPath)
+    }).Count) {
+        return
+    }
+    if ($members.Count -eq 1) {
+        if (('windows:monitor:' + $members[0].MonitorPath.ToUpperInvariant()) -ne $DisplayKey) { return }
+    } else {
+        if ($Mode -ne 'sdr' -or ('windows:source:' + $Source.ToUpperInvariant()) -ne $DisplayKey -or
+            @($members.PathId | ForEach-Object { ($_ -split '>', 2)[0] } | Sort-Object -Unique).Count -ne 1 -or
+            @($members | Where-Object { $_.PathId -notmatch '^[^>]+>[^>]+$' }).Count) { return }
+    }
+    foreach ($member in $members) {
+        if (@($Displays | Where-Object PathId -eq $member.PathId).Count -ne 1 -or
+            @($Displays | Where-Object MonitorPath -eq $member.MonitorPath).Count -ne 1) { return }
+    }
+    @{ Source = $Source; Mode = $Mode; Members = $members }
 }
 
 function Test-RedlightSurfaceDisplay([object[]]$Displays, $Display, [string]$DisplayKey) {
     $current = Get-RedlightSurfaceDisplay $Displays $Display.Source $Display.Mode $DisplayKey
-    $null -ne $current -and $current.PathId -eq $Display.PathId -and $current.MonitorPath -eq $Display.MonitorPath
+    if (!$current -or $current.Members.Count -ne $Display.Members.Count) { return $false }
+    for ($index = 0; $index -lt $current.Members.Count; ++$index) {
+        if ($current.Members[$index].PathId -ne $Display.Members[$index].PathId -or
+            $current.Members[$index].MonitorPath -ne $Display.Members[$index].MonitorPath) { return $false }
+    }
+    return $true
 }
 
 function New-RedlightSurfaceObservation {
@@ -27,6 +45,44 @@ function New-RedlightSurfaceObservation {
     }
 }
 
+function Select-RedlightSurfaceWitnesses($Evidence, $Display, [string]$DisplayKey,
+    [scriptblock]$Read = { param($Prompt) Read-Host $Prompt }) {
+    $members = @($Display.Members | ForEach-Object {
+        [ordered]@{ name = $_.Name; pathId = $_.PathId; monitorPath = $_.MonitorPath }
+    })
+    $Evidence.display = [ordered]@{
+        source = $Display.Source; mode = $Display.Mode; key = $DisplayKey
+        members = $members; witnessedMembers = @()
+    }
+    if ($members.Count -eq 1) {
+        $Evidence.display.witnessedMembers = $members
+        return $true
+    }
+    Write-Host 'These monitors duplicate one SDR desktop. Choose a monitor you can identify, or A only if you can observe every duplicate.'
+    for ($index = 0; $index -lt $members.Count; ++$index) {
+        $member = $members[$index]
+        $name = $member.name -replace '[\p{Cc}]', ''
+        Write-Host "$($index + 1). $name ($($member.monitorPath))"
+    }
+    while ($true) {
+        $reply = ([string](& $Read 'Which monitor can you observe? [monitor number/A for all/0 to skip]')).Trim()
+        if (!$reply -or $reply -eq '0') {
+            $Evidence.reason = 'Operator skipped monitor selection.'
+            foreach ($entry in $Evidence.surfaces.Values) { $entry.neutral = $entry.result = 'skip' }
+            return $false
+        }
+        if ($reply -ieq 'a') {
+            $Evidence.display.witnessedMembers = $members
+            return $true
+        }
+        $number = 0
+        if ([int]::TryParse($reply, [ref]$number) -and $number -ge 1 -and $number -le $members.Count) {
+            $Evidence.display.witnessedMembers = @($members[$number - 1])
+            return $true
+        }
+    }
+}
+
 function Read-RedlightSurfaceObservation($Evidence, [ValidateSet('neutral', 'warm')][string]$Phase,
     [scriptblock]$Verify, [scriptblock]$Read = { param($Prompt) Read-Host $Prompt }) {
     $keys = [ordered]@{ Start = 'Windows key'; Search = 'Win+S'; 'Quick Settings' = 'Win+A' }
@@ -39,15 +95,15 @@ function Read-RedlightSurfaceObservation($Evidence, [ValidateSet('neutral', 'war
         $Evidence.reason = "$phaseLabel effect or monitor could not be verified."
         throw $Evidence.reason
     }
-    $name = $Evidence.display.name -replace '[\p{Cc}]', ''
-    Write-Host "$phaseLabel appearance on $name ($($Evidence.display.source))."
+    $names = @($Evidence.display.witnessedMembers | ForEach-Object { $_.name -replace '[\p{Cc}]', '' })
+    Write-Host "$phaseLabel appearance on the selected monitor(s): $($names -join ', ') ($($Evidence.display.source))."
     foreach ($surface in $keys.Keys) {
         $entry = $Evidence.surfaces[$surface]
         if ($Phase -eq 'warm' -and $entry.neutral -ne 'seen') { continue }
         $verb = if ($Phase -eq 'neutral') { 'Enter seen or skip.' } else {
             'Enter pass if the panel visibly warmed/dimmed, fail if it stayed unchanged, or skip if unsure.'
         }
-        Write-Host "Open $surface ($($keys[$surface])) on the indicated monitor. Skip if it opens on a different monitor. Close it before returning here. $verb"
+        Write-Host "Open $surface ($($keys[$surface])) on the selected monitor(s). If you chose all duplicates, observe every one. Skip if you cannot confirm the panel there. Close it before returning here. $verb"
         $options = if ($Phase -eq 'neutral') { @('seen', 'skip') } else { @('pass', 'fail', 'skip') }
         do {
             $answer = ([string](& $Read "$surface ($($options -join '/'))")).Trim().ToLowerInvariant()

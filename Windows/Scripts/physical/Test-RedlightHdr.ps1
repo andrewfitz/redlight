@@ -304,20 +304,24 @@ try {
     $null = Invoke-HdrCli @('preset', 'day')
     $null = Invoke-HdrCli @('color', '55')
     Save-Restored 'setup' '' { param($r) $r.hostRunning -and !$r.on }
+    $surfaceDisplay = $null
     if ($ObserveWindowsSurfaces) {
-        $report.windowsSurfaces.display = @{
-            source = $target.Source; name = $target.Name; mode = 'hdr'; key = $displayKey; pathId = $target.PathId
+        $surfaceDisplay = Get-RedlightSurfaceDisplay $baseline $target.Source 'hdr' $displayKey
+        if (!$surfaceDisplay) {
+            $report.windowsSurfaces.reason = 'Windows did not confirm one unmirrored HDR monitor for the surface comparison.'
         }
+    }
+    if ($surfaceDisplay -and (Select-RedlightSurfaceWitnesses $report.windowsSurfaces $surfaceDisplay $displayKey)) {
         Read-RedlightSurfaceObservation $report.windowsSurfaces 'neutral' {
             $phase = Read-HdrPhase
             $phase.hostRunning -and !$phase.on -and !$phase.fading -and !$phase.outputError -and
                 $phase.output.profileState -ne 'active' -and (Test-UnchangedProfiles $phase) -and
-                (Test-RedlightSurfaceDisplay $phase.native $target $displayKey)
+                (Test-RedlightSurfaceDisplay $phase.native $surfaceDisplay $displayKey)
         }
     }
     $null = Invoke-HdrCli @('on')
     Save-Active 'warm' 'Did neutral HDR patches become visibly warmer on the selected monitor only?'
-    if ($ObserveWindowsSurfaces) {
+    if ($surfaceDisplay) {
         $report.windowsSurfaces.backend = $report.phases.warm.output.backend
         Read-RedlightSurfaceObservation $report.windowsSurfaces 'warm' {
             $phase = Read-HdrPhase
@@ -326,7 +330,7 @@ try {
             } else { Test-ActiveProfile $phase }
             $active -and $phase.on -and $phase.color -eq 55 -and $phase.whitepoint -eq $report.phases.warm.whitepoint -and
                 $phase.output.backend -eq $report.windowsSurfaces.backend -and
-                (Test-RedlightSurfaceDisplay $phase.native $target $displayKey)
+                (Test-RedlightSurfaceDisplay $phase.native $surfaceDisplay $displayKey)
         }
     }
 

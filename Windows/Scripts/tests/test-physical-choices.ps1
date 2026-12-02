@@ -93,16 +93,17 @@ Require ((Get-RedlightVisualEvidence $phases $true $true) -eq 'operatorObservati
 Require ((Get-RedlightVisualEvidence $phases $true $false) -eq 'partial') 'Native checks also need observations of saturation and inversion.'
 
 $surfaceKey = 'windows:monitor:' + $sdr.MonitorPath.ToUpperInvariant()
-Require ((Get-RedlightSurfaceDisplay @($sdr, $native) $sdr.Source 'sdr' $surfaceKey).PathId -eq $sdr.PathId) 'Identify the exact SDR surface monitor.'
+$single = Get-RedlightSurfaceDisplay @($sdr, $native) $sdr.Source 'sdr' $surfaceKey
+Require ($single.Members[0].PathId -eq $sdr.PathId) 'Identify the exact SDR surface monitor.'
 Require (!(Get-RedlightSurfaceDisplay @($native, $mirrored) $native.Source 'hdr' 'windows:monitor:MONITOR2')) 'Reject mirrored sources.'
 Require (!(Get-RedlightSurfaceDisplay @($sdr) $sdr.Source 'hdr' $surfaceKey)) 'A changed mode invalidates the surface target.'
 $replacement = [pscustomobject](New-Display 1 'sdr' $false)
 $replacement.MonitorPath = 'replacement'
-Require (!(Test-RedlightSurfaceDisplay @($replacement) $sdr $surfaceKey)) 'Reject replacement hardware with the same Windows source.'
+Require (!(Test-RedlightSurfaceDisplay @($replacement) $single $surfaceKey)) 'Reject replacement hardware with the same Windows source.'
 
 $surfaces = New-RedlightSurfaceObservation
 $surfaces.backend = 'Windows desktop-wide color transform'
-$surfaces.display = @{ source = $sdr.Source; name = $sdr.Name }
+Require (Select-RedlightSurfaceWitnesses $surfaces $single $surfaceKey { throw 'Single monitors need no witness prompt.' }) 'Record the single monitor directly.'
 $answers = [Collections.Generic.Queue[string]]::new([string[]]@('seen', '', 'seen', 'pass', 'fail'))
 $read = { param($Prompt) $answers.Dequeue() }
 Read-RedlightSurfaceObservation $surfaces 'neutral' { $true } $read
@@ -120,4 +121,36 @@ try {
     $aborted = $_.Exception.Message -match 'changed during observation'
 }
 Require ($aborted -and !$changed.neutralVerified -and $changed.surfaces.Start.neutral -eq 'notObserved') 'Do not accept answers after the monitor or effect changes.'
+
+$first = [pscustomobject](New-Display 6 'sdr' $false)
+$second = [pscustomobject](New-Display 7 'sdr' $false)
+$first.PathId = 'adapter/0>adapter/1'
+$second.PathId = 'adapter/0>adapter/2'
+$second.Source = $first.Source
+$cloneKey = 'windows:source:' + $first.Source.ToUpperInvariant()
+$clones = Get-RedlightSurfaceDisplay @($second, $first) $first.Source 'sdr' $cloneKey
+Require ($clones.Members.Count -eq 2 -and (Test-RedlightSurfaceDisplay @($first, $second) $clones $cloneKey)) 'Pin every all-SDR clone member independently of enumeration order.'
+Require (!(Test-RedlightSurfaceDisplay @($first) $clones $cloneKey)) 'Reject a disconnected duplicate.'
+$newSecond = $second.PSObject.Copy()
+$newSecond.MonitorPath = 'replacement'
+Require (!(Test-RedlightSurfaceDisplay @($first, $newSecond) $clones $cloneKey)) 'Reject a replaced duplicate.'
+$newSecond.MonitorPath = $first.MonitorPath
+Require (!(Get-RedlightSurfaceDisplay @($first, $newSecond) $first.Source 'sdr' $cloneKey)) 'Reject duplicate physical IDs.'
+$newSecond.MonitorPath = $second.MonitorPath
+$newSecond.Mode = 'unknown'
+Require (!(Get-RedlightSurfaceDisplay @($first, $newSecond) $first.Source 'sdr' $cloneKey)) 'Do not infer SDR on an unknown clone member.'
+$newSecond.Mode = 'hdr'
+Require (!(Get-RedlightSurfaceDisplay @($first, $newSecond) $first.Source 'sdr' $cloneKey)) 'Reject an HDR/SDR duplicate group.'
+$newSecond.Mode = 'sdr'
+$newSecond.PathId = 'other/4>adapter/2'
+Require (!(Get-RedlightSurfaceDisplay @($first, $newSecond) $first.Source 'sdr' $cloneKey)) 'Reject ambiguous GDI source aliases.'
+$cloneEvidence = New-RedlightSurfaceObservation
+Require (Select-RedlightSurfaceWitnesses $cloneEvidence $clones $cloneKey { '2' }) 'Allow observing one duplicate.'
+Require ($cloneEvidence.display.members.Count -eq 2 -and $cloneEvidence.display.witnessedMembers.Count -eq 1 -and
+    $cloneEvidence.display.witnessedMembers[0].monitorPath -eq $second.MonitorPath) 'Do not generalize from one duplicate.'
+Require (Select-RedlightSurfaceWitnesses $cloneEvidence $clones $cloneKey { 'a' }) 'Allow expressly observing all duplicates.'
+Require ($cloneEvidence.display.witnessedMembers.Count -eq 2) 'Record all witnessed members only with consent.'
+$skipped = New-RedlightSurfaceObservation
+Require (!(Select-RedlightSurfaceWitnesses $skipped $clones $cloneKey { '0' })) 'Allow skipping the duplicate observation.'
+Require ($skipped.surfaces.Start.result -eq 'skip') 'No duplicate observation should count as a pass by default.'
 Write-Host 'Physical launcher routing and consent checks passed.'
