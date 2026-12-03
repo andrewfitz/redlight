@@ -42,7 +42,15 @@ try {
     }
 
     $archive = Join-Path $root "$packageName.zip"
-    Compress-Archive -LiteralPath $payload -DestinationPath $archive
+    # Preserve the product ZIP's entry names across PowerShell ZIP implementations.
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($file in Get-ChildItem -LiteralPath $payload -File) {
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, "$packageName/$($file.Name)")
+        }
+    }
+    finally { $zip.Dispose() }
     Assert-RedlightNativePayload $archive $packageName $platform.machine
     try { Assert-RedlightNativePayload $archive $packageName $other.machine }
     catch {
