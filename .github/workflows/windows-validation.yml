@@ -229,6 +229,10 @@ jobs:
           $bundle = @('com.redlight.app.streamdeck.sdPlugin/bin/plugin.js', 'com.redlight.app.streamdeck.sdPlugin/bin/plugin.js.map')
           git ls-files --error-unmatch -- @bundle
           if ($LASTEXITCODE -ne 0) { throw 'Commit both generated Stream Deck bundle files.' }
+          foreach ($file in $bundle) {
+            $bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $file).Path)
+            if ($bytes -contains [byte]13) { throw "Expected LF line endings in $file." }
+          }
           git diff --exit-code -- @bundle
       - run: npm.cmd run validate
       - run: npm.cmd run pack
