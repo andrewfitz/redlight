@@ -108,10 +108,10 @@ public sealed partial class ProductEngine
                     immediate = LevelChannels.None;
                 }
                 bool globalLevels = command is "adaptive" or "location" or "wake" or "bedtime" or "learn" or "preset";
-                RefreshCore(transition, globalLevels, immediate | ChannelMask(previewChannel),
-                    snapChanges: command is "appsSet" or "apps" or "appsRemove" or "appsClear");
                 if (deviceLocation)
                     RecordDeviceFix(acquiredAt, receivedAt);
+                RefreshCore(transition, globalLevels, immediate | ChannelMask(previewChannel),
+                    snapChanges: command is "appsSet" or "apps" or "appsRemove" or "appsClear");
                 var omitStatus = command is "color" or "colorKelvin" or "whitepoint" or "saturation" or "appsAdjust"
                     && args.Get("includeStatus").ValueKind == JsonValueKind.False;
                 return new(true, omitStatus ? null : SnapshotCore());
@@ -611,8 +611,9 @@ public sealed partial class ProductEngine
             if (mode == "device")
             {
                 var device = LocationCoordinates(args);
+                // The initial refresh observed the zone used by the location revision.
                 return device with { LastLatitude = device.Latitude, LastLongitude = device.Longitude,
-                    LastLocationOffsetSeconds = AutoZone().StandardOffsetSeconds,
+                    LastLocationOffsetSeconds = (lastAutoZone ?? AutoZone()).StandardOffsetSeconds,
                     DeviceLocationEnabled = true, Latitude = null, Longitude = null };
             }
             if (mode != "manual")

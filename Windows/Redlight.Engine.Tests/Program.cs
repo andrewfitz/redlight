@@ -19,6 +19,7 @@ try
     AutoAndSunrise(Path.Combine(root, "auto"));
     DeviceLocationTravel(Path.Combine(root, "device-location"));
     DeviceLocationChoice(Path.Combine(root, "device-choice"));
+    DeviceFixBeforeZoneNotice(Path.Combine(root, "device-before-zone-notice"));
     LearnedAutomation(Path.Combine(root, "learning"));
     RefreshScheduleTests.Run(Path.Combine(root, "refresh"));
     DwellPersistence(Path.Combine(root, "dwell"));
@@ -517,6 +518,69 @@ static void DeviceLocationTravel(string path)
     Check(reopened.DeviceLocationRefreshOffset() == null, "Time-zone-only mode must disable device refresh.");
 }
 
+static void DeviceFixBeforeZoneNotice(string path)
+{
+    var chicago = new GeoCoordinate(41.88, -87.63);
+    var edinburgh = new GeoCoordinate(55.95, -3.19);
+    var oldZone = ("America/Chicago", -21600, false);
+    var newZone = ("Europe/London", 0, false);
+
+    void CheckMove(string name, GeoCoordinate fix, int ageMinutes, bool confirm, bool keep, bool estimate = true)
+    {
+        var directory = Path.Combine(path, name);
+        var clock = new ManualClock();
+        var auto = new TestAuto { Zone = oldZone };
+        if (estimate)
+        {
+            auto.ZoneRepresentatives[oldZone.Item1] = chicago;
+            auto.ZoneRepresentatives[newZone.Item1] = new(51.51, -0.13);
+        }
+        using (var engine = new ProductEngine(directory, new TestOutput(), auto, clock))
+        {
+            Send(engine, """{"command":"adaptive","value":true}""");
+            engine.SetAutomaticLocation(fix.Latitude, fix.Longitude, oldZone.Item2, clock.GetUtcNow());
+            clock.Advance(TimeSpan.FromMinutes(ageMinutes));
+            if (confirm)
+                engine.SetAutomaticLocation(fix.Latitude, fix.Longitude, oldZone.Item2, clock.GetUtcNow());
+            var before = engine.Snapshot();
+            Check(before.EffectiveLocation == fix, $"{name}: expected a fix before the zone changed.");
+
+            auto.Zone = newZone;
+            var after = engine.Snapshot();
+            Check(after.LocationRevision != before.LocationRevision, $"{name}: a zone change must supersede the old chooser.");
+            Check(keep ? after.LocationSource == "auto" && after.EffectiveLocation == fix : after.LocationSource == "timeZone",
+                $"{name}: wrong location after the zone change.");
+        }
+
+        using var reopened = new ProductEngine(directory, new TestOutput(), auto, clock);
+        Check(keep ? reopened.Snapshot().EffectiveLocation == fix : reopened.Snapshot().LocationSource == "timeZone",
+            $"{name}: the zone change was not preserved across restart.");
+    }
+
+    CheckMove("fresh-arrival", edinburgh, 2, confirm: false, keep: true);
+    CheckMove("stale-arrival", edinburgh, 15, confirm: false, keep: false);
+    CheckMove("reconfirmed-arrival", edinburgh, 20, confirm: true, keep: true);
+    CheckMove("fresh-old-side", chicago, 2, confirm: false, keep: false);
+    CheckMove("missing-estimate", edinburgh, 2, confirm: false, keep: false, estimate: false);
+
+    var raceClock = new ManualClock();
+    var raceAuto = new TestAuto { Zone = oldZone };
+    raceAuto.ZoneRepresentatives[oldZone.Item1] = chicago;
+    raceAuto.ZoneRepresentatives[newZone.Item1] = new(51.51, -0.13);
+    using var racing = new ProductEngine(Path.Combine(path, "zone-flips-during-choice"), new TestOutput(), raceAuto, raceClock);
+    var revision = racing.Snapshot().LocationRevision;
+    int reads = 0;
+    raceAuto.BeforeZoneRead = () => { if (++reads == 2) raceAuto.Zone = newZone; };
+    var reply = racing.Execute(JsonSerializer.SerializeToElement(new
+    {
+        command = "location", value = "device", latitude = chicago.Latitude, longitude = chicago.Longitude,
+        locationRevision = revision, acquiredAt = raceClock.GetUtcNow()
+    }));
+    Check(reply.Ok && racing.Snapshot().LocationSource == "timeZone",
+        "An old-side fix cannot bypass the carry test when the zone changes during its commit.");
+
+}
+
 static void DeviceLocationChoice(string path)
 {
     var clock = new ManualClock();
@@ -780,7 +844,15 @@ internal sealed class ManualClock : TimeProvider
 internal sealed class TestAuto : IAutoCalculator, IAutoTimeZoneSource
 {
     internal (string Id, int StandardOffsetSeconds, bool FixedOffset) Zone { get; set; } = ("Central Standard Time", -21600, false);
-    public (string Id, int StandardOffsetSeconds, bool FixedOffset) LocalTimeZone() => Zone;
+    internal Dictionary<string, GeoCoordinate> ZoneRepresentatives { get; } = [];
+    internal Action? BeforeZoneRead { get; set; }
+    public (string Id, int StandardOffsetSeconds, bool FixedOffset) LocalTimeZone()
+    {
+        BeforeZoneRead?.Invoke();
+        return Zone;
+    }
+    public GeoCoordinate? ResolveApproximateLocation(AutoInput input,
+        (string Id, int StandardOffsetSeconds, bool FixedOffset) zone) => ZoneRepresentatives.GetValueOrDefault(zone.Id);
     public AutoSample Calculate(AutoInput input) => new(42, 25, 15, "Following the sun", "timeZone");
     public DateTimeOffset? NextSunrise(AutoInput input) => input.Now.AddHours(2);
 }

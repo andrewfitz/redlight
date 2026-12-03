@@ -41,6 +41,13 @@ Check(Math.Abs((narrow.BandedColor ?? -1) - (30 + automatic.Color * .5)) < 1e-8
     && Math.Abs((narrow.BandedWhitepoint ?? -1) - (50 + automatic.Whitepoint * .5)) < 1e-8,
     "The Swift bridge did not scale the plain curve into the user limits.");
 var resolved = calculator.ResolveSunrise(input);
+var chicagoEstimate = calculator.ResolveApproximateLocation(input with { Latitude = 55.95, Longitude = -3.19 },
+    ("Central Standard Time", -21600, false));
+var londonEstimate = calculator.ResolveApproximateLocation(input with { Latitude = 55.95, Longitude = -3.19 },
+    ("GMT Standard Time", 0, false));
+Check(chicagoEstimate == resolved.Location && londonEstimate is { Latitude: > 51 and < 52, Longitude: > -1 and < 1 }
+    && calculator.ResolveSunrise(input).Location == resolved.Location,
+    "A device fix must be compared with both named zone estimates without changing the live zone.");
 Check(resolved.Sunrise > evening && resolved.Location is { Latitude: > 41 and < 43, Longitude: > -89 and < -86 },
     "The sunrise lookup did not report its Chicago time-zone coordinate.");
 using (var italy = new SwiftAutoCalculator(() => TimeZoneInfo.FindSystemTimeZoneById("W. Europe Standard Time"), () => "IT"))

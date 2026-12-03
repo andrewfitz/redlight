@@ -168,9 +168,9 @@ public sealed partial class ProductEngine : IDisposable
             }
             if (!TryCommitSettings(settings with { LastLatitude = latitude, LastLongitude = longitude, LastLocationOffsetSeconds = offset }))
                 return;
+            RecordDeviceFix(acquiredAt ?? now, now);
             InvalidateAuto(resetSunrise: true);
             RefreshCore(2, globalLevels: true);
-            RecordDeviceFix(acquiredAt ?? now, now);
         }
     }
 

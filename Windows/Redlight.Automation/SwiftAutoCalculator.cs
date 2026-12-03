@@ -61,6 +61,10 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
         return (sunrise, reply.Location, reply.Elevation);
     }
 
+    public GeoCoordinate? ResolveApproximateLocation(AutoInput input,
+        (string Id, int StandardOffsetSeconds, bool FixedOffset) zone) =>
+        Call("sunrise", input with { Latitude = null, Longitude = null }, zoneOverride: zone).Location;
+
     public LearnedAutoResult EvaluateLearning(AutoInput input, string? state, LearningAction action)
     {
         var result = Call("learn", input, state, action).Learned ?? throw new InvalidOperationException("Missing learning result.");
@@ -82,9 +86,9 @@ public sealed class SwiftAutoCalculator : ILearnedAutoCalculator, ISolarTimeline
     private static int Whole(double percent) => (int)Math.Round(percent, MidpointRounding.AwayFromZero);
 
     private unsafe WireReply Call(string operation, AutoInput input, string? state = null, LearningAction? action = null,
-        bool? timeline = null)
+        bool? timeline = null, (string Id, int StandardOffsetSeconds, bool FixedOffset)? zoneOverride = null)
     {
-        var local = LocalTimeZone();
+        var local = zoneOverride ?? LocalTimeZone();
         string zone = IanaZone(local.Id, region());
         var wireInput = new WireInput((input.Now - DateTimeOffset.UnixEpoch).TotalSeconds, zone,
             local.FixedOffset ? local.StandardOffsetSeconds : null, input.Latitude, input.Longitude,

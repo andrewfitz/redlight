@@ -145,6 +145,8 @@ public sealed record GeoCoordinate(double Latitude, double Longitude);
 public interface IAutoTimeZoneSource
 {
     (string Id, int StandardOffsetSeconds, bool FixedOffset) LocalTimeZone();
+    GeoCoordinate? ResolveApproximateLocation(AutoInput input,
+        (string Id, int StandardOffsetSeconds, bool FixedOffset) zone) => null;
 }
 
 public interface IAutoCalculator

@@ -23,6 +23,7 @@ public sealed partial class ProductEngine
     private DateTimeOffset timelineDay;
     private double? manualElevation;
     private static readonly TimeSpan DeviceLocationFreshness = TimeSpan.FromHours(1);
+    private static readonly TimeSpan DeviceLocationZoneCarryAge = TimeSpan.FromMinutes(15);
     private (DateTimeOffset AcquiredAt, long ReceivedAt, TimeSpan AgeAtReceipt)? deviceFixTime;
     private DateTimeOffset? locationZoneChangedAt;
     private Guid locationRevision = Guid.NewGuid();
@@ -35,11 +36,49 @@ public sealed partial class ProductEngine
         {
             locationZoneChangedAt = now;
             locationRevision = Guid.NewGuid();
-            if (previous.StandardOffsetSeconds != zone.StandardOffsetSeconds)
+            if (previous.StandardOffsetSeconds != zone.StandardOffsetSeconds && !TryCarryDeviceFix(previous, zone, now))
                 deviceFixTime = null;
         }
         lastAutoZone = zone;
         InvalidateAuto(resetSunrise: true);
+    }
+
+    private bool TryCarryDeviceFix((string Id, int StandardOffsetSeconds, bool FixedOffset) previous,
+        (string Id, int StandardOffsetSeconds, bool FixedOffset) zone, DateTimeOffset now)
+    {
+        if (auto is not IAutoTimeZoneSource source || !settings.DeviceLocationEnabled || settings.Latitude.HasValue
+            || settings.LastLocationOffsetSeconds != previous.StandardOffsetSeconds
+            || settings.LastLatitude is not double latitude || settings.LastLongitude is not double longitude
+            || deviceFixTime is not { } fix || fix.AcquiredAt > now || now - fix.AcquiredAt >= DeviceLocationZoneCarryAge
+            || fix.AgeAtReceipt + clock.GetElapsedTime(fix.ReceivedAt) >= DeviceLocationZoneCarryAge)
+            return false;
+
+        // A fix from the destination can arrive before the Windows zone changes.
+        // Keep it only if it is closer to the new zone's estimate than the old one's.
+        try
+        {
+            var input = AutoInputs(settings, now);
+            var oldLocation = source.ResolveApproximateLocation(input, previous);
+            var newLocation = source.ResolveApproximateLocation(input, zone);
+            var coordinate = new GeoCoordinate(latitude, longitude);
+            return oldLocation is not null && newLocation is not null
+                && GreatCircleDistance(coordinate, newLocation) < GreatCircleDistance(coordinate, oldLocation)
+                && TryCommitSettings(settings with { LastLocationOffsetSeconds = zone.StandardOffsetSeconds });
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // An unavailable estimate leaves the regular zone-change fallback in place.
+            return false;
+        }
+    }
+
+    private static double GreatCircleDistance(GeoCoordinate first, GeoCoordinate second)
+    {
+        const double radians = Math.PI / 180;
+        double lat = Math.Sin((second.Latitude - first.Latitude) * radians / 2);
+        double lon = Math.Sin((second.Longitude - first.Longitude) * radians / 2);
+        double h = lat * lat + Math.Cos(first.Latitude * radians) * Math.Cos(second.Latitude * radians) * lon * lon;
+        return 2 * Math.Asin(Math.Min(1, Math.Sqrt(h)));
     }
 
     private bool IsCurrentDeviceFix(DateTimeOffset acquiredAt, DateTimeOffset now) =>
