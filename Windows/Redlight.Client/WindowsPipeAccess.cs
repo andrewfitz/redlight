@@ -12,6 +12,9 @@ namespace Redlight.Client;
 [SupportedOSPlatform("windows")]
 internal static class WindowsPipeAccess
 {
+    private const int BrokenPipe = unchecked((int)0x8007006D); // ERROR_BROKEN_PIPE
+    private const int PipeClosing = unchecked((int)0x800700E8); // ERROR_NO_DATA
+    private const int PipeNotConnected = unchecked((int)0x800700E9); // ERROR_PIPE_NOT_CONNECTED
     private static readonly Lazy<PipeSecurity> Security = new(CreateSecurity);
     private static readonly uint Session = CurrentSession();
 
@@ -28,11 +31,11 @@ internal static class WindowsPipeAccess
             Marshal.GetLastPInvokeError() is FileNotFound or PathNotFound;
     }
 
-    internal static bool ResetAbortedConnection(NamedPipeServerStream pipe, IOException error)
-    {
-        const int PipeClosing = unchecked((int)0x800700E8); // HRESULT_FROM_WIN32(ERROR_NO_DATA)
-        return error.HResult == PipeClosing && DisconnectNamedPipe(pipe.SafePipeHandle);
-    }
+    internal static bool ResetAbortedConnection(NamedPipeServerStream pipe, IOException error) =>
+        error.HResult == PipeClosing && DisconnectNamedPipe(pipe.SafePipeHandle);
+
+    internal static bool IsDisconnected(IOException error) =>
+        error is EndOfStreamException || error.HResult is BrokenPipe or PipeClosing or PipeNotConnected;
 
     internal static bool IsCurrentClientSession(NamedPipeServerStream pipe) =>
         GetNamedPipeClientSessionId(pipe.SafePipeHandle, out var session) && session == Session;

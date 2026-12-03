@@ -12,8 +12,10 @@ internal static class ProductCommand
     {
         if (verb == "toggle")
             return await client.SendWithStartupCommandAsync(command, CommandLine.Parse(["on"]).Command);
+        if (verb == "status")
+            return await client.ReadExistingStatusAsync();
 
-        var reply = await client.SendAsync(command, startIfMissing: verb is not ("status" or "quit" or "off" or "pause" or "peek"));
+        var reply = await client.SendAsync(command, startIfMissing: verb is not ("quit" or "off" or "pause" or "peek"));
         if (verb != "appsList" || !reply.GetProperty("ok").GetBoolean() ||
             !reply.GetProperty("status").TryGetProperty("appRulesTruncated", out var truncated) ||
             truncated.ValueKind != JsonValueKind.True)

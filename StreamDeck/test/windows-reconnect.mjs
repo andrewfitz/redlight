@@ -3,10 +3,11 @@
 // to the stock CLI and REDLIGHT_PROFILE_DIR to a disposable absolute path, then run
 // node test/windows-reconnect.mjs. Quit the isolated host with the same CLI/profile afterward.
 import assert from "node:assert/strict";
-import childProcess, { execFileSync } from "node:child_process";
+import childProcess, { execFile, execFileSync } from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { setTimeout } from "node:timers/promises";
+import { promisify } from "node:util";
 
 assert.equal(process.platform, "win32");
 const executable = process.env.REDLIGHT_CLI_PATH;
@@ -41,6 +42,25 @@ const client = new RedlightClient();
 const independent = (...args) => JSON.parse(execFileSync(executable, [...args, "--json"], {
   encoding: "utf8", windowsHide: true,
 }));
+const execute = promisify(execFile);
+const independentStatus = async () => {
+  const { stdout } = await execute(executable, ["status", "--json"], {
+    encoding: "utf8", windowsHide: true, timeout: 8_000,
+  });
+  return JSON.parse(stdout);
+};
+
+async function statusWhileQuitting(read) {
+  try {
+    return await read;
+  } catch (error) {
+    let reply;
+    try { reply = JSON.parse(error.stderr); }
+    catch { throw error; }
+    if (reply?.error?.code !== "unreachable" || reply.error.message !== "Redlight is quitting.") throw error;
+  }
+}
+
 try {
   await client.command(["on"]);
   assert.equal((await client.command(["preset", "warm"])).activePreset, "warm");
@@ -62,13 +82,13 @@ try {
   independent("quit");
   const deadline = Date.now() + 8_000;
   for (;;) {
-    try {
-      if (!(await client.status()).running) break;
-    } catch (error) {
-      if (!(error instanceof RedlightError) || error.message !== "Redlight is quitting.") throw error;
-    }
+    // Exercise the retiring host with concurrent readers from both CLI entry points.
+    const [stdio, separate] = await Promise.all([
+      statusWhileQuitting(client.status()), statusWhileQuitting(independentStatus()),
+    ]);
+    if (stdio?.running === false && separate?.running === false) break;
     assert(Date.now() < deadline, "The host did not finish quitting");
-    await setTimeout(100);
+    await setTimeout(5);
   }
   independent("on");
   assert.equal((await client.status()).activePreset, "day");

@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Security.Principal;
 using System.Runtime.Versioning;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace Redlight.Client;
 
@@ -16,6 +17,7 @@ public sealed class RedlightClient : IProductClient
 {
     private static readonly TimeSpan StartupTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan ExchangeTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan StatusRetirementTimeout = TimeSpan.FromSeconds(2);
 
     public const string HostExecutable = "Redlight.Host.exe";
     public static string InstanceScope => ProductProfile.InstanceScope;
@@ -38,6 +40,9 @@ public sealed class RedlightClient : IProductClient
         CancellationToken cancellationToken = default) =>
         SendCoreAsync(command, true, commandWhenStarting, cancellationToken);
 
+    public Task<JsonElement> ReadExistingStatusAsync(CancellationToken cancellationToken = default) =>
+        SendCoreAsync(new { command = "status" }, false, null, cancellationToken, recoverStatusOnDisconnect: true);
+
     // The opening popup may start its host once. Its second read waits for an endpoint
     // even if startup hasn't created the owner mutex yet. Neither read restarts a quitting host.
     public Task<JsonElement> ReadOpeningStatusAsync(bool startIfMissing, CancellationToken cancellationToken) =>
@@ -46,7 +51,7 @@ public sealed class RedlightClient : IProductClient
 
     private static async Task<JsonElement> SendCoreAsync(object command, bool startIfMissing,
         object? commandWhenStarting, CancellationToken cancellationToken, bool mayRetryAfterQuit = true,
-        bool openingStatus = false)
+        bool openingStatus = false, bool recoverStatusOnDisconnect = false)
     {
         ArgumentNullException.ThrowIfNull(command);
         cancellationToken.ThrowIfCancellationRequested();
@@ -101,9 +106,22 @@ public sealed class RedlightClient : IProductClient
             using var exchange = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             exchange.CancelAfter(ExchangeTimeout);
             timeoutMessage = "The Redlight engine did not answer the command in time.";
-            // A transport failure after writing may leave the command applied.
-            await PipeProtocol.WriteAsync(pipe, payload, exchange.Token).ConfigureAwait(false);
-            var reply = await PipeProtocol.ReadAsync(pipe, exchange.Token).ConfigureAwait(false);
+            byte[] reply;
+            try
+            {
+                await PipeProtocol.WriteAsync(pipe, payload, exchange.Token).ConfigureAwait(false);
+                reply = await PipeProtocol.ReadAsync(pipe, exchange.Token).ConfigureAwait(false);
+            }
+            catch (IOException error) when (recoverStatusOnDisconnect && WindowsPipeAccess.IsDisconnected(error))
+            {
+                // Quit can close the listeners before an overlapping status read receives its reply.
+                // Restrict recovery to passive status. A mutation may already have reached the host.
+                pipe.Dispose();
+                if (!await WaitForStatusHostExitAsync(hostProcess, cancellationToken).ConfigureAwait(false))
+                    throw;
+                return await SendCoreAsync(command, startIfMissing, commandWhenStarting, cancellationToken)
+                    .ConfigureAwait(false);
+            }
             try { await pipe.WriteAsync(new byte[] { 0 }, exchange.Token).ConfigureAwait(false); }
             catch (IOException) { } // The complete reply has already arrived.
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
@@ -143,6 +161,23 @@ public sealed class RedlightClient : IProductClient
         error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.String &&
         code.GetString() == "unreachable" && error.TryGetProperty("message", out var message) &&
         message.ValueKind == JsonValueKind.String && message.GetString() == "Redlight is quitting.";
+
+    [SupportedOSPlatform("windows")]
+    private static async Task<bool> WaitForStatusHostExitAsync(SafeProcessHandle hostProcess,
+        CancellationToken cancellationToken)
+    {
+        using var retiring = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        retiring.CancelAfter(StatusRetirementTimeout);
+        try
+        {
+            await WindowsPipeAccess.WaitForExitAsync(hostProcess, retiring.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
 
     private static byte[] Encode(object command)
     {
