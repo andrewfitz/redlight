@@ -267,7 +267,7 @@ struct ColorTempUnitRow: View {
                     .font(.ember(11))
                     .foregroundStyle(palette.tertiary)
                     .lineLimit(1)
-                    .padding(.top, -1)
+                    .padding(.top, -4)
                     .padding(.bottom, 8)
             }
         }

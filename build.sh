@@ -110,6 +110,7 @@ VOLUME="$STAGE/volume"
 APP="$VOLUME/Redlight.app"
 CONTENTS="$APP/Contents"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
+cp "$ROOT/LICENSE.md" "$CONTENTS/Resources/LICENSE.md"
 
 cp "$BIN_DIR/Redlight" "$CONTENTS/MacOS/Redlight"
 

@@ -11,6 +11,9 @@
 //   swift Tools/make-icon.swift [output.iconset] [master.png]
 //   iconutil -c icns output.iconset -o Redlight.icns
 //
+// From the repository root, refresh the Windows app icon from the same master with ImageMagick:
+//   magick Resources/AppIcon.png -strip -define icon:auto-resize=256,128,96,64,48,40,32,24,20,16 Windows/Packaging/Redlight.ico
+//
 import AppKit
 
 let scriptDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()

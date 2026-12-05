@@ -1,4 +1,7 @@
 import Foundation
+#if !REDLIGHT_AUTOMATION
+import RedlightPortable
+#endif
 
 /// Maps sun elevation to the adaptive filter target, normalized into the user's intensity and
 /// white-point bands (Day → max, deepest night → min). Shared by the live filter
@@ -179,11 +182,21 @@ struct Bedtime: Equatable, Hashable, Sendable {
         guard parts.count == 2, let hour = digits(parts[0], count: 1...2),
               let minute = digits(parts[1], count: 2...2),
               let bedtime = Bedtime(hour: hour, minute: minute) else {
+            #if REDLIGHT_AUTOMATION
+            throw InvalidWallTime(message: invalidMessage)
+            #else
             throw CommandError.invalidInput(invalidMessage)
+            #endif
         }
         return bedtime
     }
 }
+
+#if REDLIGHT_AUTOMATION
+private struct InvalidWallTime: Error {
+    let message: String
+}
+#endif
 
 /// When the bedtime floor and the wake-time lift apply.
 ///

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Redlight.Host/DeviceLocationRefresh.cs" Link="DeviceLocationRefresh.cs" />
+    <Compile Include="../Redlight.Services/Native.cs" Link="Native.cs" />
+    <Compile Include="../Redlight.Services/LoginStartup.cs" Link="LoginStartup.cs" />
+    <Compile Include="../Redlight.Services/ShortcutKeyboard.cs" Link="ShortcutKeyboard.cs" />
+    <Compile Include="../Redlight.Services/ShortcutGestures.cs" Link="ShortcutGestures.cs" />
+    <Compile Include="../Redlight.Services/DesktopTypes.cs" Link="DesktopTypes.cs" />
+    <Compile Include="../Redlight.Services/TrayGlyph.cs" Link="TrayGlyph.cs" />
+    <Compile Include="../Redlight.Services/TrayPeekAnimation.cs" Link="TrayPeekAnimation.cs" />
+    <Compile Include="../Redlight.Services/TrayPeekFrames.cs" Link="TrayPeekFrames.cs" />
+    <Compile Include="../Redlight.Services/TrayNotification.cs" Link="TrayNotification.cs" />
+    <Compile Include="../Redlight.Services/PresencePolicy.cs" Link="PresencePolicy.cs" />
+    <Compile Include="../RedlightShell/TrayPopupPlacement.cs" Link="TrayPopupPlacement.cs" />
+    <Compile Include="../RedlightShell/PauseCountdown.cs" Link="PauseCountdown.cs" />
+    <Compile Include="../RedlightShell/PagerCurve.cs" Link="PagerCurve.cs" />
+  </ItemGroup>
+</Project>

@@ -25,6 +25,7 @@ let package = Package(
     name: "Redlight",
     platforms: [.macOS(.v14)],
     dependencies: [
+        .package(path: "Packages/RedlightCore"),
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
         .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0"),
     ],
@@ -32,13 +33,18 @@ let package = Package(
         .executableTarget(
             name: "Redlight",
             dependencies: [
+                .product(name: "RedlightPortable", package: "RedlightCore"),
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ],
             swiftSettings: appMetadataSettings
         ),
         .testTarget(
-            name: "RedlightTests", dependencies: ["Redlight"],
+            name: "RedlightTests",
+            dependencies: [
+                "Redlight",
+                .product(name: "RedlightPortable", package: "RedlightCore"),
+            ],
             // Runs of the learned-Auto reference, replayed by HabitParityTests.
             resources: [.copy("Fixtures")]),
     ]

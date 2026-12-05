@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyTitle>Redlight</AssemblyTitle>
+    <Product>Redlight</Product>
+    <Company>Andrew Fitzgerald</Company>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.26100.0</SupportedOSPlatformVersion>
+    <TargetPlatformMinVersion>10.0.26100.0</TargetPlatformMinVersion>
+    <Platforms>ARM64;x64</Platforms>
+    <RuntimeIdentifiers>win-arm64;win-x64</RuntimeIdentifiers>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and '$(Platform)' == 'ARM64'">win-arm64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and '$(Platform)' == 'x64'">win-x64</RuntimeIdentifier>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <!-- The unpackaged WinUI app still needs the project resource index in its publish output. -->
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode Condition="'$(RestoreLockedMode)' == ''">true</RestoreLockedMode>
+    <SelfContained>true</SelfContained>
+    <PublishReadyToRun Condition="'$(Configuration)' == 'Release'">true</PublishReadyToRun>
+    <ApplicationIcon>../Packaging/Redlight.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Redlight.Services/Redlight.Services.csproj" />
+    <ProjectReference Include="../Redlight.Client/Redlight.Client.csproj" />
+    <Content Include="../Packaging/Fonts/Nunito.ttf" Link="Assets/Fonts/Nunito.ttf" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../Packaging/Redlight.ico" Link="Redlight.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../Packaging/Fonts/Nunito-OFL.txt" Link="Assets/Fonts/Nunito-OFL.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.0" />
+    <ProjectReference Include="../Redlight.Updates/Redlight.Updates.csproj" />
+  </ItemGroup>
+
+  <!-- Keep shared CLI/host assemblies identical across publishes and preserve vendor signatures. -->
+  <Target Name="LimitReadyToRunToShell" BeforeTargets="_PrepareForReadyToRunCompilation">
+    <ItemGroup>
+      <_OtherPublishAssemblies Include="@(ResolvedFileToPublish)"
+        Condition="'%(ResolvedFileToPublish.Extension)' == '.dll' and '%(ResolvedFileToPublish.Filename)' != '$(AssemblyName)'" />
+      <PublishReadyToRunExclude Include="@(_OtherPublishAssemblies->'%(Filename)%(Extension)')" />
+    </ItemGroup>
+  </Target>
+</Project>

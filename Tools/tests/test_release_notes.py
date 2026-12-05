@@ -106,7 +106,7 @@ class ReleaseNotesTests(unittest.TestCase):
                     notes.verify_appcast(feed, "DMG", "HTML", "HISTORY", dmg, "1.3.1")
 
     def pipeline(self, missing_notes=False, wrong_link=False, wrong_history=False,
-                 dirty=False, wrong_tag=False, wrong_build=False):
+                 dirty=False, wrong_tag=False, tag_changed_during_build=False, wrong_build=False):
         with tempfile.TemporaryDirectory(prefix="release notes fixture ") as temporary:
             base = pathlib.Path(temporary)
             root = base / "repository with spaces"
@@ -198,7 +198,7 @@ for arg in args:
             git.write_text('''#!/bin/bash
 case "$3" in
     ls-remote)
-        if [[ -n "${WRONG_TAG:-}" ]]; then
+        if [[ -n "${WRONG_TAG:-}" || ( -n "${TAG_CHANGED_DURING_BUILD:-}" && -e "$RELEASE_TEST_CAPTURE/built" ) ]]; then
             printf '%s\\trefs/tags/v1.3.1\\nother-commit\\trefs/tags/v1.3.1^{}\\n' "$RELEASE_TEST_TARGET"
         fi ;;
     *) exec "$RELEASE_TEST_GIT" "$@" ;;
@@ -218,6 +218,8 @@ esac
                 environment['WRONG_BUILD_NUMBER'] = '1'
             if wrong_tag:
                 environment["WRONG_TAG"] = "1"
+            if tag_changed_during_build:
+                environment["TAG_CHANGED_DURING_BUILD"] = "1"
             result = subprocess.run(["bash", str(root / "Tools/release.sh")], cwd=base, env=environment,
                                     capture_output=True, text=True)
             (capture / "target.txt").write_text(target)
@@ -261,6 +263,13 @@ esac
         self.assertIn("Fixed `window` & updates.", captured["notes.md"])
         self.assertEqual(captured["Redlight-1.3.1.dmg"], "fixture")
         result, captured = self.pipeline(wrong_tag=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("other-commit", result.stderr)
+        self.assertNotIn("built", captured)
+        self.assertNotIn("gh.json", captured)
+
+    def test_release_rechecks_tag_after_build_before_publishing(self):
+        result, captured = self.pipeline(tag_changed_during_build=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("other-commit", result.stderr)
         self.assertIn("built", captured)

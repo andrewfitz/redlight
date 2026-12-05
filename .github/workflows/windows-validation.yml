@@ -1,0 +1,243 @@
+name: Windows validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      retain-symbols:
+        description: Build and retain matching crash symbols for this validation run
+        type: boolean
+        default: false
+      signed-update:
+        description: Exercise signed update installation with a disposable certificate and a live timestamp service
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - '.github/workflows/windows-validation.yml'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - 'Packages/RedlightCore/**'
+      - 'Sources/Redlight/**'
+      - 'Tests/RedlightTests/**'
+      - '.gitattributes'
+      - 'global.json'
+      - 'VERSION'
+      - 'StreamDeck/**'
+      - 'Windows/**'
+  push:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/windows-validation.yml'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - 'Packages/RedlightCore/**'
+      - 'Sources/Redlight/**'
+      - 'Tests/RedlightTests/**'
+      - '.gitattributes'
+      - 'global.json'
+      - 'VERSION'
+      - 'StreamDeck/**'
+      - 'Windows/**'
+
+permissions:
+  contents: read
+
+jobs:
+  native-smoke:
+    name: ${{ matrix.architecture }} on ${{ matrix.image }}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Hosted x64 smoke on Windows Server 2025.
+          - image: windows-2025
+            architecture: x64
+            swift-architecture: amd64
+          # Hosted Windows 11 VM. Its feature version can change with image updates.
+          - image: windows-11-arm
+            architecture: arm64
+            swift-architecture: arm64
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.3-release
+          swift-build: 6.4.3-RELEASE
+          build_arch: ${{ matrix.swift-architecture }}
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/redlight-dotnet
+        with:
+          global-json-file: global.json
+          architecture: ${{ matrix.architecture }}
+      - name: Validate and package native Redlight
+        id: validation
+        env:
+          REDLIGHT_VALIDATION_ARCH: ${{ matrix.architecture }}
+          REDLIGHT_RETAIN_SYMBOLS: ${{ inputs.retain-symbols }}
+        run: |
+          ./Windows/Scripts/test-windows.ps1 -Architecture $env:REDLIGHT_VALIDATION_ARCH -BuildDirectory (Join-Path $env:RUNNER_TEMP 'redlight-validation') -IncludeSymbols:($env:REDLIGHT_RETAIN_SYMBOLS -eq 'true')
+      - name: Test physical reporting and display lab packaging
+        env:
+          REDLIGHT_VALIDATION_ARCH: ${{ matrix.architecture }}
+        run: |
+          ./Windows/Scripts/tests/test-gpu-engine-counters.ps1
+          ./Windows/Scripts/tests/test-installed-observation.ps1 -Architecture $env:REDLIGHT_VALIDATION_ARCH
+          ./Windows/Scripts/tests/test-physical-choices.ps1
+          ./Windows/Scripts/tests/test-product-sleep-wake.ps1
+          ./Windows/Scripts/tests/test-default-desktop-transform.ps1
+          python -m unittest discover -s Windows/Scripts/tests -p 'test_*.py'
+      - name: Test installer process drain in Windows PowerShell
+        run: |
+          $desktop = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+          & $desktop -NoProfile -NonInteractive -File ./Windows/Scripts/test-setup-drain.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Parse the bundled physical kit in Windows PowerShell
+        env:
+          PRODUCT_ARCHIVE: ${{ steps.validation.outputs.product-archive }}
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'redlight-physical-parser'
+          python ./Windows/Scripts/physical/package-physical.py --product-zip $env:PRODUCT_ARCHIVE --output $work
+          $kit = Get-ChildItem -LiteralPath $work -File -Filter '*-physical-check.zip'
+          $extracted = Join-Path $work 'extracted'
+          Expand-Archive -LiteralPath $kit.FullName -DestinationPath $extracted
+          $desktop = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+          & $desktop -NoProfile -NonInteractive -File ./Windows/Scripts/tests/test-physical-desktop-parser.ps1 -KitDirectory $extracted
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Provision the pinned Inno Setup compiler
+        id: inno
+        run: |
+          $compiler = ./Windows/Scripts/tests/initialize-inno-setup.ps1 -WorkDirectory $env:RUNNER_TEMP
+          "compiler=$compiler" >> $env:GITHUB_OUTPUT
+      - name: Build and smoke test the standalone per-user installer
+        id: setup
+        env:
+          PRODUCT_ARCHIVE: ${{ steps.validation.outputs.product-archive }}
+          ISCC: ${{ steps.inno.outputs.compiler }}
+        run: |
+          $setup = ./Windows/Scripts/package-setup.ps1 -Archive $env:PRODUCT_ARCHIVE -OutputDirectory $env:RUNNER_TEMP -Iscc $env:ISCC -UnsignedDevelopment
+          "installer=$($setup.FullName)" >> $env:GITHUB_OUTPUT
+          $env:Path = "$env:SystemRoot/System32;$env:SystemRoot"
+          ./Windows/Scripts/test-install.ps1 -Archive $env:PRODUCT_ARCHIVE -SetupExe $setup.FullName -Headless
+      - name: Test package signing preflight and update trust
+        run: |
+          $kits = Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' KitsRoot10
+          $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+          $signTool = Join-Path $kits "bin/10.0.26100.0/$arch/signtool.exe"
+          ./Windows/Scripts/tests/test-package-signing.ps1 -TestDirectory $env:RUNNER_TEMP -SignTool $signTool
+          ./Windows/Scripts/tests/test-package-architecture.ps1 -TestDirectory $env:RUNNER_TEMP
+      - name: Install and update a timestamped package
+        if: ${{ inputs.signed-update }}
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+          AUTOMATION_LIBRARY: ${{ steps.validation.outputs.automation-library }}
+          SWIFT_RUNTIME: ${{ steps.validation.outputs.swift-runtime }}
+          CI_TIMESTAMP_SERVER: ${{ vars.WINDOWS_CI_TIMESTAMP_SERVER }}
+          ISCC: ${{ steps.inno.outputs.compiler }}
+        run: |
+          if (!$env:CI_TIMESTAMP_SERVER) { throw 'Configure the WINDOWS_CI_TIMESTAMP_SERVER repository variable.' }
+          ./Windows/Scripts/tests/test-signed-update.ps1 -Architecture $env:ARCHITECTURE -AutomationLibrary $env:AUTOMATION_LIBRARY -SwiftRuntimeDirectory $env:SWIFT_RUNTIME -TestDirectory $env:RUNNER_TEMP -TimestampServer $env:CI_TIMESTAMP_SERVER -Iscc $env:ISCC
+      - name: Upload native Redlight package and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Redlight-win-${{ matrix.architecture }}
+          path: |
+            ${{ steps.validation.outputs.product-archive }}
+            ${{ steps.validation.outputs.product-archive }}.sha256
+            ${{ steps.setup.outputs.installer }}
+            ${{ steps.setup.outputs.installer }}.sha256
+          if-no-files-found: error
+          compression-level: 0
+      - name: Retain crash symbols separately
+        if: ${{ inputs.retain-symbols }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Redlight-win-${{ matrix.architecture }}-symbols
+          path: ${{ steps.validation.outputs.symbol-archive }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+  stream-deck:
+    needs: native-smoke
+    if: ${{ !cancelled() }}
+    name: Stream Deck ${{ matrix.architecture }} on ${{ matrix.image }}
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: windows-2025
+            architecture: x64
+          - image: windows-11-arm
+            architecture: arm64
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: StreamDeck
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.3'
+          architecture: ${{ matrix.architecture }}
+          package-manager-cache: false
+      - name: Verify native Node
+        env:
+          EXPECTED_NODE_ARCH: ${{ matrix.architecture }}
+        run: |
+          $nodeArch = node -p 'process.arch'
+          if ($LASTEXITCODE -ne 0 -or $nodeArch -ne $env:EXPECTED_NODE_ARCH) {
+            throw "Expected native $env:EXPECTED_NODE_ARCH Node, found '$nodeArch'."
+          }
+          node --version
+      - run: npm.cmd ci
+      - run: npm.cmd test
+      - name: Download the native Windows package
+        if: needs.native-smoke.result == 'success'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: Redlight-win-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/redlight-stream-deck
+          digest-mismatch: error
+      - name: Smoke test the native packaged CLI from Stream Deck
+        if: needs.native-smoke.result == 'success'
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'redlight-stream-deck'
+          $archives = @(Get-ChildItem -LiteralPath $package -File -Filter 'Redlight-*-win-*.zip')
+          if ($archives.Count -ne 1) { throw 'Expected one Redlight product archive.' }
+          Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath $package
+          $env:REDLIGHT_CLI_PATH = Join-Path $package "$($archives[0].BaseName)/redlight.exe"
+          $env:REDLIGHT_PROFILE_DIR = Join-Path $package 'isolated-profile'
+          npm.cmd run test:windows-product -- --offline
+      - run: npm.cmd run typecheck
+      - run: npm.cmd run build
+      - name: Verify the committed Stream Deck bundle
+        run: |
+          $bundle = @('com.redlight.app.streamdeck.sdPlugin/bin/plugin.js', 'com.redlight.app.streamdeck.sdPlugin/bin/plugin.js.map')
+          git ls-files --error-unmatch -- @bundle
+          if ($LASTEXITCODE -ne 0) { throw 'Commit both generated Stream Deck bundle files.' }
+          foreach ($file in $bundle) {
+            $bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $file).Path)
+            if ($bytes -contains [byte]13) { throw "Expected LF line endings in $file." }
+          }
+          git diff --exit-code -- @bundle
+      - run: npm.cmd run validate
+      - run: npm.cmd run pack
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Redlight-StreamDeck-win-${{ matrix.architecture }}
+          path: StreamDeck/dist/*.streamDeckPlugin
+          if-no-files-found: error
+          compression-level: 0

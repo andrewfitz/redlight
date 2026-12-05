@@ -1,0 +1,63 @@
+name: macOS regression
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/macos-regression.yml'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - 'Packages/**'
+      - 'Sources/**'
+      - 'Tests/**'
+      - 'Resources/**'
+      - 'Extensions/**'
+      - 'Windows/Fixtures/**'
+      - 'build.sh'
+      - 'Tools/**'
+      - 'VERSION'
+  push:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/macos-regression.yml'
+      - 'Package.swift'
+      - 'Package.resolved'
+      - 'Packages/**'
+      - 'Sources/**'
+      - 'Tests/**'
+      - 'Resources/**'
+      - 'Extensions/**'
+      - 'Windows/Fixtures/**'
+      - 'build.sh'
+      - 'Tools/**'
+      - 'VERSION'
+
+permissions:
+  contents: read
+
+jobs:
+  swift-tests:
+    name: Core and app tests
+    # GitHub-hosted macOS 27 ARM64 image.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Record macOS and Swift toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun swift --version
+      - name: Test the standalone shared core
+        run: xcrun swift test --package-path Packages/RedlightCore
+      - name: Test the macOS app
+        if: ${{ !cancelled() }}
+        run: xcrun swift test --only-use-versions-from-resolved-file
+      - name: Test build and release tooling
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest discover -s Tools/tests

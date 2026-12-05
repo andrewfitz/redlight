@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import CoreGraphics
 import Observation
+import RedlightPortable
 @testable import Redlight
 
 /// Set from an observation `onChange`, which must be `@Sendable`.

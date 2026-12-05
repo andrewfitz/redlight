@@ -15,6 +15,8 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
+For Windows 11 on AMD64 or ARM64, see the [Windows app and installation guide](Windows/README.md). The features described below apply to the Mac app.
+
 A macOS menu bar app with independent control of each display, including Sidecar iPads. Auto follows the local sun. Control it from
 the popover, keyboard shortcuts, the command line, Siri and Shortcuts, Control Center or a Stream Deck.
 
@@ -102,7 +104,7 @@ Free, source-available blue light filter mac app that:
 - **Learn my adjustments**: Auto learns how you set each slider at each time of day
 - **Clear by**: a wake time for Auto, alongside Deepest by
 - **Keep Night Shift off**, so the two tints do not stack
-- **Stream Deck** plugin with Toggle, Pause / Peek, Preset, Adjust and Status keys
+- **Stream Deck** plugin with Toggle, Hold to Peek, Pause, Resume, Preset, Adjust and Status keys
 - White Point now runs from 0 to 100%, and Auto works at any latitude
 
 See the [changelog](CHANGELOG.md) for everything, and for earlier releases.
@@ -401,19 +403,20 @@ for next time.
 
 The Stream Deck plugin is in [`StreamDeck/`](StreamDeck). Double-click
 `StreamDeck/dist/com.redlight.app.streamdeck.streamDeckPlugin` to install it in the Stream
-Deck app (7.1 or later, on macOS 14 or later), then drag Redlight's actions onto keys:
+Deck app (7.1 or later on macOS 14 or Windows 11 24H2 and later), then drag Redlight's actions onto keys.
 
 - **Toggle Redlight**: on or off; the key shows the state and the current values
-- **Pause / Peek**: tap to pause or resume; hold to see true colours until you let go, like
-  the Pause shortcut
+- **Hold to Peek**: hold to see true colours until you let go
+- **Pause Redlight** and **Resume Redlight**: start and end a timed pause
 - **Redlight Preset**: Day, Warm, Sunset, Night or Late, chosen in the key's settings
 - **Adjust Redlight**: Color Temp or White Point by a set step per press; on Stream Deck +,
   turn a dial to adjust and press it to reset
-- **Redlight Status**: a live readout of Color Temp (in kelvin where it has one), White Point,
-  Auto, Pause and the app in front
+- **Redlight Status** gives a live readout of Color Temp (in kelvin where available), White Point,
+  Auto and Pause.
 
-It works through the `redlight` command, so the command line must be installed (see
-[Command line](#command-line)). To build it: `cd StreamDeck && npm install && npm run build && npm run pack`.
+It uses the `redlight` command. On macOS, install it using the steps under [Command line](#command-line).
+On Windows, the per-user installer includes the CLI. To build the plugin, run
+`npm ci && npm run build && npm run validate && npm run pack` in `StreamDeck/`.
 
 ## Screenshots, recordings and screen sharing
 
@@ -499,8 +502,13 @@ True Tone and Night Shift say; nothing in Redlight reads the sensor.
 
 ## Testing
 
+The [macOS regression workflow](.github/workflows/macos-regression.yml) runs the standalone
+shared core and Mac app suites on Apple silicon with Xcode 27.0. Run the same Swift
+tests locally with the project’s locked app dependencies.
+
 ```bash
-swift test
+xcrun swift test --package-path Packages/RedlightCore
+xcrun swift test --only-use-versions-from-resolved-file
 python3 -m unittest discover -s Tools/tests
 ```
 
@@ -522,7 +530,6 @@ metadata, versions, extension entry point, entitlements and code signatures.
 
 ## License
 
-[PolyForm Shield 1.0.0](LICENSE.md). Use Redlight for anything, at home or at work, and change
-it for yourself or to contribute back. What it does not allow is using it, or its code, to
-provide a product that competes with it: selling copies, or shipping a clone or rebrand, paid
-or free.
+[PolyForm Shield 1.0.0](LICENSE.md). Use Redlight at home or at work, modify it for your own use,
+or contribute changes back. The license restricts using Redlight or its code to provide a
+competing product.

@@ -31,3 +31,6 @@ sparkle-key*.txt
 .redlight-build-info.json
 /design
 /planning
+
+# Local tool caches
+.tokf/

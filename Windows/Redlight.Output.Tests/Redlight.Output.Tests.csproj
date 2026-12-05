@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="../MhcLab.Tests/Fixtures/offline-icc-v*.icc" Link="Fixtures/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest" />
+    <ProjectReference Include="../Redlight.Output/Redlight.Output.csproj" />
+  </ItemGroup>
+</Project>

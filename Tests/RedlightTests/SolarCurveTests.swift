@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import RedlightPortable
 @testable import Redlight
 
 @Suite struct SolarCurveTests {

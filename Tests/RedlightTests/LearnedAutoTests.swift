@@ -3,6 +3,7 @@ import Testing
 import CoreGraphics
 import Observation
 import SwiftUI
+import RedlightPortable
 @testable import Redlight
 
 @MainActor

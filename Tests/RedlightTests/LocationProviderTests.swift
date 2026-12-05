@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import RedlightPortable
 import Testing
 @testable import Redlight
 

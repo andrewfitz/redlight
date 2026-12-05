@@ -1,4 +1,7 @@
 import Foundation
+#if !REDLIGHT_AUTOMATION
+import RedlightPortable
+#endif
 
 /// The learning day: 04:00 to 04:00 local, so that an evening and the night after it are one
 /// day's evidence.

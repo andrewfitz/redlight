@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import RedlightPortable
 import SwiftUI
 import Testing
 import UniformTypeIdentifiers

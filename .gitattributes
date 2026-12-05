@@ -1,0 +1,7 @@
+Windows/**/*.cmd text eol=crlf
+Windows/**/*.ps1 text eol=crlf
+Windows/Packaging/**/*.txt text eol=crlf
+Windows/Packaging/PACKAGE-ID text eol=lf
+StreamDeck/src/**/*.ts text eol=lf
+StreamDeck/com.redlight.app.streamdeck.sdPlugin/bin/plugin.js text eol=lf
+StreamDeck/com.redlight.app.streamdeck.sdPlugin/bin/plugin.js.map text eol=lf

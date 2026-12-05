@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
+import RedlightPortable
 @testable import Redlight
 
 /// Placement of the sun arc's clock times.
