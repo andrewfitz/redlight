@@ -4,6 +4,8 @@ Redlight runs in the Windows notification area. The panel gives you a switch for
 
 ## Install and try it
 
+Signed Windows installers are not published yet. They will be attached to a [GitHub release](https://github.com/andrewfitz/redlight/releases) alongside the Mac app; until then, build an unsigned copy as described in [Build and verify](#build-and-verify).
+
 Redlight supports Windows 11 version 24H2 (build 26100) and later. On an AMD or Intel PC, open the **win-x64 setup EXE**. On a Windows on Arm PC, open the **win-arm64 setup EXE**. Run it from your normal Windows account and follow the wizard. The installer includes the app, so installation works offline. Open **Redlight** from the Finish page or the Start menu. Click the sun in the notification area to open the controls.
 
 If you are switching from a portable copy, turn off **Launch at login** in that copy if you enabled it, then choose **Settings → Quit** before opening the installer. Your display preferences carry over.
@@ -102,8 +104,6 @@ Enable **Use HDR** for the monitor in Windows Display settings. Open Redlight’
 
 The display report explains when Windows denies profile changes or the GPU lacks a usable hardware transform. Profile selection is specific to the current user and the HDR association on that display. Redlight tracks the original selection across restarts and yields if another app or the user selects a different profile. Turning HDR off causes Redlight to reevaluate that display. The capture preference applies to window-based filters. Hardware profile effects can reach the panel after screen capture. [Windows hardware display color pipeline](https://learn.microsoft.com/en-us/windows/win32/wcs/display-calibration-mhc)
 
-The verification report records the Windows profile round trips, renderer tests, package hashes and remaining physical checks. [HDR verification report](../planning/windows/2026-11-28-hdr-validation.md)
-
 ### Historical Windows VM results
 
 The notification-area packages built from `2d97663` passed interactive tests on Windows 11 Pro 24H2, build 26100.9711. The guest used one Generic Non-PnP Monitor with the Red Hat VirtIO GPU DOD controller, driver 22.7.38.43. These observations predate the current automatic SDR backend selection and HDR implementation.
@@ -114,8 +114,6 @@ The notification-area packages built from `2d97663` passed interactive tests on 
 | x64 app on ARM64 Windows | The same panel and default filter passed under emulation. Requesting the per-display compositor kept the layered filter active. |
 | ARM64 per-display compositor on SDR | A changing color patch repainted while the filter ran. Black stayed black, inversion turned white to black, and zero saturation produced RGB (89, 89, 89). With capture exclusion enabled, the tested Windows capture read the original colors. |
 | Physical x64 or ARM64 GPU and monitor | The current output paths and restoration still need physical qualification, including SDR gamma, HDR, exclusive fullscreen and multi-monitor docking. |
-
-The [Windows product validation report](../planning/windows/2026-11-27-product-validation.md) records the tested software, digital output, performance, and hardware coverage for these builds.
 
 ## Build and verify
 
@@ -133,7 +131,7 @@ Quit any running Redlight instance, then run the interactive suite with Windows 
 powershell.exe -NoProfile -STA -File Windows/Scripts/test-product.ps1 -Executable D:\RedlightBuild\package\RedlightShell.exe -Architecture ARM64 -EvidencePath D:\RedlightBuild\product.json
 ```
 
-Replace the example executable path with the path to the packaged shell. The build script writes each run’s package under `Product/<run-id>` within the build directory. For an x64 package running under emulation, pass `-Architecture x64 -HostArchitecture ARM64`. Use the [physical display procedure](HARDWARE.md) to qualify a GPU and monitor. The [physical product test](PHYSICAL-PRODUCT.md) exercises the packaged app on a real HDR output. The [HDR profile lab](MhcLab/README.md) also supports isolated calibration experiments. The [Mac reference fixtures](Fixtures/README.md), [original feasibility results](../planning/windows/2026-11-27-bootstrap-results.md), and [staged port plan](../planning/windows/2026-11-27-windows-native-port-plan.md) cover the engineering background.
+Replace the example executable path with the path to the packaged shell. The build script writes each run’s package under `Product/<run-id>` within the build directory. For an x64 package running under emulation, pass `-Architecture x64 -HostArchitecture ARM64`. Use the [physical display procedure](HARDWARE.md) to qualify a GPU and monitor. The [physical product test](PHYSICAL-PRODUCT.md) exercises the packaged app on a real HDR output. The [HDR profile lab](MhcLab/README.md) also supports isolated calibration experiments. The [Mac reference fixtures](Fixtures/README.md) cover the engineering background.
 
 The interactive suite opens the popup by clicking the Redlight icon in Explorer. Pin Redlight in **Taskbar settings → Other system tray icons**, then add `-RequireTrayToggle` to require coverage of a second click while the popup is open. Add `-TrayScreenshotDirectory D:\RedlightBuild\tray` to capture the same controls in light and dark appearance with the filter off.
 
