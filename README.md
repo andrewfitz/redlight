@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="screenshots/icon.png" alt="Redlight app icon" width="128" height="128">
+  <img src="screenshots/app-icon.png" alt="Redlight app icon" width="128" height="128">
 </p>
 
 <h1 align="center">Redlight</h1>
@@ -47,7 +47,6 @@ Free, source-available blue light filter mac app that:
 - assignable keyboard shortcuts
 - cli controllable (ai agent accessible)
 - invisible to screenshots, screen recording and screen sharing
-- no tracking data sent, fully private
 
 ## What it does
 

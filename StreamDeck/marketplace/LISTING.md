@@ -6,7 +6,7 @@ Control the Redlight Mac app from Stream Deck. Adjust color temperature and whit
 
 Hold the Peek key to see true colors, then release it to restore the previous state. Separate Pause and Resume keys control the timed pause.
 
-Requires Redlight 2.0.0 for Mac, macOS 14 or later, and Stream Deck software 7.1 or later. Install and open the Redlight Mac app before using the plugin.
+Requires Redlight 2.0.0 for Mac, macOS 14 or later, and Stream Deck software 7.1 or later. Download and open the Mac app before using the plugin. [Redlight 2.0.0 for Mac](https://github.com/andrewfitz/redlight/releases/download/v2.0.0/Redlight-2.0.0.dmg)
 
 AI assisted with plugin development, listing copy, and supporting artwork. The previews illustrate the plugin’s controls with example readings.
 
@@ -23,7 +23,7 @@ Adds monochrome action-list icons, distinct artwork for Peek, Pause, and Resume,
 
 ## Before submission
 
-Publish a compatible Mac app download and add its verified public URL to the listing. The local [Redlight 2.0.0 disk image](../../Redlight-2.0.0.dmg) contains the Peek renewal command. Select your organization's intended pricing in Maker Console.
+Use the [GitHub release page](https://github.com/andrewfitz/redlight/releases/tag/v2.0.0) as the companion app link in Maker Console. Select your organization's intended pricing in Maker Console.
 
 ## Reviewer setup
 
