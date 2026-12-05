@@ -8,7 +8,8 @@ import Foundation
 ///
 /// Every day reaches Day at solar noon and Late at solar midnight, and the curve has no
 /// step at either. Where the sun's own range does not cover the anchors (high-latitude
-/// summer and winter) the anchors move to meet it; see `target`.
+/// summer and winter) the anchors move to meet it, and a range narrower than the curve
+/// (within 5° of a pole) is spread over it; see `target`.
 enum SolarCurve {
     struct ElevationMarker: Identifiable, Sendable {
         let label: String
@@ -47,6 +48,10 @@ enum SolarCurve {
     /// continuous from one night to the next; stretching alone was not, at the horizon.
     static let shallowNightElevation = -6.0
 
+    /// The least the sun's height must change in a day for sliding alone to reach both Day
+    /// and Late: from the shallowest night's Late up to the morning's Day.
+    static let narrowestSlidRange = morningDayElevation - shallowNightElevation
+
     /// The sun's elevation at a noon high enough for the fixed anchors: the default for
     /// callers that have no real day, such as the preset anchors' own tests.
     static let highNoon = 90.0
@@ -62,12 +67,14 @@ enum SolarCurve {
 
     /// `rising` selects the morning side of the cycle (solar midnight → solar noon).
     /// `minElevation` and `maxElevation` are the sun's elevation at solar midnight and at
-    /// solar noon that day. They move the anchors in three cases:
+    /// solar noon that day. They move the anchors in four cases:
     ///
     /// - A noon below +12° brings the evening's Day anchor down to it (never below the
     ///   morning's +4°), so morning and evening agree at solar noon.
     /// - A noon below +4° (polar winter) slides the curve down, so noon still reaches Day.
     /// - A midnight above −6° slides the curve up, so midnight still reaches Late.
+    /// - A range of less than 10° (within 5° of a pole) is too narrow for either slide to
+    ///   reach both ends, so it is spread over −6°…+4°: noon is Day and midnight Late.
     static func target(elevation: Double, minElevation: Double, maxElevation: Double = highNoon,
                        rising: Bool = false, presets: [Preset])
         -> (intensity: Double, whitepoint: Double)
@@ -112,17 +119,29 @@ enum SolarCurve {
     }
 
     /// The anchors around a sun elevation, with the same moves `target` documents: the two
-    /// slides, the short-night stretch and the evening's moving Day anchor.
+    /// slides, the spread of a narrow range, the short-night stretch and the evening's
+    /// moving Day anchor.
     static func phase(elevation: Double, minElevation: Double, maxElevation: Double = highNoon,
                       rising: Bool = false) -> Phase
     {
-        // Within a few degrees of the poles both slides apply and the sun's whole range is
-        // narrower than the curve: the result stays continuous but covers only part of it.
-        let slide = max(0, morningDayElevation - maxElevation)
-            - max(0, minElevation - shallowNightElevation)
-        var elevation = elevation + slide
-        var minElevation = minElevation + slide
-        let maxElevation = maxElevation + slide
+        var elevation = elevation, minElevation = minElevation, maxElevation = maxElevation
+        let range = maxElevation - minElevation
+        if range < narrowestSlidRange {
+            // Sliding to reach one end would leave the other out: the midnight sun stayed on
+            // Late all day and the polar night on Day. The sun's place in its own range is
+            // used instead. At exactly 10° this is the slide, so nothing steps there. A
+            // caller with no range at all has no noon or midnight, and gets the middle.
+            let share = range > 0 ? min(1, max(0, (elevation - minElevation) / range)) : 0.5
+            elevation = shallowNightElevation + share * narrowestSlidRange
+            minElevation = shallowNightElevation
+            maxElevation = morningDayElevation
+        } else {
+            let slide = max(0, morningDayElevation - maxElevation)
+                - max(0, minElevation - shallowNightElevation)
+            elevation += slide
+            minElevation += slide
+            maxElevation += slide
+        }
         if elevation < 0, minElevation < 0, minElevation > shortNightFloor {
             elevation *= shortNightFloor / minElevation
             minElevation = shortNightFloor

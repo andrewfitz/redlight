@@ -56,8 +56,9 @@ enum AdaptiveMapping {
         if bedtime.progress > 0 {
             // Where the sun curve itself sits at solar midnight. The curve reaches Late there
             // on every night, so this is the band minimum and the release below does nothing.
-            // Only within a few degrees of the poles is it lighter, and there the floor
-            // eases to it over the last stretch instead of snapping at solar midnight.
+            // Only a caller whose sun has no range at all has it lighter (`SolarCurve.phase`
+            // gives it the middle), and there the floor eases to it over the last stretch
+            // instead of snapping at solar midnight.
             let midnight = sunBanded(
                 elevation: minElevation, minElevation: minElevation, maxElevation: maxElevation,
                 rising: false, presets: presets,

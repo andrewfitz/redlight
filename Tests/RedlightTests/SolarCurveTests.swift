@@ -107,8 +107,9 @@ import Testing
     }
 
     @Test func everyDayReachesDayAtSolarNoonAndLateAtSolarMidnight() {
-        // Up to 84°: nearer the poles the sun's whole range is narrower than the curve.
-        for latitude in [0.0, 35, 51.5, 56, 60, 64, 66.5, 68, 70, 78, 84, -34, -54, -70, -84] {
+        // Past 85° the sun's whole range is narrower than the curve, and is spread over it.
+        for latitude in [0.0, 35, 51.5, 56, 60, 64, 66.5, 68, 70, 78, 84, 85, 86, 88, 89.9, 90,
+                         -34, -54, -70, -84, -86, -89.9, -90] {
             for range in ranges(latitude: latitude) {
                 for rising in [false, true] {
                     let noon = target(range.max, range, rising: rising)
@@ -132,6 +133,69 @@ import Testing
                 }
             }
         }
+    }
+
+    /// Within 5° of a pole the sun's height changes by less than the 10° the curve needs
+    /// between Late and Day. Sliding alone left the midnight sun on Late all day and the
+    /// polar night on Day.
+    @Test func aSunThatBarelyMovesStillRunsTheWholeCurve() {
+        for range in [(min: 23.3, max: 23.5), (min: -23.5, max: -23.3), (min: -1.0, max: 1.0),
+                      (min: 18.5, max: 27.5)] {
+            for rising in [false, true] {
+                var last = target(range.max, range, rising: rising).intensity
+                #expect(last == 1, "noon, \(range)")
+                for step in 1...20 {
+                    let elevation = range.max - (range.max - range.min) * Double(step) / 20
+                    let next = target(elevation, range, rising: rising).intensity
+                    #expect(next <= last, "the tint only deepens toward midnight, \(range)")
+                    last = next
+                }
+                #expect(abs(last) < 1e-9, "midnight, \(range)")
+                let middle = target((range.min + range.max) / 2, range, rising: rising).intensity
+                #expect(middle > 0.1 && middle < 0.9, "halfway, \(range)")
+            }
+        }
+    }
+
+    @Test func aNarrowRangeMeetsTheSlidCurveWhereItIsJustWideEnough() {
+        for low in [-23.0, -9, -6.5, -5.5, 2, 18] {
+            let wide = (min: low, max: low + 10), narrow = (min: low, max: low + 9.999_999)
+            for rising in [false, true] {
+                for share in stride(from: 0.0, through: 1, by: 0.05) {
+                    let a = target(wide.min + share * 10, wide, rising: rising)
+                    let b = target(narrow.min + share * 9.999_999, narrow, rising: rising)
+                    #expect(abs(a.intensity - b.intensity) < 1e-6, "\(low), \(share)")
+                    #expect(abs(a.whitepoint - b.whitepoint) < 1e-6, "\(low), \(share)")
+                }
+            }
+        }
+    }
+
+    /// At a pole the sun keeps one height all day and longitude means nothing. The
+    /// calculator gives it the day of a point just off the pole on the same meridian, the
+    /// limit of every day around it, so a manual 90° gets a day and night as 89.9° does.
+    @Test func aPoleGetsTheDayOfThePointsAroundIt() {
+        for latitude in [90.0, -90] {
+            for start in [1_782_000_000.0, 1_797_800_000, 1_774_000_000] {   // June, December, March
+                var values: [Double] = []
+                for hour in 0..<48 {
+                    let date = Date(timeIntervalSince1970: start + Double(hour) * 1800)
+                    let solar = SolarCalculator.positionAndBounds(at: date, latitude: latitude, longitude: 20)
+                    #expect(solar.maxElevation > solar.minElevation)
+                    #expect(solar.elevation >= solar.minElevation - 1e-9
+                            && solar.elevation <= solar.maxElevation + 1e-9)
+                    values.append(SolarCurve.target(
+                        elevation: solar.elevation, minElevation: solar.minElevation,
+                        maxElevation: solar.maxElevation, rising: solar.rising, presets: presets).intensity)
+                }
+                #expect(values.max()! > 0.98 && values.min()! < 0.02, "\(latitude)° from \(start)")
+            }
+        }
+        // A caller with no range at all gets the middle of the curve, the same on both sides.
+        let still = SolarCurve.target(elevation: 23, minElevation: 23, maxElevation: 23, presets: presets)
+        let rising = SolarCurve.target(elevation: 23, minElevation: 23, maxElevation: 23, rising: true,
+                                       presets: presets)
+        #expect(still.intensity > 0.1 && still.intensity < 0.9 && still.intensity == rising.intensity)
     }
 
     @Test func rangesThatCoverTheAnchorsLeaveTheCurveAlone() {

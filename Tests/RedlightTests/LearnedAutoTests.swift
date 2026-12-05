@@ -1126,6 +1126,28 @@ final class LearningRig {
 
     // MARK: The sun arc
 
+    /// Within 5° of a pole the sun's height barely changes in a day; near the equinox it
+    /// also drifts by the day. The day drawn and the live target still run from Day to Late.
+    @Test(arguments: [88.0, 89.9, 90, -89.5])
+    func aDayNearAPoleStillRunsFromDayToLate(latitude: Double) throws {
+        let r = rig(learning: false)
+        r.location.coordinate = (latitude, 0)
+        r.tick(to: r.at(11), step: 0)
+        let cycle = SunCycle(now: r.clock.date, latitude: latitude, longitude: 0, calendar: LearningRig.calendar)
+        let track = try #require(r.manager.autoTintTrack(for: cycle.samples)).map(\.intensity)
+        #expect(track.max()! > 0.99 && track.min()! < 0.01)
+        // No long flat stretch at either end, as a sun pinned to one end of its range gave.
+        #expect(track.count { $0 > 0.02 && $0 < 0.98 } > track.count / 3)
+
+        var live: [Double] = []
+        for quarter in 0..<96 {
+            r.tick(to: r.at(4, quarter * 15), step: 0)
+            live.append(r.manager.intensity)
+        }
+        #expect(live.max()! > 0.99 && live.min()! < 0.01)
+        for (before, after) in zip(live, live.dropFirst()) { #expect(abs(after - before) < 0.12) }
+    }
+
     @Test func theDaysTintFollowsTheFlagsAndWhatWasLearned() throws {
         let r = rig()
         r.tick(to: r.at(11), step: 0)
