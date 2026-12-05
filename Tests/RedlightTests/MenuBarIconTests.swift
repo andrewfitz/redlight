@@ -240,6 +240,45 @@ import Testing
             let data = try #require(bitmap.representation(using: .png, properties: [:]))
             try data.write(to: directory.appendingPathComponent("icon-\(level.rawValue)-\(level).png"))
         }
+        // A peek, from the sun to the eyes, then the pupils across.
+        for (name, peek, gaze) in [("0", 0.0, 0.0), ("25", 0.25, 0.0), ("50", 0.5, 0.0), ("75", 0.75, 0.0),
+                                   ("eyes-left", 1.0, -1.0), ("eyes-ahead", 1.0, 0.0), ("eyes-right", 1.0, 1.0)] {
+            let bitmap = try rasterize(MenuBarIcon.peekImage(level: .mid, peek: peek, gaze: gaze), scale: 8)
+            let data = try #require(bitmap.representation(using: .png, properties: [:]))
+            try data.write(to: directory.appendingPathComponent("peek-\(name).png"))
+        }
+    }
+
+    /// A peek frame is a template the size of the icon. At its start it is the sun; at its
+    /// end it is the eyes, each solid with its pupil cut out, and the pupils follow the gaze.
+    @Test func peekFramesGoFromTheSunToTheEyes() throws {
+        let start = MenuBarIcon.peekImage(level: .mid, peek: 0, gaze: 0)
+        #expect(start.isTemplate && start.size == MenuBarIcon.size)
+        let sun = try rasterize(MenuBarIcon.image(for: .mid), scale: 2)
+        let first = try rasterize(start, scale: 2)
+        for y in stride(from: 0, to: 36, by: 3) {
+            for x in stride(from: 0, to: 36, by: 3) {
+                let a = try alpha(in: sun, x: x, logicalY: y), b = try alpha(in: first, x: x, logicalY: y)
+                #expect(abs(a - b) < 0.02, "(\(x), \(y))")
+            }
+        }
+        // Eyes looking ahead: solid at the top of each eye, clear at each pupil.
+        let ahead = try rasterize(MenuBarIcon.peekImage(level: .mid, peek: 1, gaze: 0), scale: 2)
+        let eyeWidth = (16 - 1.6) / 2
+        let centers = [1 + eyeWidth / 2, 1 + eyeWidth + 1.6 + eyeWidth / 2]
+        for cx in centers {
+            #expect(try alpha(in: ahead, x: Int(cx * 2), logicalY: Int((9 + 4) * 2)) > 0.9)
+            #expect(try alpha(in: ahead, x: Int(cx * 2), logicalY: Int((9 - 0.9) * 2)) < 0.1)
+        }
+        // Looking right, the left side of each pupil's old place is eye again.
+        let right = try rasterize(MenuBarIcon.peekImage(level: .mid, peek: 1, gaze: 1), scale: 2)
+        for cx in centers {
+            #expect(try alpha(in: right, x: Int((cx - 1.4) * 2), logicalY: Int((9 - 0.9) * 2)) > 0.9)
+        }
+        // The gaze starts ahead and swings to each side.
+        #expect(abs(MenuBarIcon.gaze(at: 0)) < 1e-9)
+        #expect(MenuBarIcon.gaze(at: MenuBarIcon.gazePeriod / 4) > 0.99)
+        #expect(MenuBarIcon.gaze(at: MenuBarIcon.gazePeriod * 3 / 4) < -0.99)
     }
 
     private func rasterize(_ image: NSImage, scale: Int) throws -> NSBitmapImageRep {

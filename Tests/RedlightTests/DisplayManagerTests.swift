@@ -670,6 +670,29 @@ final class ImmediateFixLocationProvider: LocationProviding {
         #expect(quitStart.invert == lastRendered.invert)
     }
 
+    /// Grayscale alone, with colour and white point at 100%, is a filter too: quitting
+    /// fades it out with the same amount a tint would use rather than snapping it off.
+    @Test func terminationFadesOutAGrayscaleOnlyFilter() throws {
+        var uptime: TimeInterval = 17
+        let manager = makeManager(displayTransitionDuration: 0.7, transitionUptime: { uptime })
+        manager.saturation = 0.2
+        manager.saturationEnabled = true
+        manager.toggle(1)
+        manager.completeDisplayTransitions()
+        #expect(abs(Double(try #require(mock.saturationCalls.last).saturation) - 0.2) < 0.0001)
+
+        var completed = false
+        manager.beginTerminationFade { completed = true }
+        #expect(!completed)
+        uptime += 0.35
+        manager.tickTransitions()
+        #expect(abs(Double(try #require(mock.saturationCalls.last).saturation) - 0.6) < 0.0001)
+        #expect(!completed)
+        uptime += 0.35
+        manager.tickTransitions()
+        #expect(completed)
+    }
+
     @Test func terminationPersistsPendingBandMarkerEdit() {
         let defaults = freshDefaults()
         let manager = makeManager(defaults: defaults)
@@ -2423,6 +2446,36 @@ final class ImmediateFixLocationProvider: LocationProviding {
 
         #expect(loc.requestCount == 2)
         #expect(mock.applyCalls.count == 1)
+    }
+
+    /// Asleep in the evening, awake in the morning: nobody has seen the screen since it
+    /// slept, so the first frame is the morning's target, not a fade from last night's.
+    @Test func wakeAfterTheSunTurnedShowsTheNewTargetWithoutAFade() throws {
+        let iso = ISO8601DateFormatter()
+        var clock = iso.date(from: "2025-03-20T20:00:00Z")!
+        var uptime: TimeInterval = 10
+        let loc = FakeLocationProvider(); loc.coordinate = (0, 0)
+        let manager = makeManager(
+            location: loc, now: { clock }, transitionDuration: 2, transitionUptime: { uptime })
+        manager.toggle(1)
+        manager.adaptiveEnabled = true
+        uptime += 3
+        manager.tickTransitions()
+        let evening = try #require(mock.applyCalls.last)
+
+        clock = iso.date(from: "2025-03-21T06:30:00Z")!
+        mock.applyCalls.removeAll()
+        mock.restoreCalls.removeAll()
+        manager.handleWake()
+        let morning = manager.effectiveTarget
+        try #require(abs(morning.intensity - Double(evening.intensity)) > 0.01
+                     || abs(morning.whitepoint - Double(evening.whitepoint)) > 0.01)
+        #expect(!manager.commandIsFading)
+        // A neutral frame is a restore rather than a filter write.
+        let frame = mock.applyCalls.last.map { (Double($0.intensity), Double($0.whitepoint)) }
+            ?? (mock.restoreCalls.last == 1 ? (1, 1) : (.nan, .nan))
+        #expect(abs(frame.0 - morning.intensity) < 0.0001)
+        #expect(abs(frame.1 - morning.whitepoint) < 0.0001)
     }
 
     // MARK: - Preset fade with Adaptive off

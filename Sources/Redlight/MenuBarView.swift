@@ -315,7 +315,6 @@ private struct PopoverHeader: View {
                 Spacer(minLength: 0)
                 PauseControl(
                     pausedUntil: manager.pausedUntil, pauseLength: manager.pauseLength,
-                    isPeeking: manager.isPeeking,
                     isExpanded: choosingPauseLength && canChoosePauseLength,
                     focus: $pauseFocused,
                     toggle: { dispatch(.pause(manager.isPaused ? .off : .on)) },
@@ -1216,9 +1215,6 @@ private struct PauseControl: View {
     let pausedUntil: Date?
     /// How long the pause was set for: its countdown ticks on minutes counted from its start.
     let pauseLength: TimeInterval
-    /// While a peek is held (the Pause shortcut, or `redlight peek`) the pause glyph gives
-    /// way to a pair of eyes looking about. A pause outranks it: its play glyph stays.
-    var isPeeking: Bool = false
     let isExpanded: Bool
     let focus: AccessibilityFocusState<Bool>.Binding
     /// Pauses, or resumes when paused.
@@ -1247,7 +1243,9 @@ private struct PauseControl: View {
             // So the count is always there, and empty while nothing is paused.
             EmberButton(action: toggle) { state in
                 HStack(spacing: 0) {
-                    PauseGlyph(isPaused: isPaused, isPeeking: isPeeking && !isPaused, color: glyph)
+                    Image(systemName: isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(glyph)
                         .frame(width: 12)
                     PauseCountdown(until: pausedUntil, length: pauseLength) { tick = $0 }
                         .padding(.leading, isPaused ? 5 : 0)
@@ -1261,7 +1259,7 @@ private struct PauseControl: View {
             }
             .help(Self.help(until: pausedUntil, now: now))
             .accessibilityLabel(isPaused ? "Resume Redlight" : "Pause Redlight for 30 minutes")
-            .accessibilityValue(isPeeking && !isPaused ? "Peeking" : Self.spokenValue(until: pausedUntil, now: now))
+            .accessibilityValue(Self.spokenValue(until: pausedUntil, now: now))
             .accessibilityFocused(focus)
             if !isPaused {
                 EmberButton(action: toggleLengths) { state in
@@ -1293,84 +1291,6 @@ private struct PauseControl: View {
     static func spokenValue(until: Date?, now: Date?) -> String {
         guard let until, let now else { return "" }
         return DisplayManager.pauseCountdownAccessibilityText(until: until, now: now)
-    }
-}
-
-/// The pause button's glyph: pause, play while paused, or the peek's eyes. Both glyphs are
-/// always there and only fade, so the button's label never gains or loses a view (see
-/// `PauseControl`).
-private struct PauseGlyph: View {
-    let isPaused: Bool
-    let isPeeking: Bool
-    let color: Color
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.emberAnimationsEnabled) private var animates
-
-    var body: some View {
-        let still = reduceMotion || !animates
-        ZStack {
-            Image(systemName: isPaused ? "play.fill" : "pause.fill")
-                .font(.system(size: 10.5, weight: .bold))
-                .opacity(isPeeking ? 0 : 1)
-                .scaleEffect(isPeeking && !still ? 0.4 : 1)
-                .blur(radius: isPeeking && !still ? 1.5 : 0)
-            PeekEyes(isLooking: isPeeking && !still)
-                .opacity(isPeeking ? 1 : 0)
-                .scaleEffect(isPeeking || still ? 1 : 0.4)
-                .blur(radius: isPeeking || still ? 0 : 1.5)
-        }
-        .foregroundStyle(color)
-        .accessibilityHidden(true)
-        // Quick, with the least overshoot as the eyes open.
-        .animation(reduceMotion ? .easeOut(duration: 0.12) : animates ? .spring(duration: 0.22, bounce: 0.2) : nil,
-                   value: isPeeking)
-    }
-}
-
-/// Two eyes whose pupils glance from side to side and rest at each side. The pupils are
-/// cut out of the eyes, so the pill shows through them in either appearance.
-struct PeekEyes: View {
-    /// Whether the pupils move. Still, they look ahead.
-    let isLooking: Bool
-
-    static let size = CGSize(width: 13.5, height: 9)
-    /// Seconds for a glance left and back from the right.
-    static let period: TimeInterval = 1.8
-
-    /// The pupils' offset, -1 (left) to 1 (right), `t` seconds into a peek: from straight
-    /// ahead to the right, then across to the left and back, easing into a short rest at
-    /// each side.
-    static func gaze(at t: TimeInterval) -> Double {
-        let wave = sin(2 * .pi * t / period)
-        return tanh(2.4 * wave) / tanh(2.4)
-    }
-
-    @State private var start = Date()
-
-    var body: some View {
-        TimelineView(.animation(paused: !isLooking)) { context in
-            let gaze = isLooking ? Self.gaze(at: context.date.timeIntervalSince(start)) : 0
-            Canvas { ctx, size in
-                let gap: CGFloat = 1.5
-                let eyeWidth = (size.width - gap) / 2
-                let pupil: CGFloat = 3.4
-                let travel = (eyeWidth - pupil) / 2 - 0.6
-                ctx.drawLayer { layer in
-                    for index in 0..<2 {
-                        let eye = CGRect(x: CGFloat(index) * (eyeWidth + gap), y: 0, width: eyeWidth, height: size.height)
-                        layer.fill(Path(ellipseIn: eye), with: .foreground)
-                        layer.blendMode = .destinationOut
-                        let dot = CGRect(x: eye.midX - pupil / 2 + travel * gaze,
-                                         y: eye.midY - pupil / 2 + 0.6, width: pupil, height: pupil)
-                        layer.fill(Path(ellipseIn: dot), with: .color(.black))
-                        layer.blendMode = .normal
-                    }
-                }
-            }
-            .frame(width: Self.size.width, height: Self.size.height)
-        }
-        .onChange(of: isLooking) { _, looking in if looking { start = Date() } }
     }
 }
 

@@ -30,11 +30,11 @@ private struct EmberIsLeavingKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-    /// True for the controls of a pane that is sliding out (`EmberPager`). They take no
-    /// keyboard focus and do nothing, and they look exactly as they did: a control reads
-    /// this itself and keeps the keyboard off, instead of the pane being disabled, which
-    /// would fade the controls that fade when disabled and could not be told apart from
-    /// one that really is.
+    /// True for the controls of a pane that is sliding out or out of sight (`EmberPager`),
+    /// or in a pager inside such a pane. They take no keyboard focus and do nothing, and
+    /// they look exactly as they did: a control reads this itself and keeps the keyboard
+    /// off, instead of the pane being disabled, which would fade the controls that fade when
+    /// disabled and could not be told apart from one that really is.
     var emberIsLeaving: Bool {
         get { self[EmberIsLeavingKey.self] }
         set { self[EmberIsLeavingKey.self] = newValue }

@@ -8,13 +8,17 @@ import SwiftUI
 final class StatusItemController: NSObject, NSPopoverDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let iconLevel: () -> MenuBarIcon.Level
+    private let isPeeking: () -> Bool
     private let content: () -> AnyView
     private var popover: NSPopover?
     private var displayedLevel: MenuBarIcon.Level?
+    private let peek = PeekAnimation()
 
     init<Content: View>(iconLevel: @escaping () -> MenuBarIcon.Level,
+                        isPeeking: @escaping () -> Bool = { false },
                         @ViewBuilder content: @escaping () -> Content) {
         self.iconLevel = iconLevel
+        self.isPeeking = isPeeking
         self.content = { AnyView(content()) }
         super.init()
         if let button = statusItem.button {
@@ -31,14 +35,32 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
     /// Re-arm the observation on each change, but update the button only if the level changed.
     /// The level reads the live color temp, so this runs on every slider step; the guard keeps
     /// the button untouched until a step crosses into another level.
+    ///
+    /// While a peek is held the sun gives way to a pair of eyes looking about (`PeekAnimation`).
     private func trackIcon() {
-        let level = withObservationTracking { iconLevel() } onChange: { [weak self] in
+        let (level, peeking) = withObservationTracking { (iconLevel(), isPeeking()) } onChange: { [weak self] in
             Task { @MainActor in self?.trackIcon() }
+        }
+        if peeking != peek.target {
+            peek.set(peeking) { [weak self] frame in self?.showPeek(frame) }
         }
         guard level != displayedLevel else { return }
         displayedLevel = level
+        guard !peek.isRunning else { return }
         statusItem.button?.image = MenuBarIcon.image(for: level)
         statusItem.button?.setAccessibilityValue(level.accessibilityValue)
+    }
+
+    /// One frame of a peek, or nil once it is over and the sun is back.
+    private func showPeek(_ frame: PeekAnimation.Frame?) {
+        let level = displayedLevel ?? iconLevel()
+        guard let frame else {
+            statusItem.button?.image = MenuBarIcon.image(for: level)
+            statusItem.button?.setAccessibilityValue(level.accessibilityValue)
+            return
+        }
+        statusItem.button?.image = MenuBarIcon.peekImage(level: level, peek: frame.peek, gaze: frame.gaze)
+        statusItem.button?.setAccessibilityValue("Peeking")
     }
 
     @objc private func togglePopover(_ sender: NSStatusBarButton) {
@@ -430,6 +452,65 @@ final class PopoverScrollView: NSScrollView {
     }
 }
 
+/// The menu bar icon's peek: the sun swapping for the eyes over `MenuBarIcon.peekSwap`, then
+/// the pupils glancing about until the peek ends and the sun swaps back. Frames come from a
+/// timer that runs only while there is something moving. With Reduce Motion the swap is at
+/// once and the pupils look ahead.
+@MainActor final class PeekAnimation {
+    struct Frame {
+        var peek: Double
+        var gaze: Double
+    }
+
+    private(set) var target = false
+    private var amount = 0.0
+    private var gaze = 0.0
+    private var started = CACurrentMediaTime()
+    private var last = CACurrentMediaTime()
+    private var timer: Timer?
+    private var draw: (Frame?) -> Void = { _ in }
+
+    var isRunning: Bool { timer != nil || amount > 0 }
+
+    func set(_ peeking: Bool, draw: @escaping (Frame?) -> Void) {
+        target = peeking
+        self.draw = draw
+        if peeking, amount == 0 { started = CACurrentMediaTime() }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            timer?.invalidate()
+            timer = nil
+            amount = peeking ? 1 : 0
+            gaze = 0
+            draw(peeking ? Frame(peek: 1, gaze: 0) : nil)
+            return
+        }
+        guard timer == nil else { return }
+        last = CACurrentMediaTime()
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+        tick()
+    }
+
+    private func tick() {
+        let now = CACurrentMediaTime()
+        let step = (now - last) / MenuBarIcon.peekSwap
+        last = now
+        amount = target ? min(1, amount + step) : max(0, amount - step)
+        // The pupils keep looking as the eyes go, and start ahead as they come.
+        if target { gaze = MenuBarIcon.gaze(at: now - started) }
+        guard amount > 0 else {
+            timer?.invalidate()
+            timer = nil
+            draw(nil)
+            return
+        }
+        draw(Frame(peek: amount, gaze: gaze))
+    }
+}
+
 /// What a display link calls for a `PopoverSizer`, without keeping it.
 @MainActor private final class SizerLinkTarget: NSObject {
     private weak var sizer: PopoverSizer?
@@ -615,6 +696,10 @@ extension EnvironmentValues {
         overlay?.removeFromSuperview()
         overlay = nil
         sizer.release()
+        // The pane that went out of sight has its platform views (a time field) moved by
+        // SwiftUI as the slide ends, which cuts the window's key view loop where they were.
+        // It is made again from the views as they are then (see `EmberPager`).
+        if let window = scroll?.window { MainRunLoop.perform { window.recalculateKeyViewLoop() } }
     }
 
     /// The content as it is drawn now.

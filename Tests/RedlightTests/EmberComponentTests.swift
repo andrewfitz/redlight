@@ -680,6 +680,164 @@ import Testing
     }
 }
 
+// MARK: - Pager
+
+/// What the controls of a pager's panes are told about the keyboard, with one pager inside a
+/// pane of another, as Auto and Manual are inside the popover's controls page. Hosted in a
+/// window that is never ordered in, with no slide host: every change is swapped in place.
+@MainActor @Suite struct EmberPagerTests {
+    @Observable final class Selection {
+        var page = 0
+        var mode = 0
+    }
+
+    /// The latest `emberIsLeaving` each probe was given, by name.
+    final class Seen {
+        var leaving: [String: Bool] = [:]
+    }
+
+    private struct Probe: View {
+        let name: String
+        let seen: Seen
+        @Environment(\.emberIsLeaving) private var isLeaving
+
+        var body: some View {
+            Color.clear
+                .frame(height: 10)
+                .onChange(of: isLeaving, initial: true) { _, leaving in seen.leaving[name] = leaving }
+        }
+    }
+
+    /// Page 0 holds a pager of its own, of modes 0 and 1; page 1 is a plain pane.
+    private struct Nested: View {
+        let selection: Selection
+        let seen: Seen
+
+        var body: some View {
+            EmberPager(ids: [0, 1], selection: selection.page) { page in
+                if page == 0 {
+                    EmberPager(ids: [0, 1], selection: selection.mode) { mode in
+                        Probe(name: "mode \(mode)", seen: seen)
+                    }
+                } else {
+                    Probe(name: "page 1", seen: seen)
+                }
+            }
+        }
+    }
+
+    private func settle(_ host: NSView) async {
+        for _ in 0..<4 {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            host.layoutSubtreeIfNeeded()
+        }
+    }
+
+    @Test func aPaneOfAPagerInsideAPageOutOfPlayTakesNoKeyboardEvenWhenItsOwnPagerShowsIt() async throws {
+        _ = NSApplication.shared
+        let selection = Selection(), seen = Seen()
+        let host = NSHostingView(rootView: Nested(selection: selection, seen: seen))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: EmberMetrics.width, height: 300),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        await settle(host)
+        // The page in play, and the mode in play on it: both take the keyboard.
+        #expect(seen.leaving["mode 0"] == false)
+
+        // Another page: the mode its pager still shows is out of play with its page.
+        selection.page = 1
+        await settle(host)
+        #expect(seen.leaving["page 1"] == false)
+        #expect(seen.leaving["mode 0"] == true, "the shown mode of a page out of play takes the keyboard")
+
+        // A mode change while its page is out of play: the new mode is out of play as well.
+        selection.mode = 1
+        await settle(host)
+        #expect(seen.leaving["mode 1"] == true, "a mode chosen on a page out of play takes the keyboard")
+        #expect(seen.leaving["mode 0"] == true)
+
+        // Back to the page: its mode is in play again, and only that one.
+        selection.page = 0
+        await settle(host)
+        #expect(seen.leaving["mode 1"] == false, "the mode in play on the page back in play takes no keyboard")
+        #expect(seen.leaving["mode 0"] == true)
+        #expect(seen.leaving["page 1"] == true)
+    }
+}
+
+// MARK: - Per-app rule menu
+
+/// An app's rule menu in a pane out of play looks exactly as it did and is no longer a menu:
+/// nothing there for Tab, a click or Space to open. Hosted in a window that is never ordered
+/// in, and never pressed: a real menu would open on the user's screen.
+@MainActor @Suite struct AppRuleMenuTests {
+    private struct Rendered {
+        let raster: Raster
+        /// The views SwiftUI hosts under the menu, by class name.
+        let views: [String]
+    }
+
+    private func render(isLeaving: Bool, isEnabled: Bool, isDark: Bool) async throws -> Rendered {
+        _ = NSApplication.shared
+        let appearance = try #require(NSAppearance(named: isDark ? .darkAqua : .aqua))
+        let host = NSHostingView(rootView: AppRuleMenu(name: "Safari", selection: .hold) { _ in }
+            .environment(\.emberIsLeaving, isLeaving)
+            .disabled(!isEnabled)
+            .padding(10)
+            .environment(\.colorScheme, isDark ? .dark : .light)
+            .environment(\.controlActiveState, .key))
+        host.appearance = appearance
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 200, height: 60),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = appearance
+        window.contentView = host
+        defer { window.close() }
+        for _ in 0..<4 {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+            host.layoutSubtreeIfNeeded()
+        }
+        let size = host.fittingSize
+        host.frame = CGRect(origin: .zero, size: size)
+        host.layoutSubtreeIfNeeded()
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32))
+        bitmap.size = size
+        appearance.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: bitmap) }
+        func walk(_ view: NSView) -> [NSView] { view.subviews + view.subviews.flatMap(walk) }
+        return Rendered(raster: try Raster(bitmap), views: walk(host).map { String(describing: type(of: $0)) })
+    }
+
+    @Test(arguments: [false, true])
+    func outOfPlayItLooksTheSameAndIsNoLongerAMenu(isDark: Bool) async throws {
+        let inPlay = try await render(isLeaving: false, isEnabled: true, isDark: isDark)
+        let leaving = try await render(isLeaving: true, isEnabled: true, isDark: isDark)
+        let disabledInPlay = try await render(isLeaving: false, isEnabled: false, isDark: isDark)
+        let disabledLeaving = try await render(isLeaving: true, isEnabled: false, isDark: isDark)
+
+        // The render can tell a faded menu from one that is not: a disabled popover fades it.
+        #expect(disabledInPlay.raster.difference(from: inPlay.raster, tolerance: 0) > 0.1)
+        #expect(leaving.raster.difference(from: inPlay.raster, tolerance: 0) == 0, "leaving changed the menu's look")
+        #expect(disabledLeaving.raster.difference(from: disabledInPlay.raster, tolerance: 0) == 0,
+                "leaving changed the menu's look in a disabled popover")
+
+        // In play SwiftUI hosts the menu's control in a view of its own, where it draws the
+        // keyboard's focus ring, disabled or not. Out of play there is no control at all.
+        #expect(inPlay.views.contains { $0.contains("FocusRing") }, "no control in play: \(inPlay.views)")
+        #expect(disabledInPlay.views.contains { $0.contains("FocusRing") })
+        #expect(leaving.views.isEmpty, "out of play: \(leaving.views)")
+        #expect(disabledLeaving.views.isEmpty)
+    }
+}
+
 // MARK: - Control sheet
 
 /// A sheet of the controls in the states the popover snapshots cannot reach: keyboard focus,

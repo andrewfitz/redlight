@@ -131,10 +131,6 @@ struct PopoverState {
         PopoverState("no-displays", displays: []),
         PopoverState("display-off-inverted", off: [1], inverted: [2]) { $0.manager.applyPreset(3) },
         PopoverState("color-zero") { $0.manager.applyPreset(4) },
-        PopoverState("peeking") {
-            $0.manager.applyPreset(3)
-            $0.manager.setPeeking(true)
-        },
         PopoverState("saturation-on") {
             $0.manager.applyPreset(3)
             $0.manager.saturation = 0.35

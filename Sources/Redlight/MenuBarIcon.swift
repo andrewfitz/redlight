@@ -133,6 +133,66 @@ enum MenuBarIcon {
         return image
     }
 
+    // MARK: - Peek
+
+    /// Seconds for one glance: right, across to the left, and back.
+    static let gazePeriod: TimeInterval = 1.8
+    /// Seconds for the sun and the eyes to swap places, each way.
+    static let peekSwap: TimeInterval = 0.2
+
+    /// Where the pupils look `t` seconds into a peek, -1 (left) to 1 (right): from straight
+    /// ahead to the right, across to the left and back, easing into a short rest at each side.
+    static func gaze(at t: TimeInterval) -> Double {
+        let wave = sin(2 * .pi * t / gazePeriod)
+        return tanh(2.4 * wave) / tanh(2.4)
+    }
+
+    /// One frame of a peek: the level's sun shrinking away as the eyes grow in, `peek` going
+    /// from 0 (the sun) to 1 (the eyes), with the pupils at `gaze`. A template like the rest.
+    static func peekImage(level: Level, peek: Double, gaze: Double) -> NSImage {
+        let shown = peek * peek * (3 - 2 * peek)
+        let image = NSImage(size: size, flipped: false) { _ in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            if shown < 1 { layer(ctx, alpha: 1 - shown, scale: 1 - 0.4 * shown) { draw(level, in: ctx) } }
+            if shown > 0 { layer(ctx, alpha: shown, scale: 0.6 + 0.4 * shown) { drawEyes(gaze: gaze, in: ctx) } }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    /// Draws `body` into its own layer, faded and scaled about the centre.
+    private static func layer(_ ctx: CGContext, alpha: Double, scale: Double, _ body: () -> Void) {
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.setAlpha(alpha)
+        ctx.translateBy(x: center.x, y: center.y)
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.translateBy(x: -center.x, y: -center.y)
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        body()
+        ctx.endTransparencyLayer()
+    }
+
+    /// Two upright eyes with their pupils cut out, so the menu bar shows through them.
+    static func drawEyes(gaze: Double, in ctx: CGContext) {
+        let gap: CGFloat = 1.6, width: CGFloat = 16, height: CGFloat = 11.5
+        let eyeWidth = (width - gap) / 2
+        let pupil: CGFloat = 3.8
+        let travel = (eyeWidth - pupil) / 2 - 0.6
+        let left = center.x - width / 2, bottom = center.y - height / 2
+        ctx.setFillColor(NSColor.black.cgColor)
+        for index in 0..<2 {
+            let eye = CGRect(x: left + CGFloat(index) * (eyeWidth + gap), y: bottom, width: eyeWidth, height: height)
+            ctx.fillEllipse(in: eye)
+            ctx.saveGState()
+            ctx.setBlendMode(.clear)
+            ctx.fillEllipse(in: CGRect(x: eye.midX - pupil / 2 + travel * CGFloat(gaze),
+                                       y: eye.midY - pupil / 2 - 0.9, width: pupil, height: pupil))
+            ctx.restoreGState()
+        }
+    }
+
     private static func draw(_ level: Level, in ctx: CGContext) {
         // Fill the bands around the slits rather than erasing, so the image is clear
         // wherever nothing is drawn.

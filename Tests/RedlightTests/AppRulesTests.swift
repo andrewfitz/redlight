@@ -759,6 +759,137 @@ private func close(_ a: Double, _ b: Double, _ tolerance: Double = 1e-5) -> Bool
         #expect(close(rig.frame(manager).intensity, max(0, model - 0.2)))
     }
 
+    /// Into an app that pauses, the Hold's frame stays on screen while the tint fades out.
+    /// Auto off then keeps the model's own target, as under the Hold itself: the frame is
+    /// the other app's, and neither shown nor saved as Manual once the tint is gone.
+    @Test func autoOffWhileAPauseRuleFadesOutAHoldKeepsTheModelsOwnTarget() throws {
+        let defaults = rig.defaults()
+        defaults.set(true, forKey: "redlight.adaptiveEnabled")
+        rig.location.coordinate = (41.88, -87.63)
+        let manager = rig.manager(defaults: defaults, displayFade: 0.7, adaptiveFade: 2)
+        manager.setEnabled(true, for: 1)
+        manager.completeDisplayTransitions()
+        let color = manager.colorPercent, whitepoint = manager.whitepointPercent
+        let hold = AppRule.hold(color: 20, whitepoint: 30)
+        try #require(color != 20 && whitepoint != 30, "the Hold must differ from the model")
+        manager.setActiveApp(.photoshop(hold))
+        manager.setActiveApp(.preview(.pause))
+        rig.clock.uptime += 0.2
+        manager.tickTransitions()
+        try #require(manager.commandIsFading, "the tint is still fading out")
+
+        manager.adaptiveEnabled = false
+        #expect(manager.colorPercent == color && manager.whitepointPercent == whitepoint)
+        #expect(defaults.object(forKey: "redlight.colorPercent") as? Int == color)
+        #expect(defaults.object(forKey: "redlight.whitepointPercent") as? Int == whitepoint)
+
+        // Leaving once the tint is gone shows Manual's own frame, with nothing of the Hold.
+        rig.clock.uptime += 1
+        manager.tickTransitions()
+        #expect(!rig.tinted(manager))
+        rig.mock.applyCalls.removeAll()
+        manager.setActiveApp(nil)
+        rig.clock.uptime += 1
+        manager.tickTransitions()
+        for frame in rig.mock.applyCalls.filter({ $0.displayID == 1 }) {
+            #expect(Double(frame.intensity) >= SliderPercent.unit(color) - 1e-6)
+        }
+        #expect(close(rig.frame(manager).intensity, SliderPercent.unit(color)))
+    }
+
+    /// A fade that starts while the Hold's frame is kept on screen is the model's, behind
+    /// that frame. It used to start from the frame, so Auto on carried the Hold's values on
+    /// underneath, and Auto off after the tint was gone saved part of them as Manual.
+    @Test func autoOnAndOffAgainWhileAPauseRuleFadesOutAHoldTakesNothingOfTheHold() throws {
+        let defaults = rig.defaults()
+        defaults.set(true, forKey: "redlight.adaptiveEnabled")
+        rig.location.coordinate = (41.88, -87.63)
+        let manager = rig.manager(defaults: defaults, displayFade: 0.7, adaptiveFade: 2)
+        manager.setEnabled(true, for: 1)
+        manager.completeDisplayTransitions()
+        let color = manager.colorPercent, whitepoint = manager.whitepointPercent
+        try #require(color != 20 && whitepoint != 30, "the Hold must differ from the model")
+        manager.setActiveApp(.photoshop(.hold(color: 20, whitepoint: 30)))
+        manager.setActiveApp(.preview(.pause))
+        rig.clock.uptime += 0.2
+        manager.tickTransitions()
+        try #require(manager.commandIsFading, "the tint is still fading out")
+
+        manager.adaptiveEnabled = false
+        manager.adaptiveEnabled = true
+        // The tint is gone; Auto's own two-second fade, had it started from the Hold, is not.
+        rig.clock.uptime += 0.6
+        manager.tickTransitions()
+        try #require(!rig.tinted(manager))
+        manager.adaptiveEnabled = false
+        #expect(manager.colorPercent == color && manager.whitepointPercent == whitepoint)
+        #expect(defaults.object(forKey: "redlight.colorPercent") as? Int == color)
+        #expect(defaults.object(forKey: "redlight.whitepointPercent") as? Int == whitepoint)
+    }
+
+    /// The same for a preset picked during the fade: leaving the paused app while the
+    /// preset's own fade would still be running shows nothing of the Hold.
+    @Test func aPresetPickedWhileAPauseRuleFadesOutAHoldFadesFromTheModelNotTheHold() throws {
+        let defaults = rig.defaults()
+        let manager = rig.manager(defaults: defaults, displayFade: 0.7, adaptiveFade: 2)
+        manager.setEnabled(true, for: 1)
+        manager.completeDisplayTransitions()
+        manager.intensity = 0.8
+        let preset = manager.presets[1]
+        try #require(preset.intensity > 0.3 && preset.intensity != 0.8)
+        manager.setActiveApp(.photoshop(.hold(color: 20, whitepoint: 30)))
+        manager.setActiveApp(.preview(.pause))
+        rig.clock.uptime += 0.2
+        manager.tickTransitions()
+        try #require(manager.commandIsFading, "the tint is still fading out")
+
+        manager.applyPreset(1)
+        rig.clock.uptime += 0.6
+        manager.tickTransitions()
+        try #require(!rig.tinted(manager))
+        rig.mock.applyCalls.removeAll()
+        manager.setActiveApp(nil)
+        let floor = min(0.8, preset.intensity)
+        for _ in 0..<12 {
+            rig.clock.uptime += 0.1
+            manager.tickTransitions()
+        }
+        let frames = rig.mock.applyCalls.filter { $0.displayID == 1 }
+        #expect(!frames.isEmpty)
+        for frame in frames { #expect(Double(frame.intensity) >= floor - 1e-6) }
+    }
+
+    /// Auto's flags hold a Shift only in Auto, and a Fixed channel takes none there, so the
+    /// two modes show different frames under one. Turning Auto off or on fades from the
+    /// frame on screen to the other mode's rather than jumping to it.
+    @Test(arguments: [true, false], [false, true])
+    func turningAutoOnOrOffUnderAShiftFadesFromTheFrameOnScreen(autoBefore: Bool, fixed: Bool) throws {
+        let defaults = rig.defaults()
+        defaults.set(autoBefore, forKey: "redlight.adaptiveEnabled")
+        defaults.set(false, forKey: "redlight.learningEnabled")
+        defaults.set(0.6, forKey: "redlight.adaptiveMin")
+        defaults.set(fixed ? 0.6 : 1, forKey: "redlight.adaptiveMax")
+        rig.location.coordinate = (41.88, -87.63)
+        let manager = rig.manager(defaults: defaults, adaptiveFade: 2)
+        manager.setEnabled(true, for: 1)
+        // Manual's value, or Auto's target nudged inside its flags. A Fixed channel in Auto
+        // stays at its pin.
+        if !(autoBefore && fixed) { manager.intensity = 0.7 }
+        manager.setActiveApp(.photoshop(.shift(color: -20, whitepoint: 0)))
+        let before = rig.frame(manager).intensity
+        try #require(close(before, autoBefore ? 0.6 : 0.5))
+
+        rig.mock.applyCalls.removeAll()
+        manager.adaptiveEnabled = !autoBefore
+        let after = manager.effectiveTarget.intensity
+        try #require(!close(before, after), "the two modes show different frames")
+        #expect(close(rig.lastFrame().intensity, before), "no jump")
+        #expect(manager.commandIsFading)
+        rig.clock.uptime += 3
+        manager.tickTransitions()
+        #expect(close(rig.frame(manager).intensity, after))
+    }
+
     @Test func launchingWithAHoldInFrontShowsTheHoldFirst() throws {
         let defaults = rig.defaults()
         defaults.set(0.4, forKey: "redlight.intensity")

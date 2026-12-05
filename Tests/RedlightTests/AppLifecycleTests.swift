@@ -67,6 +67,58 @@ import Testing
         #expect(finishes == 1)
     }
 
+    @Test @MainActor func aFreeUpdaterChecksAtOnce() {
+        var checks = 0
+        let pending = PendingUpdateCheck(canCheck: { true }, check: { checks += 1 },
+                                         nextTurn: { _ in Issue.record("A free updater needs no later turn") })
+        pending.request()
+        #expect(checks == 1 && !pending.hasPendingCheck)
+    }
+
+    /// Sparkle ignores a check asked for during one of its own sessions; the request is held
+    /// and made once, a turn after Sparkle says it can check, and only if it still can.
+    @Test @MainActor func aCheckAskedForWhileTheUpdaterIsBusyIsMadeOnceItIsFree() {
+        // A box: the closure that reads it is the main actor's, and so sendable.
+        @MainActor final class Sparkle { var canCheck = false }
+        let sparkle = Sparkle()
+        var checks = 0
+        var turns: [@MainActor @Sendable () -> Void] = []
+        let pending = PendingUpdateCheck(canCheck: { sparkle.canCheck }, check: { checks += 1 },
+                                         nextTurn: { turns.append($0) })
+        func runTurns() {
+            let due = turns
+            turns.removeAll()
+            for turn in due { turn() }
+        }
+
+        pending.request()
+        pending.request()                       // asked twice, still one check
+        #expect(checks == 0 && pending.hasPendingCheck)
+
+        // Sparkle says it can check, but before the turn is over it is busy again.
+        sparkle.canCheck = true
+        pending.availabilityChanged()
+        #expect(checks == 0, "never in the same turn Sparkle raises it")
+        sparkle.canCheck = false
+        pending.availabilityChanged()
+        runTurns()
+        #expect(checks == 0 && pending.hasPendingCheck)
+
+        sparkle.canCheck = true
+        pending.availabilityChanged()
+        pending.availabilityChanged()           // a repeated notice is the same chance
+        runTurns()
+        #expect(checks == 1 && !pending.hasPendingCheck)
+
+        // Nothing held, nothing made the next time it frees up.
+        sparkle.canCheck = false
+        pending.availabilityChanged()
+        sparkle.canCheck = true
+        pending.availabilityChanged()
+        runTurns()
+        #expect(checks == 1)
+    }
+
     @Test @MainActor func terminationCoordinatorDefersOnceAndRepliesOnce() {
         let coordinator = TerminationCoordinator()
         var prepareCount = 0

@@ -297,6 +297,191 @@ import Testing
         #expect(defaults.integer(forKey: "redlight.location.zoneOffset") == 0)
     }
 
+    private func fix(_ latitude: Double, _ longitude: Double, age: TimeInterval = 0) -> CLLocation {
+        CLLocation(coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
+                   altitude: 0, horizontalAccuracy: 1_000, verticalAccuracy: -1,
+                   timestamp: Date(timeIntervalSinceNow: -age))
+    }
+
+    @Test func anOldCachedFixFromBeforeAZoneMoveDoesNotReplaceTheNewZonesCity() throws {
+        let chicago = TimeZone(identifier: "America/Chicago")!
+        let london = TimeZone(identifier: "Europe/London")!
+        let manager = TestManager()
+        manager.status = .authorizedAlways
+        let defaults = freshDefaults()
+        defaults.set(41.88, forKey: "redlight.location.lat")
+        defaults.set(-87.63, forKey: "redlight.location.lon")
+        defaults.set(-6 * 3_600, forKey: "redlight.location.zoneOffset")
+        let provider = LocationProvider(defaults: defaults, timeZone: chicago, manager: manager)
+
+        // Landed in London. Core Location still holds the fix from Chicago, hours old.
+        provider.systemTimeZoneChanged(to: london)
+        manager.cachedLocation = fix(41.88, -87.63, age: 3 * 3_600)
+        provider.requestWhenInUse()
+        #expect(provider.isApproximate)
+        #expect(abs(try #require(provider.coordinate).latitude - 51.51) < 0.1)
+        #expect(manager.locationRequests == 1)
+        // A one-shot that hands back the same stale fix is no better.
+        provider.locationManager(manager, didUpdateLocations: [fix(41.88, -87.63, age: 3 * 3_600)])
+        #expect(provider.isApproximate)
+        #expect(defaults.integer(forKey: "redlight.location.zoneOffset") == -6 * 3_600)
+
+        // The same holds when the app was not running for the flight.
+        let relaunched = LocationProvider(defaults: defaults, timeZone: london, manager: manager)
+        relaunched.requestWhenInUse()
+        #expect(relaunched.isApproximate)
+
+        // Home again, following the Chicago fix: a cached fix from before the flight back
+        // was taken somewhere else, so it is not taken as this zone's either.
+        provider.systemTimeZoneChanged(to: chicago)
+        #expect(!provider.isApproximate)
+        manager.cachedLocation = fix(51.5, -0.12, age: 3 * 3_600)
+        provider.requestWhenInUse()
+        #expect(provider.coordinate?.latitude == 41.88)
+        #expect(defaults.double(forKey: "redlight.location.lat") == 41.88)
+    }
+
+    @Test func anOldCachedFixInAnUnchangedZoneIsUsedWhileTheFreshRequestRuns() {
+        let manager = TestManager()
+        manager.status = .authorizedAlways
+        let defaults = freshDefaults()
+        defaults.set(41.88, forKey: "redlight.location.lat")
+        defaults.set(-87.63, forKey: "redlight.location.lon")
+        defaults.set(-6 * 3_600, forKey: "redlight.location.zoneOffset")
+        let provider = LocationProvider(defaults: defaults, timeZone: TimeZone(identifier: "America/Chicago")!,
+                                        manager: manager)
+        manager.cachedLocation = fix(42.05, -87.68, age: 3_600)
+        provider.requestWhenInUse()
+        #expect(provider.coordinate?.latitude == 42.05)
+        #expect(!provider.isApproximate)
+        #expect(manager.locationRequests == 1)
+        #expect(provider.wantsFix)
+    }
+
+    /// No saved fix and no zone change seen: nothing says the Mac has moved, and a desktop
+    /// without Wi-Fi may never get a newer fix than the one the system remembers.
+    @Test func anOldCachedFixIsUsedWhereNoFixWasEverSaved() {
+        let manager = TestManager()
+        manager.status = .authorizedAlways
+        let provider = LocationProvider(defaults: freshDefaults(), timeZone: TimeZone(identifier: "America/Chicago")!,
+                                        manager: manager)
+        #expect(provider.isApproximate)
+        manager.cachedLocation = fix(42.05, -87.68, age: 3_600)
+        provider.requestWhenInUse()
+        #expect(provider.coordinate?.latitude == 42.05)
+        #expect(!provider.isApproximate)
+        #expect(manager.locationRequests == 1)
+    }
+
+    @Test func aFixThatArrivesJustBeforeTheZoneChangeNoticeIsKeptInTheNewZone() throws {
+        let chicago = TimeZone(identifier: "America/Chicago")!
+        let london = TimeZone(identifier: "Europe/London")!
+        let manager = TestManager()
+        manager.status = .authorizedAlways
+        let defaults = freshDefaults()
+        let provider = LocationProvider(defaults: defaults, timeZone: chicago, manager: manager)
+        provider.requestWhenInUse()
+        provider.locationManager(manager, didUpdateLocations: [fix(41.88, -87.63)])
+
+        // The lid opens in Edinburgh. The wake request answers before the zone notice does.
+        provider.requestWhenInUse()
+        provider.locationManager(manager, didUpdateLocations: [fix(55.95, -3.19)])
+        #expect(provider.coordinate?.latitude == 55.95)
+        var changes = 0
+        provider.onChange = { changes += 1 }
+        provider.systemTimeZoneChanged(to: london)
+        #expect(!provider.isApproximate)
+        #expect(provider.coordinate?.latitude == 55.95)
+        #expect(changes == 0)
+        #expect(defaults.integer(forKey: "redlight.location.zoneOffset") == 0)
+        // It is London's fix from now on, after a relaunch too.
+        let relaunched = LocationProvider(defaults: defaults, timeZone: london, manager: manager)
+        #expect(!relaunched.isApproximate && relaunched.coordinate?.latitude == 55.95)
+        provider.systemTimeZoneChanged(to: chicago)
+        #expect(provider.isApproximate)
+    }
+
+    @Test func onlyAFixTakenMinutesBeforeTheZoneChangeMovesWithIt() {
+        let chicago = TimeZone(identifier: "America/Chicago")!
+        let london = TimeZone(identifier: "Europe/London")!
+        func followingEdinburgh(confirmedJustNow: Bool) -> LocationProvider {
+            let manager = TestManager()
+            manager.status = .authorizedAlways
+            let provider = LocationProvider(defaults: freshDefaults(), timeZone: chicago, manager: manager)
+            provider.requestWhenInUse()
+            provider.locationManager(manager, didUpdateLocations: [fix(41.88, -87.63)])
+            provider.requestWhenInUse()
+            provider.locationManager(manager, didUpdateLocations: [fix(55.95, -3.19, age: 20 * 60)])
+            if confirmedJustNow {
+                provider.requestWhenInUse()
+                provider.locationManager(manager, didUpdateLocations: [fix(55.95, -3.19)])
+            }
+            #expect(provider.coordinate?.latitude == 55.95)
+            return provider
+        }
+        // Twenty minutes is long enough to have left the place: the zone's city wins.
+        let stale = followingEdinburgh(confirmedJustNow: false)
+        stale.systemTimeZoneChanged(to: london)
+        #expect(stale.isApproximate)
+        // The same place again just now counts as a fix taken just now.
+        let confirmed = followingEdinburgh(confirmedJustNow: true)
+        confirmed.systemTimeZoneChanged(to: london)
+        #expect(!confirmed.isApproximate && confirmed.coordinate?.latitude == 55.95)
+    }
+
+    @Test func grantingLocationAfterDenyingItFetchesAFixRightAway() {
+        let manager = TestManager()
+        let provider = LocationProvider(defaults: freshDefaults(), manager: manager)
+        // Denied at the prompt, then allowed in System Settings.
+        provider.requestWhenInUse()
+        manager.status = .denied
+        provider.locationManagerDidChangeAuthorization(manager)
+        #expect(!provider.wantsFix)
+        manager.status = .authorizedAlways
+        provider.locationManagerDidChangeAuthorization(manager)
+        #expect(manager.locationRequests == 1)
+        #expect(provider.wantsFix)
+
+        // Turned off and on again while a fix was on its way, the denial reported as an error.
+        provider.locationManager(manager, didFailWithError: CLError(.denied))
+        manager.status = .denied
+        provider.locationManagerDidChangeAuthorization(manager)
+        manager.status = .authorizedAlways
+        provider.locationManagerDidChangeAuthorization(manager)
+        #expect(manager.locationRequests == 2)
+
+        // Turned off and on again between the owner's hourly requests, nothing in flight.
+        provider.locationManager(manager, didUpdateLocations: [fix(30, 40)])
+        #expect(!provider.wantsFix)
+        manager.status = .denied
+        provider.locationManagerDidChangeAuthorization(manager)
+        manager.status = .authorizedAlways
+        provider.locationManagerDidChangeAuthorization(manager)
+        #expect(manager.locationRequests == 3)
+    }
+
+    @Test func grantingLocationWhenNoFixIsWantedRequestsNothing() {
+        // Never asked (Adaptive off), Adaptive turned off after the denial, and a manual
+        // coordinate set after the denial.
+        let cases: [(@MainActor (LocationProvider) -> Void)?] = [
+            nil, { $0.cancelRequest() }, { $0.setManualCoordinate((latitude: 10, longitude: 20)) },
+        ]
+        for afterDenial in cases {
+            let manager = TestManager()
+            manager.status = .authorizedAlways
+            let provider = LocationProvider(defaults: freshDefaults(), manager: manager)
+            if afterDenial != nil { provider.requestWhenInUse() }
+            let asked = manager.locationRequests
+            manager.status = .denied
+            provider.locationManagerDidChangeAuthorization(manager)
+            afterDenial?(provider)
+            manager.status = .authorizedAlways
+            provider.locationManagerDidChangeAuthorization(manager)
+            #expect(manager.locationRequests == asked)
+            #expect(!provider.wantsFix)
+        }
+    }
+
     @Test func aManualCoordinateIsNotMovedByAZoneChange() {
         let provider = LocationProvider(defaults: freshDefaults(), timeZone: TimeZone(identifier: "America/Chicago")!)
         provider.setManualCoordinate((latitude: 10, longitude: 20))

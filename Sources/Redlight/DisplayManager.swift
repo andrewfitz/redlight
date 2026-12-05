@@ -277,9 +277,17 @@ final class DisplayManager {
     // MARK: - Adaptive
 
     var adaptiveEnabled: Bool = false {
+        willSet {
+            // Read the frame on screen while the old mode still shapes it: an app's Shift is
+            // held to Auto's flags, and a Fixed channel takes none, only in Auto, so after
+            // the switch the same rule would give another frame and the fade would jump.
+            toggleStartFrame = isInitialized && !internalUpdate && newValue != adaptiveEnabled
+                ? fadeStartOutput() : nil
+        }
         didSet {
             guard isInitialized, !internalUpdate, adaptiveEnabled != oldValue else { return }
-            let rendered = currentRenderedOutput()
+            let rendered = toggleStartFrame ?? fadeStartOutput()
+            toggleStartFrame = nil
             cancelOutputTransition()
             if adaptiveEnabled {
                 activePresetIndex = nil
@@ -295,16 +303,23 @@ final class DisplayManager {
             } else {
                 animateNextAdaptiveTarget = false
                 stopAdaptiveTracking()
-                if activeAppRule != nil {
-                    // A Hold or Shift is shaping the frame on screen, which is not the model's
-                    // to keep: the model stays on its own target, and the screen eases to the
-                    // rule over Manual, whose limits differ from Auto's.
+                if activeAppRule != nil || heldOutput != nil {
+                    // A Hold or Shift is shaping the frame on screen, or held it there while
+                    // an app's Pause fades the tint out. Neither is the model's to keep: the
+                    // model stays on its own target, and the screen eases to the rule over
+                    // Manual, whose limits differ from Auto's.
                     setInternal {
                         intensity = SliderPercent.unit(colorPercent)
                         whitepoint = WhitepointScale.output(percent: Double(whitepointPercent))
                         activePresetIndex = nil
                     }
-                    startOutputTransition(from: rendered, to: effectiveTarget)
+                    if heldOutput == nil {
+                        startOutputTransition(from: rendered, to: effectiveTarget)
+                    } else {
+                        // The held frame stays until the tint is gone. A fade from it behind
+                        // the hidden tint would show the other app's frame on the way back.
+                        applyToActiveDisplays()
+                    }
                 } else {
                     // Hold the visible frame at the nearest manual slider stops,
                     // including when Auto was partway through a fade.
@@ -657,7 +672,7 @@ final class DisplayManager {
         let hadPendingAdjustment = pendingAdaptiveIntensity != nil
             || pendingAdaptiveWhitepoint != nil
         guard let target = resolveAdaptiveTarget() else { return }
-        let rendered = explicitStart ?? currentRenderedOutput()
+        let rendered = explicitStart ?? fadeStartOutput()
         // @Observable fires on every write, equal or not. On the 5 s tick the target
         // usually hasn't moved; skip the write so the open popover doesn't re-render.
         setInternal {
@@ -715,8 +730,8 @@ final class DisplayManager {
         let minElev = solar.minElevation
         let maxElev = solar.maxElevation
         // Morning and evening curves differ above the horizon. They meet at solar noon and
-        // midnight everywhere but within a few degrees of the poles; fade across the switch
-        // so that what is left of a step there is never a jump.
+        // midnight; fade across the switch all the same, so that a step there, should the
+        // two ever differ, is never a jump.
         if let lastAdaptiveRising, lastAdaptiveRising != rising { animateNextAdaptiveTarget = true }
         lastAdaptiveRising = rising
         let banded = adaptiveCurve(
@@ -1003,10 +1018,16 @@ final class DisplayManager {
     /// level's fade is over: the tint fades out as it was rather than through the output
     /// behind it.
     @ObservationIgnored private var heldOutput: OutputPair?
-    // Observed so the popover's pause button can show the peek; it changes only as a peek
-    // starts or ends.
+    /// The frame on screen as Auto turns on or off, read before the switch (see
+    /// `adaptiveEnabled`).
+    @ObservationIgnored private var toggleStartFrame: OutputPair?
+    // Observed so the menu bar icon can show the peek; it changes only as a peek starts or
+    // ends.
     private var peekSources: Set<PeekSource> = []
     var isPeeking: Bool { !peekSources.isEmpty }
+    /// True while a peek is what shows the unfiltered screen. A source held during a pause,
+    /// or in an app with a Pause rule, reveals nothing: the screen is unfiltered already.
+    var isPeekShowing: Bool { isPeeking && !isPaused && !isPausedForApp }
     // Observable only at fade boundaries, like `fadingDisplayIDs`, for the tray icon.
     private var isPauseFading = false
     @ObservationIgnored private var adaptiveIntensityOffset: Double = 0
@@ -1071,6 +1092,8 @@ final class DisplayManager {
     @ObservationIgnored private let transitionUptime: () -> TimeInterval
     /// Real time, which a test's clock does not move: how often dwell alone is saved.
     @ObservationIgnored private let uptime: () -> TimeInterval
+    @ObservationIgnored private let makeLearningSaveTimer:
+        (TimeInterval, @escaping @Sendable (Timer) -> Void) -> Timer
 
     init(
         gamma: GammaControlling = DisplayFilterController(),
@@ -1097,6 +1120,8 @@ final class DisplayManager {
         activeApp: ActiveApp? = nil,
         presence: PresenceMonitoring? = nil,
         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        makeLearningSaveTimer: @escaping (TimeInterval, @escaping @Sendable (Timer) -> Void) -> Timer
+            = DisplayManager.scheduledLearningSaveTimer,
         locationPromptActivation: @escaping () -> Void = { NSApplication.shared.activate() },
         controlDefaults: UserDefaults? = nil,
         onMasterStateChange: @escaping (Bool) -> Void = { _ in }
@@ -1125,6 +1150,7 @@ final class DisplayManager {
         self.appRuleTransitionDuration = max(0, appRuleTransitionDuration)
         self.transitionUptime = transitionUptime
         self.uptime = uptime
+        self.makeLearningSaveTimer = makeLearningSaveTimer
         // Clamp on load: a hand-edited or corrupt plist must not put the thumb off the
         // track or send >1 into the gamma composer. (Bands are normalized below.)
         func savedPercent(_ key: String, legacy: String, whitepoint: Bool = false) -> Int? {
@@ -1503,8 +1529,10 @@ final class DisplayManager {
         shutdownCompletion = completion
         isTerminating = true
         sliderInteractionGeneration &+= 1
+        // Grayscale alone is a filter too, and fades out like a tint.
         let hasTint = pauseLevel > 0
-            && (rendered.intensity < 0.999_999 || rendered.whitepoint < 0.999_999)
+            && (rendered.intensity < 0.999_999 || rendered.whitepoint < 0.999_999
+                || rendered.saturation < 0.999_999)
         let startedAt = transitionUptime()
 
         for display in displays {
@@ -1571,7 +1599,7 @@ final class DisplayManager {
         guard !isTerminating, presets.indices.contains(index) else { return }
         // Fade from the frame on screen, including one caught mid-fade. The model lands on
         // the preset at once; only the render clock eases there, as with Adaptive.
-        let rendered = currentRenderedOutput()
+        let rendered = fadeStartOutput()
         if adaptiveEnabled {
             setInternal { adaptiveEnabled = false }   // didSet skipped; cleanup + single save below
             animateNextAdaptiveTarget = false
@@ -1693,6 +1721,10 @@ final class DisplayManager {
         // closes before the first frame, not in front of whoever woke it.
         lastLearningTick = nil
         closeLearningDayIfDue()
+        // Nor is the sun turning from evening to morning meanwhile a reason to fade from the
+        // frame it slept on: the first frame is the target now.
+        lastAdaptiveRising = nil
+        animateNextAdaptiveTarget = false
         applyAdaptive()
     }
 
@@ -1791,6 +1823,16 @@ final class DisplayManager {
     private func currentRenderedOutput() -> OutputPair {
         if let shutdownOutput { return shutdownOutput }
         if let heldOutput { return heldOutput }
+        return fadeStartOutput()
+    }
+
+    /// Where a fade of the model's own output starts: the frame on screen, except while
+    /// another app's frame is held there for a Pause rule's fade-out (`heldOutput`). That
+    /// frame is the other app's Hold or Shift. A fade started from it would carry its
+    /// values on underneath, to show when the paused app is left or be kept as Manual when
+    /// Auto is turned off; the fade runs behind the held frame instead, from the model's.
+    private func fadeStartOutput() -> OutputPair {
+        if let shutdownOutput { return shutdownOutput }
         let target = effectiveTarget
         return OutputPair(
             intensity: previewIntensityValue ?? transitionIntensityValue ?? target.intensity,
@@ -2478,7 +2520,9 @@ final class DisplayManager {
         else { return }
         let current = now()
         let until = Date(timeIntervalSince1970: raw)
-        if until > current, isOn {
+        // Kept with no enabled display connected, as at runtime when the paused display is
+        // unplugged: its saved checkbox brings it back mid-pause, still paused.
+        if until > current {
             pauseUsesDeadline = defaults.bool(forKey: "redlight.pauseUsesDeadline")
             if pauseUsesDeadline {
                 let length = defaults.object(forKey: "redlight.pauseLength") as? Double
@@ -3177,7 +3221,10 @@ final class DisplayManager {
     func restoreLearning() -> Bool {
         guard !isTerminating else { return false }
         var backups = loadLearningBackups()
-        guard let last = backups.popLast(), var model = HabitModel.decode(last.model) else { return false }
+        // The newest this version can read; a newer version's stays where it is.
+        guard let index = backups.lastIndex(where: Self.isRestorable),
+              var model = HabitModel.decode(backups[index].model) else { return false }
+        backups.remove(at: index)
         if let current = habit, Self.hasSomethingLearned(current), let data = current.encoded() {
             backups.append(LearningBackup(date: now(), model: data))
         }
@@ -3223,13 +3270,32 @@ final class DisplayManager {
         guard let habit, Self.hasSomethingLearned(habit), let data = habit.encoded() else { return }
         var backups = loadLearningBackups()
         backups.append(LearningBackup(date: now(), model: data))
-        storeLearningBackups(Array(backups.suffix(Self.learningBackupLimit)))
+        // The limit is on what this version can restore; it never drops a newer version's.
+        var excess = backups.count(where: Self.isRestorable) - Self.learningBackupLimit
+        backups.removeAll { backup in
+            guard excess > 0, Self.isRestorable(backup) else { return false }
+            excess -= 1
+            return true
+        }
+        storeLearningBackups(backups)
     }
 
+    private static func isRestorable(_ backup: LearningBackup) -> Bool {
+        HabitModel.decode(backup.model) != nil
+    }
+
+    /// The backups, oldest first. As with the saved learning itself, one from a newer
+    /// version is kept for when that version runs again, though this one cannot restore it
+    /// and does not count it. One that no version will read (damaged, or older) is left out,
+    /// and so is gone at the next save: it would otherwise stand in front of the readable
+    /// ones as the newest and fail every restore.
     private func loadLearningBackups() -> [LearningBackup] {
         guard let data = defaults.data(forKey: Self.backupsKey),
               let backups = try? JSONDecoder().decode([LearningBackup].self, from: data) else { return [] }
-        return backups
+        return backups.filter { backup in
+            Self.isRestorable(backup)
+                || HabitModel.storedVersion(backup.model).map { $0 > HabitModel.currentVersion } == true
+        }
     }
 
     private func storeLearningBackups(_ backups: [LearningBackup]) {
@@ -3238,7 +3304,8 @@ final class DisplayManager {
         } else if let data = try? JSONEncoder().encode(backups) {
             defaults.set(data, forKey: Self.backupsKey)
         }
-        if learningBackupCount != backups.count { learningBackupCount = backups.count }
+        let count = backups.count(where: Self.isRestorable)
+        if learningBackupCount != count { learningBackupCount = count }
     }
 
     /// The model itself, for tests.
@@ -3431,7 +3498,7 @@ final class DisplayManager {
     private func loadLearning() {
         // On until the user switches it off.
         learningEnabled = defaults.object(forKey: "redlight.learningEnabled") as? Bool ?? Defaults.learningEnabled
-        learningBackupCount = loadLearningBackups().count
+        learningBackupCount = loadLearningBackups().count(where: Self.isRestorable)
         if let data = defaults.data(forKey: Self.habitKey) {
             habit = HabitModel.decode(data)
             // A newer version's learning is kept for when that version runs again: this one
@@ -3485,12 +3552,23 @@ final class DisplayManager {
         lastSavedHabit = data
     }
 
+    /// How long after the last change of a drag what was learned is saved.
+    static let learningSaveDelay: TimeInterval = 2
+
     /// A drag writes many times a second; the model is saved on the trailing edge.
     private func scheduleLearningSave() {
         habitSaveTimer?.invalidate()
-        habitSaveTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in
+        habitSaveTimer = makeLearningSaveTimer(Self.learningSaveDelay) { [weak self] _ in
             MainActor.assumeIsolated { self?.flushLearning() }
         }
+    }
+
+    /// The save's timer, on the main run loop. Tests pass their own maker and fire the
+    /// timer themselves.
+    nonisolated static func scheduledLearningSaveTimer(
+        interval: TimeInterval, block: @escaping @Sendable (Timer) -> Void
+    ) -> Timer {
+        Timer.scheduledTimer(withTimeInterval: interval, repeats: false, block: block)
     }
 
     // MARK: - Persistence

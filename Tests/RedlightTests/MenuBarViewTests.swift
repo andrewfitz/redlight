@@ -1119,7 +1119,7 @@ struct AccessibilityTree {
         await popover.settle()
         let tree = AccessibilityTree(popover.document)
         let node = try #require(tree.nodes.first { $0.name.contains("Solar elevation") }, "no sun arc")
-        let selector = Selector(("accessibilityFrame"))
+        let selector = #selector(NSAccessibilityElementProtocol.accessibilityFrame)
         try #require(node.object.responds(to: selector))
         typealias Frame = @convention(c) (AnyObject, Selector) -> NSRect
         let screen = unsafeBitCast(node.object.method(for: selector), to: Frame.self)(node.object, selector)

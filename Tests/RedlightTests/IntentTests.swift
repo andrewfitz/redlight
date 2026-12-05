@@ -203,11 +203,11 @@ import Testing
         var received: [RedlightCommand] = []
         IntentBridge.install(execute: { received.append($0); return Status() }, snapshot: { Status() })
         defer { IntentBridge.uninstall() }
-        var hold = SetRedlightAppRuleIntent()
+        let hold = SetRedlightAppRuleIntent()
         hold.bundleID = "com.adobe.Photoshop"
         hold.rule = .hold
         _ = try await hold.perform()
-        var shift = SetRedlightAppRuleIntent()
+        let shift = SetRedlightAppRuleIntent()
         shift.bundleID = "com.adobe.Photoshop"
         shift.rule = .shift
         _ = try await shift.perform()

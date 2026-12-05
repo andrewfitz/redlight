@@ -24,6 +24,10 @@ import SwiftUI
 /// A platform control in the pane that is leaving (a text field, a time picker) gives the
 /// keyboard back to the popover.
 ///
+/// A pager inside a pane out of play (Auto and Manual while Settings is up) is out of play as
+/// a whole, its selected pane included. A change of its selection then swaps the pane in
+/// place: no slide over the page that is up, and the keyboard is left where it is.
+///
 /// A pane is given the popover's width, padded as the popover's content is, so it runs to the
 /// popover's edges and leaves by them. The pager is to be placed inside that padding.
 struct EmberPager<ID: Hashable, Pane: View>: View {
@@ -42,6 +46,9 @@ struct EmberPager<ID: Hashable, Pane: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.emberAnimationsEnabled) private var animates
     @Environment(\.popoverSlideHost) private var slideHost
+    /// True when this pager is itself in a pane out of play: one an enclosing pager is not
+    /// showing, as Auto and Manual are while Settings is up.
+    @Environment(\.emberIsLeaving) private var isOutOfPlay
 
     /// Where the pager is in the popover's content, and the latest selection. Not observed:
     /// writing it draws nothing.
@@ -72,6 +79,13 @@ struct EmberPager<ID: Hashable, Pane: View>: View {
             // Built now, out of sight, so it is ready to swap in.
             built.insert(new)
             visits[new, default: 0] += 1
+            // Out of play, nothing of this pager is on screen or has the keyboard: the pane
+            // is swapped in place. A slide would cover the page that is up, and taking the
+            // keyboard would take it from a field there.
+            guard !isOutOfPlay else {
+                shown = new
+                return
+            }
             Self.releaseKeyboardFromPlatformControl()
             guard animates, !reduceMotion, let slideHost else {
                 shown = new
@@ -84,6 +98,14 @@ struct EmberPager<ID: Hashable, Pane: View>: View {
                 swap.disablesAnimations = true
                 withTransaction(swap) { shown = place.selection ?? new }
             }
+        }
+        .onChange(of: shown) {
+            // SwiftUI moves the platform views of a pane (a time field) into a container of
+            // its own while the pane is out of sight, and back when it is shown, and the
+            // window's key view loop is cut where they were: Tab from the popover's root then
+            // goes nowhere. Once the swap is drawn, the loop is made again from the views as
+            // they are; a slide makes it again as it ends (`PopoverSlideHost.finish`).
+            MainRunLoop.perform { NSApp.keyWindow?.recalculateKeyViewLoop() }
         }
     }
 
@@ -111,7 +133,8 @@ struct EmberPager<ID: Hashable, Pane: View>: View {
                 .padding(.horizontal, EmberMetrics.padding)
                 .fixedSize(horizontal: false, vertical: true)
                 .allowsHitTesting(isShown && id == selection)
-                .environment(\.emberIsLeaving, id != selection)
+                // A pane this pager shows is still out of play when the pager is.
+                .environment(\.emberIsLeaving, isOutOfPlay || id != selection)
                 .environment(\.emberPaneVisit, visits[id] ?? 0)
                 .frame(width: EmberMetrics.width, alignment: .top)
                 // Out of sight: no height of its own, not drawn, and well outside the popover,

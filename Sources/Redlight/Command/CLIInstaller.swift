@@ -27,7 +27,7 @@ protocol CLIInstallerFileSystem {
     func installLink(at path: String, pointingTo target: String, replacing: String?) throws
 }
 
-enum CLIPrivilegedResult {
+enum CLIPrivilegedResult: Equatable {
     case success
     case cancelled
     case failed(String)
@@ -45,8 +45,10 @@ final class CLIInstaller {
     private let homeDirectory: String
     private let fileSystem: any CLIInstallerFileSystem
     private let defaults: UserDefaults
-    private let privilegedExecutor: @MainActor (String) -> CLIPrivilegedResult
+    private let privilegedExecutor: @MainActor (String) async -> CLIPrivilegedResult
     private var silentAttempted = false
+    /// The admin prompt while it is up, so a popover opened again meanwhile waits for it.
+    private var privilegedInstall: Task<CLIInstallationResult, Never>?
     private(set) var lastResult: CLIInstallationResult?
 
     init(
@@ -54,7 +56,7 @@ final class CLIInstaller {
         homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path,
         fileSystem: any CLIInstallerFileSystem = LocalCLIInstallerFileSystem(),
         defaults: UserDefaults = .standard,
-        privilegedExecutor: @escaping @MainActor (String) -> CLIPrivilegedResult = CLIInstaller.executePrivileged
+        privilegedExecutor: @escaping @MainActor (String) async -> CLIPrivilegedResult = CLIInstaller.executePrivileged
     ) {
         self.executablePath = executablePath
         self.homeDirectory = homeDirectory
@@ -100,8 +102,11 @@ final class CLIInstaller {
     }
 
     /// Called only when the owner app's popover first opens; launch itself never prompts.
+    /// The prompt is awaited, not waited for: the main actor carries on while it is up.
     @discardableResult
-    func offerPrivilegedInstallOnPopoverOpen() -> CLIInstallationResult {
+    func offerPrivilegedInstallOnPopoverOpen() async -> CLIInstallationResult {
+        // Opening the popover again while the prompt is up must not ask a second time.
+        if let privilegedInstall { return await privilegedInstall.value }
         let silentResult = installSilentlyIfPossible()
         guard silentResult == .requiresPrivileges else { return silentResult }
         // A directory may have become writable since launch (for example Homebrew was
@@ -136,17 +141,27 @@ final class CLIInstaller {
             // invitation to prompt on every future launch. Manual installation remains possible.
             defaults.set(true, forKey: Self.attemptedKey)
             defaults.synchronize()
-            switch privilegedExecutor(Self.privilegedAppleScript(target: target, replacing: existing)) {
-            case .success:
-                return record(try verifiedResult(path: path, target: target))
-            case .cancelled:
-                defaults.set(true, forKey: Self.declinedKey)
-                defaults.synchronize()
-                return record(.declined)
-            case let .failed(message): return record(.failed(message))
-            }
+            let source = Self.privilegedAppleScript(target: target, replacing: existing)
+            let prompt = Task { await self.finishPrivilegedInstall(source: source, path: path, target: target) }
+            privilegedInstall = prompt
+            defer { privilegedInstall = nil }
+            return await prompt.value
         } catch {
             return record(.failed(error.localizedDescription))
+        }
+    }
+
+    /// Asks for the password and records what came of it, back on the main actor.
+    private func finishPrivilegedInstall(source: String, path: String, target: String) async -> CLIInstallationResult {
+        switch await privilegedExecutor(source) {
+        case .success:
+            do { return record(try verifiedResult(path: path, target: target)) }
+            catch { return record(.failed(error.localizedDescription)) }
+        case .cancelled:
+            defaults.set(true, forKey: Self.declinedKey)
+            defaults.synchronize()
+            return record(.declined)
+        case let .failed(message): return record(.failed(message))
         }
     }
 
@@ -218,8 +233,12 @@ final class CLIInstaller {
     /// C symlink and RENAME_EXCL operations address the final component exclusively. The
     /// command-line `ln` and `mv` utilities instead treat an existing destination directory
     /// as a container, which would alter another writer's directory during a race.
+    static let privilegedPrompt = "Redlight wants to install its command-line tool, redlight, in /usr/local/bin."
+
     static func privilegedAppleScript(target: String, replacing existing: String?) -> String {
+        // The script runs in osascript, so the password dialog would not otherwise name Redlight.
         "do shell script " + appleScriptQuote(installationShellScript(target: target, replacing: existing))
+            + " with prompt " + appleScriptQuote(privilegedPrompt)
             + " with administrator privileges"
     }
 
@@ -280,15 +299,41 @@ final class CLIInstaller {
         String(decoding: try! JSONEncoder().encode(value), as: UTF8.self)
     }
 
-    private static func executePrivileged(_ source: String) -> CLIPrivilegedResult {
-        guard let script = NSAppleScript(source: source) else {
-            return .failed("Could not create the CLI installation script.")
+    /// NSAppleScript may only run on the main thread, where the password prompt would hold
+    /// up commands, timers and the popover for as long as it is up. The same script runs in
+    /// osascript instead, and is awaited off the main actor.
+    nonisolated static func executePrivileged(_ source: String) async -> CLIPrivilegedResult {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", source]
+        let errors = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        let output = errors.fileHandleForReading
+        return await withCheckedContinuation { continuation in
+            process.terminationHandler = { process in
+                let text = String(decoding: output.readDataToEndOfFile(), as: UTF8.self)
+                continuation.resume(returning: privilegedResult(status: process.terminationStatus, errorOutput: text))
+            }
+            do { try process.run() }
+            catch { continuation.resume(returning: .failed("Could not run the CLI installation script.")) }
         }
-        var error: NSDictionary?
-        script.executeAndReturnError(&error)
-        guard let error else { return .success }
-        if (error[NSAppleScript.errorNumber] as? NSNumber)?.intValue == -128 { return .cancelled }
-        return .failed(error[NSAppleScript.errorMessage] as? String ?? "CLI installation failed.")
+    }
+
+    /// osascript reports a failed script on standard error as "0:17: execution error: User
+    /// canceled. (-128)": the message, then the AppleScript error number. -128 is the user
+    /// cancelling the password prompt.
+    nonisolated static func privilegedResult(status: Int32, errorOutput: String) -> CLIPrivilegedResult {
+        guard status != 0 else { return .success }
+        var message = errorOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if message.hasSuffix("(-128)") { return .cancelled }
+        if let prefix = message.range(of: "execution error: ") {
+            message = String(message[prefix.upperBound...])
+        }
+        if let number = message.range(of: #"\s*\(-?\d+\)$"#, options: .regularExpression) {
+            message.removeSubrange(number)
+        }
+        return .failed(message.isEmpty ? "CLI installation failed." : message)
     }
 }
 

@@ -82,11 +82,23 @@ final class LocationProvider: NSObject, LocationProviding, CLLocationManagerDele
     /// The fix is followed only while the Mac is still on that offset: after a move to
     /// another time zone the new zone's city is nearer the truth than a fix from the old
     /// one, which may never be replaced (Location Services off, or no Wi-Fi to scan).
-    /// The fix is kept, so setting the zone back brings it back.
+    /// The fix is kept, so setting the zone back brings it back. One exception: a fix taken
+    /// just before the zone changed, nearer the new zone's city than the old one's, was
+    /// taken where the Mac now is (the wake fix can arrive before the zone notice), so it
+    /// moves to the new zone with the Mac.
     private var lastFix: (latitude: Double, longitude: Double)?
     private var lastFixZoneOffset: Int?
+    /// When the last fix was taken. Unknown for a fix saved by an earlier launch.
+    private var lastFixDate: Date?
     /// The zone the Mac is in, as last reported.
     private var timeZone: TimeZone
+    /// When this run saw the zone's offset change, if it has. A fix taken before then
+    /// belongs to the old zone, whatever zone it arrives in.
+    private var zoneChangeDate: Date?
+    /// The owner has asked for fixes since it last cancelled: Adaptive is on.
+    private var fixesWanted = false
+    /// The user denied permission while fixes were wanted, so granting it should fetch one.
+    private var wantedFixWhenDenied = false
     var coordinate: (latitude: Double, longitude: Double)? { manualCoordinate ?? automaticCoordinate }
     var isApproximate: Bool { manualCoordinate == nil && automaticIsApproximate }
 
@@ -154,7 +166,9 @@ final class LocationProvider: NSObject, LocationProviding, CLLocationManagerDele
 
     func requestWhenInUse() {
         // The user's coordinate needs no fix and no permission.
-        guard manualCoordinate == nil, fixState == .idle, authorization != .denied else { return }
+        guard manualCoordinate == nil else { return }
+        fixesWanted = true
+        guard fixState == .idle, authorization != .denied else { return }
         fixState = .waitingForAuthorization
         if authorization == .notDetermined {
             // The fix is requested from the authorization callback once the user answers.
@@ -165,6 +179,13 @@ final class LocationProvider: NSObject, LocationProviding, CLLocationManagerDele
     }
 
     func cancelRequest() {
+        // Adaptive off or a manual coordinate: no fix is wanted when permission comes back.
+        fixesWanted = false
+        wantedFixWhenDenied = false
+        stopRequest()
+    }
+
+    private func stopRequest() {
         fixState = .idle
         manager.stopUpdatingLocation()   // also cancels a pending requestLocation()
     }
@@ -190,18 +211,27 @@ final class LocationProvider: NSObject, LocationProviding, CLLocationManagerDele
         MainActor.assumeIsolated {
             guard fixState == .requesting else { return }
             fixState = .idle
-            if let loc = locs.last(where: isValidFix) { accept(loc.coordinate) }
+            // A one-shot can hand back Core Location's cached fix, so it gets the same
+            // check as the cached fix read in `requestFixIfWanted`.
+            if let loc = locs.last(where: isValidFix), mayAccept(loc) { accept(loc) }
         }
     }
 
     nonisolated func locationManagerDidChangeAuthorization(_ m: CLLocationManager) {
         MainActor.assumeIsolated {
             if authorization == .authorized {
+                // Allowed again in System Settings after a denial: fetch the fix that was
+                // wanted then now, rather than at the owner's next hourly refresh.
+                if wantedFixWhenDenied, manualCoordinate == nil, fixState == .idle {
+                    fixState = .waitingForAuthorization
+                }
+                wantedFixWhenDenied = false
                 requestFixIfWanted()
             } else if authorization == .denied || fixState == .requesting {
+                if authorization == .denied, fixesWanted { wantedFixWhenDenied = true }
                 // A privacy reset can return to notDetermined during a one-shot.
                 // Release that request so the next refresh can ask for permission.
-                cancelRequest()
+                stopRequest()
             }
             onChange?()
         }
@@ -214,6 +244,7 @@ final class LocationProvider: NSObject, LocationProviding, CLLocationManagerDele
             guard fixState == .requesting else { return }
             fixState = .idle
             if denied {
+                wantedFixWhenDenied = true
                 manager.stopUpdatingLocation()
                 onChange?()
             }
@@ -231,10 +262,9 @@ final class LocationProvider: NSObject, LocationProviding, CLLocationManagerDele
         // The system's last known fix is usually recent and costs nothing. Use it right
         // away; only ask the hardware when it is missing or old enough that the Mac may
         // have moved (solar elevation only needs city-level accuracy).
-        if let existing = manager.location, isValidFix(existing) {
-            let age = -existing.timestamp.timeIntervalSinceNow
-            if age >= 0, age < 15 * 60 { fixState = .idle }
-            accept(existing.coordinate)
+        if let existing = manager.location, isValidFix(existing), mayAccept(existing) {
+            if isRecent(existing.timestamp) { fixState = .idle }
+            accept(existing)
         }
         guard fixState == .requesting else { return }
         // One-shot: delivers a single fix or a single error (after Core Location's own
@@ -249,15 +279,45 @@ final class LocationProvider: NSObject, LocationProviding, CLLocationManagerDele
             && ManualLocation.isValid(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
     }
 
-    private func accept(_ coordinate: CLLocationCoordinate2D) {
-        let lat = coordinate.latitude, lon = coordinate.longitude
+    /// Taken in the last 15 minutes: the Mac cannot have gone far since.
+    private func isRecent(_ date: Date) -> Bool {
+        let age = -date.timeIntervalSinceNow
+        return age >= 0 && age < 15 * 60
+    }
+
+    /// Angle between two coordinates, in radians, along the great circle.
+    private static func distance(_ a: (latitude: Double, longitude: Double),
+                                 _ b: (latitude: Double, longitude: Double)) -> Double {
+        let rad = Double.pi / 180
+        let dLat = (b.latitude - a.latitude) * rad, dLon = (b.longitude - a.longitude) * rad
+        let h = pow(sin(dLat / 2), 2) + cos(a.latitude * rad) * cos(b.latitude * rad) * pow(sin(dLon / 2), 2)
+        return 2 * asin(min(1, sqrt(h)))
+    }
+
+    /// Whether a fix may become this zone's. An older one may have been taken before the
+    /// Mac changed zone: not one from before a zone change seen in this run, and not one
+    /// that would replace the zone's city where the saved fix is another zone's (it may be
+    /// that same fix). With no sign of a move, an old fix is still the best there is: a
+    /// desktop Mac without Wi-Fi may never get a newer one.
+    private func mayAccept(_ location: CLLocation) -> Bool {
+        if isRecent(location.timestamp) { return true }
+        if let zoneChangeDate, location.timestamp < zoneChangeDate { return false }
+        if automaticIsApproximate, lastFix != nil { return false }
+        return true
+    }
+
+    private func accept(_ location: CLLocation) {
+        let lat = location.coordinate.latitude, lon = location.coordinate.longitude
         // Solar elevation is insensitive to sub-kilometer moves; skip the redundant
         // re-apply (and the UserDefaults write) when nothing meaningful changed.
         if !automaticIsApproximate, let current = automaticCoordinate,
            abs(current.latitude - lat) < 0.01, abs(current.longitude - lon) < 0.01 {
+            // Still here: a zone change now finds the fix as recent as this one.
+            if location.timestamp > lastFixDate ?? .distantPast { lastFixDate = location.timestamp }
             return
         }
         lastFix = (lat, lon)
+        lastFixDate = location.timestamp
         lastFixZoneOffset = ApproximateLocation.standardOffset(of: timeZone)
         automaticCoordinate = lastFix
         automaticIsApproximate = false
@@ -282,6 +342,20 @@ final class LocationProvider: NSObject, LocationProviding, CLLocationManagerDele
 
     /// Internal so the move to another zone is testable without changing the system's.
     func systemTimeZoneChanged(to zone: TimeZone) {
+        let oldOffset = ApproximateLocation.standardOffset(of: timeZone)
+        let newOffset = ApproximateLocation.standardOffset(of: zone)
+        if newOffset != oldOffset {
+            zoneChangeDate = Date()
+            // The fix being followed was taken minutes ago and is nearer the new zone's
+            // city than the old one's: it came from where the Mac is now, ahead of this
+            // notice. A fresh fix on the old zone's side still gives way to the city.
+            if let lastFix, lastFixZoneOffset == oldOffset, let lastFixDate, isRecent(lastFixDate),
+               Self.distance(lastFix, ApproximateLocation.from(zone))
+                   < Self.distance(lastFix, ApproximateLocation.from(timeZone)) {
+                lastFixZoneOffset = newOffset
+                defaults.set(newOffset, forKey: Self.zoneOffsetKey)
+            }
+        }
         timeZone = zone
         let previous = automaticCoordinate
         resolveAutomaticCoordinate()

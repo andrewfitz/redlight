@@ -127,6 +127,54 @@ private final class Clock {
         }
     }
 
+    /// The launch-time twin of the test above: a pause saved for a monitor that is unplugged
+    /// at relaunch is kept, and hides the tint when the monitor's saved checkbox comes back.
+    @Test func savedPauseSurvivesALaunchWithoutItsDisplay() {
+        let clock = clock
+        let defaults = defaultsRegistry.makeDefaults(prefix: "PauseTests")
+        func launch() -> DisplayManager {
+            DisplayManager(
+                gamma: mock,
+                getDisplayIDs: { clock.displayIDs },
+                getDisplayName: { "Display \($0)" },
+                getDisplayPersistenceKey: { String($0) },
+                getMainDisplayID: { 1 },
+                defaults: defaults,
+                location: FakeLocationProvider(),
+                now: { clock.date },
+                adaptiveTransitionDuration: 0,
+                displayTransitionDuration: 0,
+                peekTransitionDuration: 0,
+                transitionUptime: { clock.uptime }
+            )
+        }
+        let first = launch()
+        first.intensity = 0.4
+        first.setEnabled(true, for: 2)
+        #expect(first.pause())
+        let until = first.pausedUntil
+
+        clock.displayIDs = [1]
+        clock.date = clock.date.addingTimeInterval(60)
+        let relaunched = launch()
+        #expect(!relaunched.isOn)
+        #expect(relaunched.isPaused)
+        #expect(relaunched.pausedUntil == until)
+        #expect(defaults.object(forKey: "redlight.pausedUntil") != nil)
+
+        clock.displayIDs = [1, 2]
+        mock.applyCalls.removeAll()
+        relaunched.refreshDisplays()
+        #expect(relaunched.isOn)
+        #expect(!relaunched.isFiltering)
+        #expect(mock.applyCalls.allSatisfy { $0.intensity == 1 }, "no tint mid-pause")
+
+        clock.date = clock.date.addingTimeInterval(DisplayManager.Defaults.pauseDuration)
+        relaunched.refreshPause()
+        #expect(!relaunched.isPaused)
+        #expect(mock.applyCalls.last { $0.displayID == 2 }?.intensity == Float(0.4))
+    }
+
     @Test func turningOffEndsThePauseWithoutReshowingTheFilter() {
         let manager = makeManager(fadeDuration: 1)
         manager.intensity = 0.4
@@ -341,6 +389,33 @@ private final class Clock {
         manager.setPeeking(false)
         manager.advancePauseTransition(toProgress: 1)
         #expect(mock.applyCalls.last { $0.displayID == 1 }?.intensity == Float(0.4))
+    }
+
+    /// The menu bar's eyes follow this: a peek held while paused, or in an app with a Pause
+    /// rule, shows nothing the screen was not showing already.
+    @Test func aPeekShowsOnlyWhenItIsWhatRevealsTheScreen() {
+        let manager = makeManager()
+        manager.intensity = 0.4
+        manager.setEnabled(true, for: 1)
+        #expect(!manager.isPeekShowing)
+        manager.setPeeking(true)
+        #expect(manager.isPeekShowing)
+        manager.setPeeking(false)
+        #expect(!manager.isPeekShowing)
+
+        manager.pause()
+        manager.setPeeking(true)
+        #expect(manager.isPeeking && !manager.isPeekShowing)
+        manager.setPeeking(false)
+        manager.resume()
+
+        manager.setActiveApp(.photoshop(.pause))
+        manager.setPeeking(true)
+        #expect(manager.isPeeking && !manager.isPeekShowing)
+        manager.setActiveApp(nil)
+        #expect(manager.isPeekShowing)
+        manager.setPeeking(false)
+        #expect(!manager.isPeekShowing)
     }
 
     @Test func pausingDuringAPeekStaysOffAfterRelease() {

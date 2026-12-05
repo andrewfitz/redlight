@@ -16,6 +16,8 @@ struct CommandServices {
     var deferAction: (@escaping @MainActor @Sendable () -> Void) -> Void = { action in
         DispatchQueue.main.async { action() }
     }
+    /// Whether this copy has an updater at all. An updater that is busy with a check of its
+    /// own still takes the request: `update` makes the check once it is free.
     var canUpdate: () -> Bool = { true }
     /// The apps with a rule, in the order chosen.
     var appRules: () -> [Status.App] = { [] }
@@ -36,13 +38,27 @@ final class CommandHandler {
     private let peekNow: () -> ContinuousClock.Instant
     private var commandPeek: PeekLease?
     private var commandPeekLeaseTimer: Timer?
+    private let makePeekLeaseTimer: (TimeInterval, @escaping @Sendable (Timer) -> Void) -> Timer
     private static let commandPeekLease = ShortcutController.untrackedHoldLimit
 
     init(manager: DisplayManager, services: CommandServices,
-         peekNow: @escaping () -> ContinuousClock.Instant = { ContinuousClock().now }) {
+         peekNow: @escaping () -> ContinuousClock.Instant = { ContinuousClock().now },
+         makePeekLeaseTimer: @escaping (TimeInterval, @escaping @Sendable (Timer) -> Void) -> Timer
+            = CommandHandler.scheduledPeekLeaseTimer) {
         self.manager = manager
         self.services = services
         self.peekNow = peekNow
+        self.makePeekLeaseTimer = makePeekLeaseTimer
+    }
+
+    /// The lease's timer runs on the main run loop in every mode, so it ends a peek during a
+    /// menu or a drag too. Tests pass their own maker and fire the timer themselves.
+    nonisolated static func scheduledPeekLeaseTimer(
+        interval: TimeInterval, block: @escaping @Sendable (Timer) -> Void
+    ) -> Timer {
+        let timer = Timer(timeInterval: interval, repeats: false, block: block)
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
     }
 
     isolated deinit { endCommandPeek() }
@@ -189,7 +205,11 @@ final class CommandHandler {
             case .learn(.reset):
                 manager.resetLearning()
             case .learn(.restore):
-                manager.restoreLearning()
+                // Only a backup that can be read is counted, so this fails only when one went
+                // between the check and here; say so rather than report a restore.
+                guard manager.restoreLearning() else {
+                    throw CommandError.system("The earlier learning could not be restored.")
+                }
             case .learn(let change):
                 manager.setLearning(change == .toggle ? !manager.learningEnabled : change == .on)
             case .reset(.color):
@@ -404,11 +424,9 @@ final class CommandHandler {
         commandPeek = PeekLease(pauseWasActive: pauseWasActive,
                                 expiresAt: peekNow().advanced(by: .seconds(Self.commandPeekLease)))
         commandPeekLeaseTimer?.invalidate()
-        let timer = Timer(timeInterval: Self.commandPeekLease, repeats: false) { [weak self] _ in
+        commandPeekLeaseTimer = makePeekLeaseTimer(Self.commandPeekLease) { [weak self] _ in
             MainActor.assumeIsolated { self?.endCommandPeek() }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        commandPeekLeaseTimer = timer
     }
 
     private func expireCommandPeekIfNeeded() {

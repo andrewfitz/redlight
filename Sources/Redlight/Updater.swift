@@ -34,7 +34,11 @@ final class Updater: NSObject, SPUStandardUserDriverDelegate {
         self.controller = controller
         availabilityObservation = controller.updater.observe(\.canCheckForUpdates, options: [.initial, .new]) {
             [weak self] updater, _ in
-            MainActor.assumeIsolated { self?.canCheckForUpdates = updater.canCheckForUpdates }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.canCheckForUpdates = updater.canCheckForUpdates
+                self.pendingCheck.availabilityChanged()
+            }
         }
         automaticObservations = [
             controller.updater.observe(\.automaticallyDownloadsUpdates, options: [.initial, .new]) {
@@ -56,11 +60,19 @@ final class Updater: NSObject, SPUStandardUserDriverDelegate {
 
     var isAvailable: Bool { controller != nil }
 
+    /// A check asked for while Sparkle is busy with one of its own, such as the scheduling
+    /// probe it starts just after launch, is made once Sparkle is free instead of dropped.
+    @ObservationIgnored private lazy var pendingCheck = PendingUpdateCheck(
+        canCheck: { [unowned self] in canCheckForUpdates },
+        check: { [unowned self] in
+            // Accessory app: bring Sparkle's window to the front instead of behind other apps.
+            NSApplication.shared.activate()
+            controller?.checkForUpdates(nil)
+        })
+
     func checkForUpdates() {
-        guard canCheckForUpdates else { return }
-        // Accessory app: bring Sparkle's window to the front instead of behind other apps.
-        NSApplication.shared.activate()
-        controller?.checkForUpdates(nil)
+        guard isAvailable else { return }
+        pendingCheck.request()
     }
 
     // MARK: - SPUStandardUserDriverDelegate
@@ -80,5 +92,49 @@ final class Updater: NSObject, SPUStandardUserDriverDelegate {
 
     nonisolated func standardUserDriverWillFinishUpdateSession() {
         MainActor.assumeIsolated { hasPendingUpdate = false }
+    }
+}
+
+/// Holds one requested update check until Sparkle can take it. Sparkle ignores a check asked
+/// for while a session is under way (`-[SPUUpdater checkForUpdates]` logs and returns), and
+/// `canCheckForUpdates` is false for exactly that time, so a check is made now if it can be and
+/// otherwise once it goes true. Requests made while one is held are the same request.
+@MainActor
+final class PendingUpdateCheck {
+    private var isPending = false
+    private let canCheck: @MainActor () -> Bool
+    private let check: @MainActor () -> Void
+    private let nextTurn: (@escaping @MainActor @Sendable () -> Void) -> Void
+
+    init(canCheck: @escaping @MainActor () -> Bool,
+         check: @escaping @MainActor () -> Void,
+         nextTurn: @escaping (@escaping @MainActor @Sendable () -> Void) -> Void = { action in
+             DispatchQueue.main.async { action() }
+         }) {
+        self.canCheck = canCheck
+        self.check = check
+        self.nextTurn = nextTurn
+    }
+
+    var hasPendingCheck: Bool { isPending }
+
+    func request() {
+        guard canCheck() else {
+            isPending = true
+            return
+        }
+        isPending = false
+        check()
+    }
+
+    /// Called whenever `canCheckForUpdates` changes. After its launch probe Sparkle raises it a
+    /// moment before it marks the session over, and may start a background check in that same
+    /// turn, so the held check waits a turn of the main queue and looks again.
+    func availabilityChanged() {
+        guard isPending, canCheck() else { return }
+        nextTurn { [weak self] in
+            guard let self, isPending, canCheck() else { return }
+            request()
+        }
     }
 }

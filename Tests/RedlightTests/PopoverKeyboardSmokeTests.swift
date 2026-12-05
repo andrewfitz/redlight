@@ -988,7 +988,7 @@ extension Raster {
             }
             let resting = try #require(selectedSegment(in: try capture(), palette: palette), "no mode segment shown")
             let controlsHeight = live.document.frame.height
-            #expect(!isOnSettings() && sliderCount() == 2)
+            #expect(!isOnSettings() && sliderCount() == 3)
 
             for toSettings in [true, false] {
                 // The Settings row is the last card of the controls; Back is the first thing
@@ -1011,7 +1011,7 @@ extension Raster {
                 #expect(tops.count == 1, "\(what): the top edge moved, through \(tops.sorted())")
                 #expect(isOnSettings() == toSettings, "\(what): the page did not change")
                 // One page is left, and the popover is its size.
-                #expect(sliderCount() == (toSettings ? 0 : 2), "\(what)")
+                #expect(sliderCount() == (toSettings ? 0 : 3), "\(what)")
                 #expect(abs(live.popover.contentSize.height - live.document.frame.height) < 1, "\(what)")
                 if !toSettings { #expect(abs(live.document.frame.height - controlsHeight) < 1) }
 
@@ -1019,7 +1019,13 @@ extension Raster {
                 var lefts: [Int] = []
                 for (index, frame) in frames.enumerated() {
                     guard let segment = selectedSegment(in: frame, palette: palette) else { continue }
-                    #expect(segment.rows == resting.rows, "\(what) frame \(index): rows \(segment.rows)")
+                    // A segment partly behind the page's edge shows the tip of its rounded
+                    // end, where the rows at the corners are too short to count as fill:
+                    // it is still on its rows, with a few of them missing at either end.
+                    let isWhole = segment.columns.count == resting.columns.count
+                    let onItsRows = isWhole ? segment.rows == resting.rows
+                        : resting.rows.contains(segment.rows.lowerBound) && resting.rows.contains(segment.rows.upperBound)
+                    #expect(onItsRows, "\(what) frame \(index): rows \(segment.rows), columns \(segment.columns)")
                     lefts.append(segment.columns.lowerBound)
                 }
                 for (earlier, later) in zip(lefts, lefts.dropFirst()) {
@@ -1522,7 +1528,7 @@ extension Raster {
     @Test(.enabled(if: LivePopoverEnvironment.enabled))
     func aFlagDragMovesOnlyItsLimitAndPreviewsIt() async throws {
         try inRunLoopTurn {
-            let (fixture, live, _) = try openAuto()
+            let (fixture, live, sliders) = try openAuto()
             defer { live.close(); fixture.retire() }
             let manager = fixture.manager
             let flags = try live.flagStops()
@@ -1540,16 +1546,26 @@ extension Raster {
                 let image = try #require(live.windowImage())
                 let onScreen = try Raster(image: image)
                 let isDark = live.window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                @MainActor func painted(_ intensity: Double) -> Int {
+                // The sun arc is the exception: it draws the day in what Auto shows at each
+                // time, so at midday it reaches the maximum, which here is the value as well.
+                // It lies between the mode segment and the colour temp slider.
+                let segment = try #require(selectedSegment(in: onScreen, palette: isDark ? .dark : .light),
+                                           "no mode segment shown")
+                let scale = CGFloat(onScreen.height) / live.window.frame.height
+                let pill = live.document.convert(sliders[0].pill, to: nil)
+                let arcRows = (segment.rows.upperBound + 1)..<Int(((live.window.frame.height - pill.maxY) * scale).rounded())
+                @MainActor func painted(_ intensity: Double, outside skipped: Range<Int> = 0..<0) -> Int {
                     let color = EmberTint.rgb(intensity: intensity, scheme: isDark ? .dark : .light)
                     let wanted = [Int(color.r.rounded()), Int(color.g.rounded()), Int(color.b.rounded())]
                     return stride(from: 0, to: onScreen.pixels.count, by: 4).count { index in
-                        (0..<3).allSatisfy { abs(Int(onScreen.pixels[index + $0]) - wanted[$0]) <= 4 }
+                        !skipped.contains(index / 4 / onScreen.width)
+                            && (0..<3).allSatisfy { abs(Int(onScreen.pixels[index + $0]) - wanted[$0]) <= 4 }
                     }
                 }
                 #expect(manager.intensity == 0.8, "the value moved during the drag")
                 #expect(painted(manager.adaptiveMin) > 2000, "the popover is not in the dragged limit's colour")
-                #expect(painted(0.8) == 0, "the popover is still in the value's colour")
+                #expect(painted(0.8, outside: arcRows) == 0, "the popover is still in the value's colour")
+                note("flags: the value's colour on the arc's rows \(arcRows): \(painted(0.8)) pixels, elsewhere \(painted(0.8, outside: arcRows))")
                 if let directory = LivePopoverEnvironment.shotDirectory {
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                     try live.raster().writePNG(to: directory.appendingPathComponent("flag-drag.png"))
@@ -1987,6 +2003,146 @@ extension Raster {
                 #expect(onScreen && !(view is NSTextView) && !(view is NSDatePicker),
                         "Tab \(press) reached \(type(of: view)) out of sight")
             }
+        }
+    }
+
+    /// Goes from the controls to Settings with a click on the Settings card, the last card of
+    /// the controls, and waits for the slide to end.
+    private func openSettings(by live: LivePopover) throws {
+        let height = live.document.bounds.height
+        let row = CGPoint(x: EmberMetrics.width / 2, y: height - EmberMetrics.padding - 22)
+        try live.click(at: CGPoint(x: row.x, y: live.document.isFlipped ? row.y : height - row.y))
+        live.pump(0.8)
+        try #require(live.views().contains { $0 is NSDatePicker && isOnScreen($0, in: live) },
+                     "the click did not bring Settings up")
+    }
+
+    /// Back, at the top left of the Settings page, and the slide back to the controls.
+    private func goBack(in live: LivePopover) throws {
+        let height = live.document.bounds.height
+        let back = CGPoint(x: EmberMetrics.padding + 18, y: EmberMetrics.padding + 13)
+        try live.click(at: CGPoint(x: back.x, y: live.document.isFlipped ? back.y : height - back.y))
+        live.pump(0.8)
+    }
+
+    /// A page or pane out of sight is kept, its views with it: what counts is on screen.
+    private func isOnScreen(_ view: NSView, in live: LivePopover) -> Bool {
+        guard let content = live.window.contentView else { return false }
+        return view.convert(view.bounds, to: nil).intersects(content.frame.insetBy(dx: 1, dy: 1))
+    }
+
+    /// Settings reached from the controls keeps the controls page out of sight, the Auto
+    /// pane's sliders and flags with it. That pane is the one its own pager has in play, but
+    /// the page it is on is not: a slider that had the keyboard lets go of it, the arrow keys
+    /// change none of the values out of sight, and Tab stops only on the page that is up.
+    /// Back gives the controls the keyboard again. The same with the pages sliding and with
+    /// animations off, where they are swapped in place.
+    @Test(.enabled(if: LivePopoverEnvironment.enabled), arguments: [true, false])
+    func theControlsOutOfSightTakeNoKeysOnSettingsAndBackGivesThemTheKeyboardAgain(slides: Bool) async throws {
+        try inRunLoopTurn {
+            let fixture = LivePopoverFixture.auto(["redlight.adaptiveMin": 0.2, "redlight.adaptiveMax": 0.8])
+            defer { fixture.retire() }
+            let live = try LivePopover(fixture.view().environment(\.emberAnimationsEnabled, slides))
+            defer { live.close() }
+            let sliders = try live.sliders()
+            try #require(sliders.count == 3, "found \(sliders.count) sliders")
+            let manager = fixture.manager
+            @MainActor func values() -> [Double] {
+                [manager.intensity, manager.adaptiveMin, manager.adaptiveMax,
+                 manager.whitepoint, manager.adaptiveWpMin, manager.adaptiveWpMax]
+            }
+            @MainActor func expectNoFocusOutOfSight(_ what: String) {
+                guard let view = live.window.firstResponder as? NSView, view.isDescendant(of: live.document) else { return }
+                #expect(isOnScreen(view, in: live), "\(what): \(type(of: view)) at \(live.frame(of: view)) has the keyboard, out of sight")
+            }
+            // The colour temp slider has the keyboard when Settings is opened with a click.
+            try live.key(.tab)
+            try #require(live.focusFrame == sliders[0].pill, "the first Tab went to \(live.focusDescription)")
+            try openSettings(by: live)
+            let before = values()
+            expectNoFocusOutOfSight("on Settings")
+            for key in [LiveKey.left, .right, .home, .end] {
+                try live.key(key)
+                #expect(values() == before, "\(key) on Settings changed the controls out of sight: \(values())")
+                expectNoFocusOutOfSight("after \(key)")
+            }
+            // More presses than the controls have stops, so a round would pass through them.
+            // Tab goes round the page's own stops, the bedtime and wake fields, and back.
+            var fields: [CGRect] = []
+            for press in 0..<12 {
+                try live.key(.tab)
+                expectNoFocusOutOfSight("Tab \(press)")
+                if live.window.firstResponder is NSDatePicker, let frame = live.focusFrame, frame != fields.last {
+                    fields.append(frame)
+                }
+            }
+            #expect(values() == before)
+            #expect(fields.count >= 3 && fields[0] == fields[2] && fields[0] != fields[1],
+                    "Tab did not go round the Settings fields: \(fields)")
+
+            // Back on the controls the colour temp slider takes the keyboard again.
+            try goBack(in: live)
+            try #require(!live.views().contains { $0 is NSDatePicker && isOnScreen($0, in: live) }, "Back did not leave Settings")
+            var reached = false
+            for _ in 0..<4 {
+                try live.key(.tab)
+                if live.focusFrame == sliders[0].pill { reached = true; break }
+            }
+            #expect(reached, "Tab after Back never reached the colour temp slider: \(live.focusDescription)")
+            let intensity = manager.intensity
+            try live.key(.left)
+            #expect(abs(manager.intensity - (intensity - 0.01)) < 1e-9, "Left after Back did not lower the colour temp")
+        }
+    }
+
+    /// A mode change from outside (a shortcut, the command line, a Stream Deck key) while
+    /// Settings is up swaps the controls' Auto and Manual panes out of sight, in place: a
+    /// coordinate being typed keeps the keyboard, and no slide covers the page.
+    @Test(.enabled(if: LivePopoverEnvironment.enabled))
+    func aModeChangeFromOutsideWhileOnSettingsLeavesTheFieldBeingTypedInAlone() async throws {
+        try inRunLoopTurn {
+            let fixture = LivePopoverFixture(defaults: ["redlight.adaptiveEnabled": true], manualLocation: true)
+            defer { fixture.retire() }
+            let live = try LivePopover(fixture.view(page: .controls, MenuBarInitialState(updateAvailable: false)))
+            defer { live.close() }
+            live.pump(0.3)
+            try openSettings(by: live)
+            let latitude = try #require(live.views().compactMap { $0 as? NSTextField }
+                .first { $0.placeholderString == "Latitude" && isOnScreen($0, in: live) })
+            let frame = live.frame(of: latitude)
+            try live.click(at: CGPoint(x: frame.midX, y: frame.midY))
+            let editor = try #require(live.window.firstResponder as? NSTextView, "the click did not start editing the field")
+            try live.key(.character("4"))
+            let typed = editor.string
+
+            for auto in [false, true, false] {
+                fixture.manager.adaptiveEnabled = auto
+                // A slide is up for a fraction of a second: look from the change on.
+                var slid = false
+                let end = Date().addingTimeInterval(0.5)
+                while Date() < end {
+                    live.pump(0.01)
+                    if live.scroll.subviews.contains(where: { $0 is PopoverSlideOverlay }) { slid = true }
+                }
+                #expect(!slid, "a slide went over Settings for the change to \(auto ? "Auto" : "Manual")")
+                #expect(latitude.window != nil, "the field went with the change to \(auto ? "Auto" : "Manual")")
+                #expect(live.window.firstResponder === editor,
+                        "the change to \(auto ? "Auto" : "Manual") took the keyboard: \(live.focusDescription)")
+            }
+            try live.key(.character("5"))
+            #expect(editor.string.count == typed.count + 1 && editor.string.contains("5"),
+                    "typing after the changes did not reach the field: \(editor.string)")
+
+            // Back on the controls, Manual is there, settled, with no slide to come.
+            try goBack(in: live)
+            let pills = live.views().filter {
+                $0.acceptsFirstResponder && $0.bounds.size == LiveSlider.size && isOnScreen($0, in: live)
+            }.map(live.frame(of:))
+            #expect(pills.count == 3, "slider pills on screen at \(pills)")
+            for pill in pills { #expect(pill.minX == EmberMetrics.padding, "a slider at \(pill)") }
+            let flagSize = CGSize(width: EmberFlagFace.hitWidth, height: EmberFlagFace.chipHeight)
+            #expect(!live.views().contains { $0.acceptsFirstResponder && $0.bounds.size == flagSize && isOnScreen($0, in: live) },
+                    "Auto's limit flags are on screen after a change to Manual")
         }
     }
 

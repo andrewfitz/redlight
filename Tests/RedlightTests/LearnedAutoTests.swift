@@ -60,7 +60,9 @@ final class LearningRig {
     /// `uptime` stands in for the real time that passes, which decides how often dwell is saved.
     init(
         defaults: UserDefaults, at date: Date = LearningRig.start, learning: Bool = true, located: Bool = true,
-        fade: TimeInterval = 0, uptime: (() -> TimeInterval)? = nil
+        fade: TimeInterval = 0, uptime: (() -> TimeInterval)? = nil,
+        makeSaveTimer: @escaping (TimeInterval, @escaping @Sendable (Timer) -> Void) -> Timer
+            = DisplayManager.scheduledLearningSaveTimer
     ) {
         self.defaults = defaults
         clock = LearningClock(date)
@@ -70,12 +72,14 @@ final class LearningRig {
         defaults.set(learning, forKey: "redlight.learningEnabled")
         manager = LearningRig.make(
             defaults: defaults, clock: clock, presence: presence, gamma: gamma, location: location, fade: fade,
-            uptime: uptime)
+            uptime: uptime, makeSaveTimer: makeSaveTimer)
     }
 
     static func make(
         defaults: UserDefaults, clock: LearningClock, presence: FakePresence, gamma: MockGammaController,
-        location: FakeLocationProvider, fade: TimeInterval = 0, uptime: (() -> TimeInterval)? = nil
+        location: FakeLocationProvider, fade: TimeInterval = 0, uptime: (() -> TimeInterval)? = nil,
+        makeSaveTimer: @escaping (TimeInterval, @escaping @Sendable (Timer) -> Void) -> Timer
+            = DisplayManager.scheduledLearningSaveTimer
     ) -> DisplayManager {
         DisplayManager(
             gamma: gamma, getDisplayIDs: { [1] }, getDisplayName: { "Display \($0)" },
@@ -83,7 +87,7 @@ final class LearningRig {
             now: { clock.date }, calendar: calendar, adaptiveTransitionDuration: fade,
             displayTransitionDuration: 0,
             transitionUptime: fade > 0 ? { 0 } : { ProcessInfo.processInfo.systemUptime }, presence: presence,
-            uptime: uptime ?? { ProcessInfo.processInfo.systemUptime })
+            uptime: uptime ?? { ProcessInfo.processInfo.systemUptime }, makeLearningSaveTimer: makeSaveTimer)
     }
 
     /// The same defaults, as the app would find them at its next launch.
@@ -992,8 +996,17 @@ final class LearningRig {
         #expect(abs(r.manager.intensity - 0.9) < 1e-9)
     }
 
-    @Test func everyChangeIsSavedWithoutBeingAskedTo() async throws {
-        let r = rig()
+    @Test func everyChangeIsSavedWithoutBeingAskedTo() throws {
+        // The drag's save timer is kept off the run loop and fired here: on it, a main run
+        // loop kept busy by other suites made the save late.
+        var timers: [Timer] = []
+        var delays: [TimeInterval] = []
+        let r = LearningRig(defaults: defaultsRegistry.makeDefaults(), makeSaveTimer: { delay, block in
+            let timer = Timer(timeInterval: delay, repeats: false, block: block)
+            delays.append(delay)
+            timers.append(timer)
+            return timer
+        })
         let key = "redlight.learning.model"
         func saved(_ what: String, sourceLocation: SourceLocation = #_sourceLocation) {
             #expect(r.defaults.data(forKey: key) == r.manager.learnedModel?.encoded(), "\(what)",
@@ -1002,12 +1015,12 @@ final class LearningRig {
         r.tick(to: r.at(11), step: 5)
         // A drag writes many times a second: it is saved a moment after it stops.
         r.manager.setIntensityPushingBand(0.9)
+        r.manager.setIntensityPushingBand(0.89)
         #expect(r.defaults.data(forKey: key) != r.manager.learnedModel?.encoded())
-        // The save waits 2 s on the main run loop, which other suites can keep busy: poll.
-        let deadline = Date().addingTimeInterval(10)
-        while r.defaults.data(forKey: key) != r.manager.learnedModel?.encoded(), Date() < deadline {
-            try await Task.sleep(for: .milliseconds(100))
-        }
+        #expect(delays == [DisplayManager.learningSaveDelay, DisplayManager.learningSaveDelay])
+        // Each write puts the save off: the timer it replaced can no longer fire.
+        #expect(try !#require(timers.first).isValid)
+        try #require(timers.last).fire()
         saved("a nudge")
         r.sit(from: r.at(11, 3), to: r.at(11, 30))
         r.presence.isAway = true
@@ -1354,6 +1367,58 @@ final class LearningRig {
         #expect(r.manager.learningBackupCount == 1)
         #expect(r.manager.restoreLearning())
         #expect(r.color.isKnown(day))
+    }
+
+    /// The stored backups as written, oldest first, for putting ones in that no reset made.
+    private func storedBackups(_ r: LearningRig) throws -> [[String: Any]] {
+        guard let data = r.defaults.data(forKey: "redlight.learning.backups") else { return [] }
+        return try #require(try JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+    }
+
+    private func store(_ backups: [[String: Any]], in r: LearningRig) throws {
+        r.defaults.set(try JSONSerialization.data(withJSONObject: backups), forKey: "redlight.learning.backups")
+    }
+
+    private func backup(model: String) -> [String: Any] {
+        ["date": 0.0, "model": Data(model.utf8).base64EncodedString()]
+    }
+
+    /// A damaged backup used to stay the newest, and fail every restore after it.
+    @Test func aBackupThatCannotBeReadDoesNotStandInFrontOfOneThatCan() throws {
+        let r = rig()
+        r.tick(to: r.at(11), step: 0)
+        r.manager.setIntensityPushingBand(0.9)
+        r.manager.resetLearning()
+        try store(try storedBackups(r) + [backup(model: "not learning")], in: r)
+        r.relaunch()
+        #expect(r.manager.learningBackupCount == 1, "only what can be restored is offered")
+        #expect(r.manager.restoreLearning())
+        #expect(abs(r.color.offset(of: day) + 0.1) < 1e-9)
+        #expect(r.manager.learningBackupCount == 0)
+        #expect(try storedBackups(r).isEmpty, "the damaged one is gone with the one restored")
+        #expect(!r.manager.restoreLearning())
+    }
+
+    /// As with the saved learning itself: this version cannot read it, and keeps it.
+    @Test func aNewerVersionsBackupIsKeptAndNotOffered() throws {
+        let r = rig()
+        let newer = backup(model: #"{"version":\#(HabitModel.currentVersion + 1)}"#)
+        try store([newer], in: r)
+        r.relaunch()
+        #expect(r.manager.learningBackupCount == 0)
+        #expect(!r.manager.restoreLearning())
+
+        r.tick(to: r.at(11), step: 0)
+        for index in 0..<7 {
+            r.clock.date = r.at(11, index * 5)
+            r.manager.setIntensityPushingBand(0.9 - Double(index) * 0.05)
+            r.manager.resetLearning()
+        }
+        #expect(r.manager.learningBackupCount == DisplayManager.learningBackupLimit)
+        #expect(try storedBackups(r).count == DisplayManager.learningBackupLimit + 1)
+        for _ in 0..<DisplayManager.learningBackupLimit { #expect(r.manager.restoreLearning()) }
+        // Each restore kept what was learned at the time, so there is still one to go back to.
+        #expect(try storedBackups(r).first?["model"] as? String == newer["model"] as? String)
     }
 
     // MARK: After the fix review

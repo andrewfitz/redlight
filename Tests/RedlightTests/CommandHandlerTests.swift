@@ -25,7 +25,9 @@ private struct CommandFixture {
 
     init(defaults: UserDefaults, location: LocationProviding? = nil, fadeDuration: TimeInterval = 0,
          now: Date = Date(timeIntervalSince1970: 1_780_000_000),
-         peekNow: @escaping () -> ContinuousClock.Instant = { ContinuousClock().now }) {
+         peekNow: @escaping () -> ContinuousClock.Instant = { ContinuousClock().now },
+         makePeekLeaseTimer: @escaping (TimeInterval, @escaping @Sendable (Timer) -> Void) -> Timer
+            = CommandHandler.scheduledPeekLeaseTimer) {
         let gamma = MockGammaController()
         let state = CommandServiceState()
         let manager = DisplayManager(
@@ -54,7 +56,7 @@ private struct CommandFixture {
             update: { state.updateCount += 1 }, quit: { state.quitCount += 1 },
             version: { "1.2.3-test" }, deferAction: { state.pending.append($0) },
             canUpdate: { state.canUpdate }
-        ), peekNow: peekNow)
+        ), peekNow: peekNow, makePeekLeaseTimer: makePeekLeaseTimer)
     }
 }
 
@@ -245,16 +247,29 @@ private struct CommandFixture {
         #expect(f.handler.snapshot().peeking == false)
     }
 
-    @Test func commandPeekLeaseExpiresWithoutAnotherCommand() async throws {
-        let f = makeFixture()
+    @Test func commandPeekLeaseExpiresWithoutAnotherCommand() throws {
+        // The lease's timers are kept off the run loop and fired here, so a busy main run
+        // loop in a parallel run cannot make the lease late.
+        var timers: [Timer] = []
+        var intervals: [TimeInterval] = []
+        let f = CommandFixture(defaults: defaultsRegistry.makeDefaults(prefix: "CommandHandlerTests"),
+                               makePeekLeaseTimer: { interval, block in
+            let timer = Timer(timeInterval: interval, repeats: false, block: block)
+            intervals.append(interval)
+            timers.append(timer)
+            return timer
+        })
         _ = try f.handler.execute(.master(.on))
         #expect(try f.handler.execute(.peek(.on)).peeking == true)
+        #expect(intervals == [ShortcutController.untrackedHoldLimit])
 
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: .seconds(8))
-        while f.manager.isPeeking(source: .command), clock.now < deadline {
-            try await clock.sleep(for: .milliseconds(50))
-        }
+        // A renewal arms a fresh lease, and the one it replaced can no longer end the peek.
+        _ = try f.handler.execute(.peek(.renew))
+        #expect(intervals.count == 2 && !timers[0].isValid && timers[1].isValid)
+        #expect(f.manager.isPeeking(source: .command))
+
+        // The lease runs out with no command after it.
+        timers[1].fire()
         #expect(!f.manager.isPeeking(source: .command))
         #expect(f.handler.snapshot().peeking == false)
     }
@@ -440,6 +455,23 @@ private struct CommandFixture {
         #expect(status.learning?.backups == 0)
         #expect(throws: CommandError.self) { _ = try f.handler.execute(.learn(.restore)) }
         // What a restore brings back is tested through the manager in LearnedAutoTests.
+    }
+
+    @Test func aBackupThatCannotBeReadIsNotOfferedForRestore() throws {
+        let defaults = defaultsRegistry.makeDefaults(prefix: "CommandHandlerTests")
+        // A backup stored the way the manager stores one, whose learning no version can read.
+        let backup: [String: Any] = ["date": 0.0, "model": Data("not learning".utf8).base64EncodedString()]
+        defaults.set(try JSONSerialization.data(withJSONObject: [backup]), forKey: "redlight.learning.backups")
+        let f = CommandFixture(defaults: defaults)
+        #expect(f.handler.snapshot().learning?.backups == 0)
+        do {
+            _ = try f.handler.execute(.learn(.restore))
+            Issue.record("Reported a restore that brought nothing back")
+        } catch let error as CommandError {
+            #expect(error.code == .invalidInput)
+            #expect(error.message.contains("no earlier learning"))
+        }
+        #expect(f.manager.learnedAnchorCount == 0)
     }
 
     @Test func invalidBedtimesAreRejectedBeforeInterrupting() throws {
@@ -740,6 +772,34 @@ private struct CommandFixture {
         expectError(.system) { _ = try f.handler.execute(.update) }
         #expect(f.manager.isSliderInteractionCurrent(token))
         #expect(f.state.pending.isEmpty)
+    }
+
+    @Test func updateWhileTheUpdaterIsBusySucceedsAndChecksOnceTheUpdaterIsFree() throws {
+        let f = makeFixture()
+        // This copy has an updater, but Sparkle is in the middle of a check of its own, as it
+        // is just after it starts.
+        @MainActor final class Sparkle { var canCheck = false }
+        let sparkle = Sparkle()
+        var checks = 0
+        var turns: [@MainActor @Sendable () -> Void] = []
+        let pending = PendingUpdateCheck(canCheck: { sparkle.canCheck }, check: { checks += 1 },
+                                         nextTurn: { turns.append($0) })
+        let handler = CommandHandler(manager: f.manager, services: CommandServices(
+            appearance: { false }, setAppearance: { _ in },
+            login: { Status.Login(enabled: false, requiresApproval: false) }, setLogin: { _ in },
+            update: { pending.request() }, quit: {}, version: { "1.2.3-test" },
+            deferAction: { f.state.pending.append($0) }, canUpdate: { true }))
+
+        #expect(try handler.execute(.update).running)
+        for action in f.state.pending { action() }
+        #expect(checks == 0 && pending.hasPendingCheck)
+
+        sparkle.canCheck = true
+        pending.availabilityChanged()
+        for turn in turns { turn() }
+        #expect(checks == 1 && !pending.hasPendingCheck)
+        pending.availabilityChanged()
+        #expect(turns.count == 1 && checks == 1)
     }
 
     @Test func statusAndDisplayListNeverInterruptActivePreview() throws {

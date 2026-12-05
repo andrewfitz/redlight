@@ -253,7 +253,8 @@ enum RedlightApp {
             update: { Updater.shared.checkForUpdates() },
             quit: { NSApplication.shared.terminate(nil) },
             version: { AboutInfo.version() },
-            canUpdate: { Updater.shared.canCheckForUpdates },
+            // A busy updater is not an unavailable one: Updater holds the check until it is free.
+            canUpdate: { Updater.shared.isAvailable },
             appRules: { appRules.statusRules },
             changeApps: { try appRules.apply($0) }
         ))
@@ -283,10 +284,12 @@ enum RedlightApp {
                 // The colour temp the displays are heading for, an app's Hold or Shift included.
                 MenuBarIcon.Level(isActive: manager.isAnyActive, showsTint: manager.isTintShowing,
                                   intensity: manager.effectiveTarget.intensity)
-            }) {
+            }, isPeeking: { manager.isPeekShowing }) {
                 MenuBarView(manager: manager, launchAtLogin: launchAtLogin, handler: handler,
                             openShortcuts: { shortcutsWindow.show() }, apps: appRules)
-                    .onAppear { installer.offerPrivilegedInstallOnPopoverOpen() }
+                    // The password prompt runs out of process; the main thread stays free while
+                    // it is up. Not `.task`, which a closing popover would cancel.
+                    .onAppear { Task { await installer.offerPrivilegedInstallOnPopoverOpen() } }
             }
         }
     }

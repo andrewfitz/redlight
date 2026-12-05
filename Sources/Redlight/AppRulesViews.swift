@@ -303,44 +303,57 @@ struct AppRuleEditor: View {
 }
 
 /// A compact rule picker that keeps the app row readable at the menu bar popover width.
-private struct AppRuleMenu: View {
+struct AppRuleMenu: View {
     let name: String
     let selection: AppRule.Kind
     let select: (AppRule.Kind) -> Void
 
     @Environment(\.emberPalette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.emberIsLeaving) private var isLeaving
 
     var body: some View {
         let ink = selection == .pause ? palette.warning : palette.text
-        // A plain button's menu draws its label as written; a picker's menu lays the title
-        // out itself and ran it into the chevron.
-        Menu {
-            ForEach(AppRule.Kind.allCases, id: \.self) { kind in
-                Button {
-                    if kind != selection { select(kind) }
-                } label: {
-                    if kind == selection { Label(kind.title, systemImage: "checkmark") } else { Text(kind.title) }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(selection.title)
-                    .font(.ember(12, .medium))
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .accessibilityHidden(true)
-            }
-            .foregroundStyle(ink)
-            .padding(.horizontal, 8)
-            .frame(width: 72, height: 22)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.fillStrong))
-            .contentShape(Rectangle())
+        let label = HStack(spacing: 4) {
+            Text(selection.title)
+                .font(.ember(12, .medium))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .semibold))
+                .accessibilityHidden(true)
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
+        .foregroundStyle(ink)
+        .padding(.horizontal, 8)
+        .frame(width: 72, height: 22)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.fillStrong))
+        .contentShape(Rectangle())
+        Group {
+            if isLeaving {
+                // Out of play there is no menu to Tab to or open, only its label. A disabled
+                // menu would not do: a plain button fades when disabled. So the label is
+                // drawn as the menu draws it, faded only as a plain button is in a popover
+                // that is disabled.
+                label.opacity(isEnabled ? 1 : 0.5)
+            } else {
+                // A plain button's menu draws its label as written; a picker's menu lays the
+                // title out itself and ran it into the chevron.
+                Menu {
+                    ForEach(AppRule.Kind.allCases, id: \.self) { kind in
+                        Button {
+                            if kind != selection { select(kind) }
+                        } label: {
+                            if kind == selection { Label(kind.title, systemImage: "checkmark") } else { Text(kind.title) }
+                        }
+                    }
+                } label: {
+                    label
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+            }
+        }
         .fixedSize()
         .help("Pause hides the tint. Hold shows set values. Shift adds them to what Auto or Manual shows.")
         .accessibilityElement(children: .ignore)
