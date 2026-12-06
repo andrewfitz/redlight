@@ -68,14 +68,72 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
             popover.performClose(sender)
             return
         }
+        let event = NSApp.currentEvent
+        let click = event.flatMap { Self.isMouseClick($0) ? $0 : nil }
+        // The click on the icon that closed the popover is not also one that opens it again.
+        if let closed = closingClickTime, let click, click.timestamp - closed < Self.closingClickWindow {
+            closingClickTime = nil
+            return
+        }
+        closingClickTime = nil
+        let button = sender.window.map { $0.convertToScreen(sender.convert(sender.bounds, to: nil)) }
+        let screens = NSScreen.screens.map { (frame: $0.frame, visible: $0.visibleFrame) }
+        guard let rect = Self.anchorRect(button: button, click: click == nil ? nil : NSEvent.mouseLocation,
+                                         screens: screens, thickness: NSStatusBar.system.thickness) else { return }
+        let anchor = PopoverAnchorWindow(rect: rect)
+        anchor.orderFront(nil)
+        self.anchor = anchor
         // Leave room for the popover's arrow and shadow above the content.
-        let maximumHeight = sender.window?.screen.map { $0.visibleFrame.height - 30 } ?? .greatestFiniteMagnitude
+        let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: rect.midX, y: rect.midY)) } ?? sender.window?.screen
+        let maximumHeight = screen.map { $0.visibleFrame.height - 30 } ?? .greatestFiniteMagnitude
         let popover = Self.makePopover(maximumHeight: maximumHeight, content: content())
         self.popover = popover
         popover.delegate = self
         NSApplication.shared.activate()
-        popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+        guard let view = anchor.contentView else { return }
+        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
         Self.prepareShown(popover)
+    }
+
+    /// A shown popover hangs from its view's window and moves with it. On macOS 27 a status
+    /// item's own window is not always where the menu bar draws its icon, and is moved about
+    /// as the menu bar is laid out, so the popover went with it across the screen, away from
+    /// the icon. It hangs instead from a window of its own, put where the icon was clicked.
+    private var anchor: PopoverAnchorWindow?
+    /// When a click on the icon closed the popover, so the same click does not open it again:
+    /// the popover no longer hangs from the icon, so the icon is outside it.
+    private var closingClickTime: TimeInterval?
+    /// A press and its release on the icon, or a press that both closes and acts.
+    static let closingClickWindow: TimeInterval = 1
+
+    static func isMouseClick(_ event: NSEvent) -> Bool {
+        [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp].contains(event.type)
+    }
+
+    /// Where the popover hangs from, in screen coordinates: the icon as the menu bar shows it.
+    ///
+    /// `button` is the status item's frame on screen as its window reports it; `click` is
+    /// the pointer, when a click opened the popover. A click in a screen's menu bar is where
+    /// the icon is: the button's frame is used when it is there under the pointer, and
+    /// otherwise a slot of the button's width centred on the click. Without a click (the
+    /// keyboard or VoiceOver) the button's frame is all there is.
+    static func anchorRect(button: CGRect?, click: CGPoint?,
+                           screens: [(frame: CGRect, visible: CGRect)], thickness: CGFloat) -> CGRect? {
+        func menuBar(_ screen: (frame: CGRect, visible: CGRect)) -> CGRect {
+            // With the menu bar hidden the visible frame reaches the top: the bar's own height.
+            let height = max(thickness, screen.frame.maxY - screen.visible.maxY)
+            return CGRect(x: screen.frame.minX, y: screen.frame.maxY - height, width: screen.frame.width, height: height)
+        }
+        guard let click,
+              let bar = screens.lazy.map(menuBar).first(where: { $0.insetBy(dx: 0, dy: -1).contains(click) })
+        else { return button.flatMap { $0.isEmpty ? nil : $0 } }
+        if let button, !button.isEmpty, bar.insetBy(dx: 0, dy: -1).contains(CGPoint(x: button.midX, y: button.midY)),
+           click.x >= button.minX - 2, click.x <= button.maxX + 2 {
+            return button
+        }
+        let width = min(max(button?.width ?? thickness, thickness), 64)
+        let x = min(max(click.x - width / 2, bar.minX), bar.maxX - width)
+        return CGRect(x: x, y: bar.minY, width: width, height: bar.height)
     }
 
     /// What a popover needs as soon as `show` returns and its window exists: the surface, so
@@ -216,6 +274,17 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         popover.contentViewController?.view.window?.makeKey()
     }
 
+    func popoverWillClose(_ notification: Notification) {
+        guard let popover, notification.object as? NSPopover === popover,
+              let event = NSApp.currentEvent, Self.isMouseClick(event),
+              event.type == .leftMouseDown || event.type == .rightMouseDown else { return }
+        // A press on the icon, in its own window or where the popover hangs from.
+        let onIcon = event.window != nil && event.window === statusItem.button?.window
+        if onIcon || anchor?.frame.insetBy(dx: -2, dy: -2).contains(NSEvent.mouseLocation) == true {
+            closingClickTime = event.timestamp
+        }
+    }
+
     func popoverDidClose(_ notification: Notification) {
         guard let popover, notification.object as? NSPopover === popover else { return }
         statusItem.button?.highlight(false)
@@ -223,7 +292,31 @@ final class StatusItemController: NSObject, NSPopoverDelegate {
         statusItem.button?.setAccessibilityHelp("Open Redlight controls")
         // The next presentation owns a fresh controller and SwiftUI state.
         self.popover = nil
+        anchor?.close()
+        anchor = nil
     }
+}
+
+/// An invisible window over the status item's icon for the popover to hang from. It takes
+/// no clicks: they reach the icon beneath it.
+final class PopoverAnchorWindow: NSWindow {
+    init(rect: CGRect) {
+        super.init(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        contentView = NSView(frame: CGRect(origin: .zero, size: rect.size))
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        ignoresMouseEvents = true
+        isExcludedFromWindowsMenu = true
+        animationBehavior = .none
+        level = .statusBar
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        setAccessibilityElement(false)
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
 }
 
 /// Work for a later pass of the main run loop. Unlike a block on the main queue or a task
