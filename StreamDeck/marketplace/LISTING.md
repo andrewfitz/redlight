@@ -6,10 +6,10 @@ Control Redlight on Mac or Windows from Stream Deck. Adjust color temperature an
 
 Hold the Peek key to see true colors, then release it to restore the previous state. Separate Pause and Resume keys control the timed pause.
 
-Requires Redlight 2.0.0 and Stream Deck software 7.1 or later. Install and open Redlight before using the plugin.
+Requires Redlight 2.1.0 and Stream Deck software 7.1 or later. Install and open Redlight before using the plugin.
 
-- Mac requires macOS 14 or later. [Redlight 2.0.0 for Mac](https://github.com/andrewfitz/redlight/releases/download/v2.0.0/Redlight-2.0.0.dmg)
-- Windows requires Windows 11 24H2 or later. The per-user Redlight installer includes the CLI. Elgato lists Intel and AMD processors in its Windows software requirements and describes Windows on Arm compatibility as limited. [Elgato system requirements](https://help.elgato.com/hc/en-us/articles/34512594204049-Elgato-Stream-Deck-Software-System-Requirements)
+- Mac requires macOS 14 or later. [Redlight 2.1.0 for Mac](https://github.com/andrewfitz/redlight/releases/download/v2.1.0/Redlight-2.1.0.dmg)
+- Windows requires Windows 11 24H2 or later. The per-user Redlight installer includes the CLI. [Redlight 2.1.0 for Windows](https://github.com/andrewfitz/redlight/releases/tag/v2.1.0) Elgato lists Intel and AMD processors in its Windows software requirements and describes Windows on Arm compatibility as limited. [Elgato system requirements](https://help.elgato.com/hc/en-us/articles/34512594204049-Elgato-Stream-Deck-Software-System-Requirements)
 
 AI assisted with plugin development, listing copy, and supporting artwork. The previews illustrate the plugin’s controls with example readings.
 
@@ -26,7 +26,7 @@ Adds Windows support and updates the action-list and plugin icons, including dis
 
 ## Before submission
 
-Use the GitHub release page as the companion app link in Maker Console. Add the Windows download to that release before submitting the Windows listing. Select your organization's intended pricing in Maker Console. [Redlight 2.0.0 release](https://github.com/andrewfitz/redlight/releases/tag/v2.0.0)
+Use the GitHub release page as the companion app link in Maker Console. Select your organization's intended pricing in Maker Console. [Redlight 2.1.0 release](https://github.com/andrewfitz/redlight/releases/tag/v2.1.0)
 
 The Windows action smoke passed against the installed CLI using ARM64 Node and x64 Node under emulation. Physical Stream Deck keys, dials, and the desktop software on Windows remain unverified. The plugin resolves `%LOCALAPPDATA%\Programs\Redlight\redlight.exe` by default. Set `REDLIGHT_CLI_PATH` to an absolute path to the executable for a custom installation.
 

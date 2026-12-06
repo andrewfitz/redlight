@@ -15,7 +15,7 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-For Windows 11 on AMD64 or ARM64, see the [Windows app and installation guide](Windows/README.md); Windows builds are not on a release yet. The features described below apply to the Mac app.
+For Windows 11 on AMD64 or ARM64, see the [Windows app and installation guide](Windows/README.md); Windows builds are on the same releases as the Mac app. The features described below apply to the Mac app.
 
 A macOS menu bar app with independent control of each display, including Sidecar iPads. Auto follows the local sun. Control it from
 the popover, keyboard shortcuts, the command line, Siri and Shortcuts, Control Center or a Stream Deck.

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.1.0 - 2026-12-06
 
 - **Redlight for Windows** (in `Windows/`, for Windows 11 24H2 or later on x64 and ARM64): a notification-area app with the same controls, Auto curve, learning and per-app rules as the Mac, sharing its Swift solar and learning code. It ships as a per-user setup EXE and a portable ZIP for each architecture, attached to the same GitHub release as the Mac app, and updates itself from those releases. The Windows builds are not code-signed, so Windows SmartScreen asks once before Setup runs; updates are checked against a signed update manifest before they install. See the [Windows guide](Windows/README.md).
 - The Stream Deck plugin also works with Redlight for Windows.

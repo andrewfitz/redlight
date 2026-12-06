@@ -4,7 +4,7 @@ Redlight runs in the Windows notification area. The panel gives you a switch for
 
 ## Install and try it
 
-Windows installers are not published yet. They will be attached to a [GitHub release](https://github.com/andrewfitz/redlight/releases) alongside the Mac app. Until then, build a copy as described in [Build and verify](#build-and-verify).
+Download Setup for your PC's architecture (x64 or ARM64) from the [latest GitHub release](https://github.com/andrewfitz/redlight/releases/latest), which also carries the Mac app. To build a copy yourself, see [Build and verify](#build-and-verify).
 
 Redlight supports Windows 11 version 24H2 (build 26100) and later. On an AMD or Intel PC, open the **win-x64 setup EXE**. On a Windows on Arm PC, open the **win-arm64 setup EXE**. Run it from your normal Windows account and follow the wizard. The installer includes the app, so installation works offline. Open **Redlight** from the Finish page or the Start menu. Click the sun in the notification area to open the controls.
 
