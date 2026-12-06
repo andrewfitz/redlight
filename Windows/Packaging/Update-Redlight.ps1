@@ -103,22 +103,22 @@ function Get-UpdateMessage([string]$Name, [string]$ManifestVersion, [string]$Mac
 function Get-VerifiedManifest([string]$Path) {
     if ([IO.FileInfo]::new($Path).Length -gt 128KB) { throw 'Update manifest exceeds the size limit.' }
     $data = Import-PowerShellDataFile -LiteralPath $Path
-    if ($data.Version -cne $Version -or $data.Architecture -cne $architecture -or
-        $data.FileName -cne $fileName -or $data.SHA256 -isnot [string] -or $data.SHA256 -cnotmatch '\A[0-9a-f]{64}\z' -or
-        $data.Signature -isnot [string] -or $data.Signature.Length -gt 1024) {
+    if ($data['Version'] -cne $Version -or $data['Architecture'] -cne $architecture -or
+        $data['FileName'] -cne $fileName -or $data['SHA256'] -isnot [string] -or $data['SHA256'] -cnotmatch '\A[0-9a-f]{64}\z' -or
+        $data['Signature'] -isnot [string] -or $data['Signature'].Length -gt 1024) {
         throw 'Unexpected update manifest metadata.'
     }
-    try { $signature = [Convert]::FromBase64String($data.Signature) }
+    try { $signature = [Convert]::FromBase64String($data['Signature']) }
     catch { throw 'Update manifest signature mismatch.' }
     $key = [Security.Cryptography.RSA]::Create()
     try {
         $key.FromXmlString([IO.File]::ReadAllText($updatePublicKey))
-        if ($key.KeySize -lt 3072 -or !$key.VerifyData((Get-UpdateMessage $fileName $Version $architecture $data.SHA256),
+        if ($key.KeySize -lt 3072 -or !$key.VerifyData((Get-UpdateMessage $fileName $Version $architecture $data['SHA256']),
                 $signature, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)) {
             throw 'Update manifest signature mismatch.'
         }
     } finally { $key.Dispose() }
-    return @{ SHA256 = $data.SHA256 }
+    return @{ SHA256 = $data['SHA256'] }
 }
 
 function Assert-VerifiedArchive([string]$Path, [string]$Hash) {
