@@ -34,8 +34,9 @@ enum CLIParser {
       display list
       display <number|name|all> [invert] <on|off|toggle>
       apps list | apps clear | apps remove <bundle-id>
-      apps set <bundle-id> pause | hold <color> <white> [saturation] | shift <±color> <±white> [±saturation]
-        While that app is in front: no tint, these values, or this much added to the sliders.
+      apps set <bundle-id> pause | colored | hold <color> <white> [saturation] | shift <±color> <±white> [±saturation]
+        While that app is in front: no tint, the tint in full color, these values, or this much
+        added to the sliders.
       appearance <light|dark|toggle>
       login <on|off> | update | quit
     Use --json for machine-readable output, --help for help, --version for version.
@@ -220,14 +221,16 @@ enum CLIParser {
     }
 
     static let appsUsage = "apps list | apps clear | apps set <bundle-id> <rule> | apps remove <bundle-id>"
-    static let appRuleUsage = "apps set <bundle-id> pause | hold <color> <white> [saturation] | shift <±color> <±white> [±saturation]"
+    static let appRuleUsage = "apps set <bundle-id> pause | colored | hold <color> <white> [saturation] | shift <±color> <±white> [±saturation]"
 
-    /// `pause`, `hold 40 70` or `shift -10 +5`: the words after `apps set <bundle-id>`.
+    /// `pause`, `colored`, `hold 40 70` or `shift -10 +5`: the words after `apps set <bundle-id>`.
     private static func appRule(_ words: ArraySlice<String>) throws -> AppRule {
         let words = Array(words)
         switch words.first {
         case "pause" where words.count == 1:
             return .pause
+        case "colored" where words.count == 1:
+            return .colored
         case "hold", "shift":
             let values = words.dropFirst().compactMap(Double.init)
             guard (2...3).contains(values.count), values.count == words.count - 1 else {

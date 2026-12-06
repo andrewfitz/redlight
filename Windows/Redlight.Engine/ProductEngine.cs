@@ -528,6 +528,8 @@ public sealed partial class ProductEngine : IDisposable
                 "shift" => new(Shift(target.Color, rule.Color, settings.Limits.Color),
                     Shift(target.Whitepoint, rule.Whitepoint, settings.Limits.Whitepoint),
                     Math.Clamp(target.Saturation + (saturationSupported ? rule.Saturation ?? 0 : 0), 0, 100)),
+                // Full color keeps the tint and leaves out the saturation pass.
+                "colored" => target with { Saturation = 100 },
                 _ => target
             };
         }

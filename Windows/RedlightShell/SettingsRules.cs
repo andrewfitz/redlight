@@ -8,7 +8,7 @@ namespace RedlightShell;
 
 internal sealed partial class SettingsPage
 {
-    private static readonly string[] RuleKinds = ["pause", "hold", "shift"];
+    private static readonly string[] RuleKinds = ["pause", "hold", "shift", "colored"];
 
     private void BuildRules()
     {
@@ -20,7 +20,7 @@ internal sealed partial class SettingsPage
         var editor = Card("Add or edit a rule");
         var identity = Input("App identity", "RuleAppId", placeholder: "Executable path, name or package ID");
         var displayName = Input("Display name (optional)", "RuleAppName");
-        var kind = Choice("When the app is active", "RuleKind", ["Pause Redlight", "Hold levels", "Shift levels"], 0, draft: true);
+        var kind = Choice("When the app is active", "RuleKind", ["Pause Redlight", "Hold levels", "Shift levels", "Full color (no Saturation)"], 0, draft: true);
         var levels = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
         var color = Input("Color (%)", "RuleColor", "50");
         var whitepoint = Input("White point (%)", "RuleWhitePoint", "75");
@@ -79,7 +79,7 @@ internal sealed partial class SettingsPage
 
         void UpdateKind()
         {
-            levels.Visibility = kind.SelectedIndex == 0 ? Visibility.Collapsed : Visibility.Visible;
+            levels.Visibility = kind.SelectedIndex is 0 or 3 ? Visibility.Collapsed : Visibility.Visible;
             levelHelp.Text = kind.SelectedIndex == 2
                 ? "Add an offset from −100 to 100 to the current levels."
                 : "Use fixed levels from 0 to 100.";
@@ -102,6 +102,7 @@ internal sealed partial class SettingsPage
             {
                 1 => $"Hold color {RuleLevel(values, "color", "0")}%, white point {RuleLevel(values, "whitepoint", "0")}%",
                 2 => $"Shift color {RuleLevel(values, "color", "0")}%, white point {RuleLevel(values, "whitepoint", "0")}%",
+                3 => "Colored: full color, no Saturation",
                 _ => "Pause",
             };
             if (Number(values, "saturation") is not null)
@@ -137,7 +138,7 @@ internal sealed partial class SettingsPage
             var type = kind.SelectedIndex;
             var key = RuleKinds[type];
             var values = new Dictionary<string, int>();
-            if (type != 0)
+            if (type is 1 or 2)
             {
                 var minimum = type == 1 ? 0 : -100;
                 if (!Percent(color.Text, minimum, 100, out var c) ||

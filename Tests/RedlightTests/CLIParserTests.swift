@@ -56,6 +56,7 @@ import Testing
             (["learn", "restore"], .learn(.restore)),
             (["apps", "list"], .appsList), (["apps", "clear"], .apps(.clear)),
             (["apps", "set", "com.adobe.Photoshop", "pause"], .apps(.set("com.adobe.Photoshop", .pause))),
+            (["apps", "set", "com.sublimetext.4", "colored"], .apps(.set("com.sublimetext.4", .colored))),
             (["apps", "set", "com.adobe.Photoshop", "hold", "40", "70", "0"],
              .apps(.set("com.adobe.Photoshop", .hold(color: 40, whitepoint: 70, saturation: 0)))),
             (["apps", "set", "com.apple.Photos", "shift", "0", "0", "-60"],
@@ -216,12 +217,12 @@ import Testing
         }
         #expect(message(["apps"]) == "Usage: redlight apps list | apps clear | apps set <bundle-id> <rule> | apps remove <bundle-id>")
         #expect(message(["apps", "set", "a.b"])
-                == "Usage: redlight apps set <bundle-id> pause | hold <color> <white> [saturation] | shift <±color> <±white> [±saturation]")
+                == "Usage: redlight apps set <bundle-id> pause | colored | hold <color> <white> [saturation] | shift <±color> <±white> [±saturation]")
         #expect(message(["apps", "set", "a b", "pause"]).contains("bundle ID"))
         #expect(message(["apps", "set", "a.b", "hold", "120", "0"]).contains("from 0 to 100"))
         #expect(message(["apps", "set", "a.b", "shift", "120", "0"]).contains("from -100 to 100"))
         #expect(CLIParser.help.contains("apps list | apps clear | apps remove <bundle-id>"))
-        #expect(CLIParser.help.contains("apps set <bundle-id> pause | hold <color> <white> [saturation] | shift <±color> <±white> [±saturation]"))
+        #expect(CLIParser.help.contains("apps set <bundle-id> pause | colored | hold <color> <white> [saturation] | shift <±color> <±white> [±saturation]"))
     }
 
     @Test func emptyDisplayListWritesNoPhantomRow() async {

@@ -182,7 +182,7 @@ final class ShortcutController {
     @discardableResult
     private func step(_ action: ShortcutAction) -> Bool {
         guard let (channel, percent) = action.step else { return false }
-        if let app = manager.activeApp, let rule = manager.activeAppRule {
+        if let app = manager.activeApp, let rule = manager.activeAppRule, rule.hasAmounts {
             return step(rule, of: app, channel: channel, by: percent)
         }
         let before = channel == .color ? manager.intensity : manager.whitepoint

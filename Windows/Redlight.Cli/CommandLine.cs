@@ -25,7 +25,7 @@ public static class CommandLine
           display list
           display <number|name|all> [invert] <on|off|toggle>
           apps list | apps clear | apps remove <app-id>
-          apps set <app-id> pause | hold <color> <white> [saturation] | shift <±color> <±white> [±saturation]
+          apps set <app-id> pause | colored | hold <color> <white> [saturation] | shift <±color> <±white> [±saturation]
           appearance <light|dark|toggle>
           login <on|off> | update [--open] | quit | popover | show
         Use --json for machine-readable output, --help for help, --version for version.
@@ -152,8 +152,8 @@ public static class CommandLine
             return Case("apps", Case("clear"));
         if (words is ["remove", var id])
             return Case("apps", Case("remove", AppId(id)));
-        if (words is ["set", var target, "pause"])
-            return Case("apps", Case("set", AppId(target), Case("pause")));
+        if (words is ["set", var target, "pause" or "colored"])
+            return Case("apps", Case("set", AppId(target), Case(words[2])));
         if (words.Length is 5 or 6 && words[0] == "set" && words[2] is "hold" or "shift")
         {
             var kind = words[2];

@@ -2152,7 +2152,8 @@ final class DisplayManager {
     /// order:
     ///
     /// 1. The global target: Auto (the curve, learning) or Manual. A rule never changes it.
-    /// 2. The app rule: a Hold replaces both channels; a Shift adds slider percent.
+    /// 2. The app rule: a Hold replaces both channels; a Shift adds slider percent; Colored
+    ///    keeps both and shows full color.
     /// 3. Limits: in Auto a Shift stays inside Auto's flags, and a Fixed channel takes none;
     ///    a Hold is held only to each channel's own range.
     ///
@@ -2164,6 +2165,8 @@ final class DisplayManager {
         switch rule {
         case nil, .pause?:
             return target
+        case .colored?:
+            return OutputPair(intensity: target.intensity, whitepoint: target.whitepoint, saturation: 1)
         case .hold(let color, let whitepoint, let level)?:
             return OutputPair(intensity: SliderPercent.unit(color),
                               whitepoint: WhitepointScale.output(percent: Double(whitepoint)),
@@ -2214,7 +2217,7 @@ final class DisplayManager {
         let range: ClosedRange<Double> = output == .intensity ? 0...1 : 0.25...1
         let next: AppRule
         switch rule {
-        case .pause:
+        case .pause, .colored:
             return rule
         case .hold:
             next = rule.with(channel, SliderPercent.whole(toModel(clamp(value, to: range), output) * 100))
@@ -2245,6 +2248,7 @@ final class DisplayManager {
         let start: AppRule
         switch kind {
         case .pause: return .pause
+        case .colored: return .colored
         case .hold: start = .hold(color: 0, whitepoint: 0)
         case .shift: start = .shift(color: 0, whitepoint: 0)
         }
@@ -2402,7 +2406,8 @@ final class DisplayManager {
     /// True while the app in front has a Pause rule.
     var isPausedForApp: Bool { activeApp?.rule == .pause }
 
-    /// The app in front's Hold or Shift, which shapes the output; nil for none or a Pause.
+    /// The app in front's Hold, Shift or Colored rule, which shapes the output; nil for none
+    /// or a Pause.
     var activeAppRule: AppRule? { Self.outputRule(activeApp?.rule) }
 
     private static func outputRule(_ rule: AppRule?) -> AppRule? {
@@ -3392,10 +3397,11 @@ final class DisplayManager {
     /// Somebody can be looking at a tinted screen that Auto is driving: time that counts as
     /// evidence. Narrower than `isSomeonePresent`: a pause, a peek, an app with a Pause or a
     /// Hold or a flag being dragged stop the evidence, not the person. Time in an app with a
-    /// Shift counts: the model holds Auto's own day, without the shift, and so does a tick.
+    /// Shift or Colored rule counts: the model holds Auto's own day, without the shift, and
+    /// so does a tick.
     private var isAttended: Bool {
         adaptiveEnabled && isOn && !isPaused && !isPeeking
-            && activeApp.map({ $0.rule.kind == .shift }) ?? true
+            && activeApp.map({ $0.rule.kind == .shift || $0.rule.kind == .colored }) ?? true
             && previewIntensityValue == nil && previewWhitepointValue == nil
             && isSomeonePresent
     }

@@ -19,7 +19,7 @@ internal sealed class EmberAppRules : UserControl
 {
     private const int IconSize = 18;
     private const int Step = 5;
-    private static readonly string[] Kinds = ["pause", "hold", "shift"];
+    private static readonly string[] Kinds = ["pause", "hold", "shift", "colored"];
     private static readonly IEqualityComparer<string> IgnoreCase = StringComparer.OrdinalIgnoreCase;
 
     private readonly EmberPalette palette;
@@ -56,7 +56,7 @@ internal sealed class EmberAppRules : UserControl
         toggle.MinHeight = 34;
         toggle.Padding = new Thickness(12, 6, 12, 6);
         toggle.CornerRadius = new CornerRadius(12);
-        ToolTipService.SetToolTip(toggle, "While one of these apps is in front: Pause hides the tint, Hold shows set values, Shift moves what Auto or Manual shows.");
+        ToolTipService.SetToolTip(toggle, "While one of these apps is in front: Pause hides the tint, Hold shows set values, Shift moves what Auto or Manual shows, Colored keeps the tint in full color without Saturation.");
         toggle.Click += async (_, _) => await SetExpanded(!expanded);
 
         var heading = Line(6, GridLength.Auto, Star, GridLength.Auto);
@@ -265,7 +265,7 @@ internal sealed class EmberAppRules : UserControl
         ToolTipService.SetToolTip(name, rule.Id);
         EmberControls.Column(row, name, 1);
 
-        var kind = RowButton("", $"AppRuleKind-{rule.Id}", $"Rule for {rule.Name}, {Title(rule.Kind)}", 72, 22);
+        var kind = RowButton("", $"AppRuleKind-{rule.Id}", $"Rule for {rule.Name}, {Title(rule.Kind)}", 80, 22);
         kind.Background = palette.Raised;
         kind.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         kind.Padding = new Thickness(8, 4, 8, 4);
@@ -292,7 +292,7 @@ internal sealed class EmberAppRules : UserControl
                 item.IsChecked = item.Text == Title(rule.Kind);
         };
         kind.Flyout = menu;
-        ToolTipService.SetToolTip(kind, "Pause hides the tint. Hold shows set values. Shift adds them to what Auto or Manual shows.");
+        ToolTipService.SetToolTip(kind, "Pause hides the tint. Hold shows set values. Shift adds them to what Auto or Manual shows. Colored keeps the tint in full color, without Saturation.");
         EmberControls.Column(row, kind, 2);
         var remove = RowButton("", $"AppRuleRemove-{rule.Id}", $"Remove the rule for {rule.Name}", 18, 18);
         remove.Content = new Border
@@ -308,7 +308,7 @@ internal sealed class EmberAppRules : UserControl
         EmberControls.Column(row, remove, 3);
         content.Children.Add(row);
 
-        if (rule.Kind == "pause")
+        if (rule.Kind is "pause" or "colored")
             return;
         var shift = rule.Kind == "shift";
         AddAmount(rule, "Color temp", "color", rule.Color, shift, value => rule with { Color = value });
@@ -475,7 +475,7 @@ internal sealed class EmberAppRules : UserControl
     private static object SetRule(Rule rule, string? name = null)
     {
         var values = new Dictionary<string, int>();
-        if (rule.Kind != "pause")
+        if (rule.Kind is not ("pause" or "colored"))
         {
             values.Add("color", rule.Color);
             values.Add("whitepoint", rule.Whitepoint);
@@ -493,7 +493,7 @@ internal sealed class EmberAppRules : UserControl
 
     private Rule ConvertRule(Rule old, string kind)
     {
-        if (kind == "pause")
+        if (kind is "pause" or "colored")
             return old with { Kind = kind, Color = 0, Whitepoint = 0, Saturation = null };
 
         int Convert(string channel, int configured)

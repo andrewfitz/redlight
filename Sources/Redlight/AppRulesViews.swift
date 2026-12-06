@@ -32,7 +32,7 @@ final class PopoverAppContext {
     var target: Target? {
         guard let apps, let app, let bundleID = app.bundleID,
               apps.recentApp?.processID == app.processID,
-              let rule = apps.rule(for: bundleID), rule.shapesOutput else { return nil }
+              let rule = apps.rule(for: bundleID), rule.hasAmounts else { return nil }
         return Target(bundleID: bundleID, name: app.name, rule: rule)
     }
 
@@ -240,7 +240,7 @@ struct AppRuleEditor: View {
                 .help("Remove \(name)")
                 .accessibilityLabel("Remove the rule for \(name)")
             }
-            if entry.rule.shapesOutput {
+            if entry.rule.hasAmounts {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach([CommandChannel.color, .whitepoint], id: \.self) { channel in
                         amountRow(channel.displayName, amount: entry.rule.amount(channel) ?? 0, isShift: entry.rule.kind == .shift) {
@@ -325,7 +325,7 @@ struct AppRuleMenu: View {
         }
         .foregroundStyle(ink)
         .padding(.horizontal, 8)
-        .frame(width: 72, height: 22)
+        .frame(width: 80, height: 22)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(palette.fillStrong))
         .contentShape(Rectangle())
         Group {
@@ -355,7 +355,7 @@ struct AppRuleMenu: View {
             }
         }
         .fixedSize()
-        .help("Pause hides the tint. Hold shows set values. Shift adds them to what Auto or Manual shows.")
+        .help("Pause hides the tint. Hold shows set values. Shift adds them to what Auto or Manual shows. Colored keeps the tint in full color, without Saturation.")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Rule for \(name)")
         .accessibilityValue(selection.title)
@@ -366,6 +366,7 @@ struct AppRuleMenu: View {
         case .pause: "exclamationmark.triangle"
         case .hold: "lock"
         case .shift: "arrow.left.arrow.right"
+        case .colored: "paintpalette"
         }
     }
 }

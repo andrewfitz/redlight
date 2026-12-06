@@ -16,6 +16,7 @@ try
     SaturationUnavailable(Path.Combine(root, "saturation-unavailable"));
     PopupRuleSliders(Path.Combine(root, "rule-sliders"));
     SaturationDragPreview(Path.Combine(root, "saturation-preview"));
+    ColoredRuleKeepsTheTint(Path.Combine(root, "colored-rule"));
     AutoAndSunrise(Path.Combine(root, "auto"));
     DeviceLocationTravel(Path.Combine(root, "device-location"));
     DeviceLocationChoice(Path.Combine(root, "device-choice"));
@@ -144,6 +145,36 @@ static void SaturationDragPreview(string path)
     clock.Advance(TimeSpan.FromSeconds(2));
     TryPreview(engine, """{"command":"saturationPreview","value":0}""");
     Check(output.Effects[0].Saturation == 58, "An app saturation override takes priority over the global preview.");
+}
+
+// A Colored rule keeps the global tint and leaves out the saturation pass, which slows
+// apps that redraw with OpenGL under the compositor overlay.
+static void ColoredRuleKeepsTheTint(string path)
+{
+    var output = new TestOutput();
+    var clock = new ManualClock();
+    using var engine = new ProductEngine(path, output, clock: clock);
+    engine.SetDisplays(Displays());
+    Send(engine, """{"command":"master","value":true}""");
+    Send(engine, """{"command":"color","value":55}""");
+    Send(engine, """{"command":"saturation","value":30}""");
+    Send(engine, """{"command":"saturationEnabled","value":true}""");
+    clock.Advance(TimeSpan.FromSeconds(3));
+    engine.Refresh();
+    Check(output.Effects[0].Saturation == 30, "Global saturation must reach the output before the rule applies.");
+    engine.SetForegroundApp(new("sublime_text.exe", "Sublime Text"));
+    var colored = Send(engine, """{"command":"appsSet","bundleID":"sublime_text.exe","rule":{"colored":{}}}""");
+    clock.Advance(TimeSpan.FromSeconds(3));
+    engine.Refresh();
+    Check(colored.Color.Target == colored.Color.Set && colored.Saturation.Target == 100,
+        "A Colored rule must keep the tint and show full color.");
+    Check(output.Effects[0].Saturation == 100, "A Colored rule must leave the saturation pass out.");
+    Check(colored.AppRules.Single().Rule.TryGetProperty("colored", out var stored) &&
+          stored.EnumerateObject().Count() == 0, "A Colored rule is stored without amounts.");
+    engine.SetForegroundApp(new("explorer.exe", "Explorer"));
+    clock.Advance(TimeSpan.FromSeconds(3));
+    engine.Refresh();
+    Check(output.Effects[0].Saturation == 30, "Leaving the app must restore global saturation.");
 }
 
 static void PopupRuleSliders(string path)

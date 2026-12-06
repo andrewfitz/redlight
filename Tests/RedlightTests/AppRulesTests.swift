@@ -395,6 +395,38 @@ private func close(_ a: Double, _ b: Double, _ tolerance: Double = 1e-5) -> Bool
                 == .hold(color: 35, whitepoint: 65))
     }
 
+    /// Colored keeps the tint as Auto or Manual shows it and takes Saturation out, so the
+    /// compositor's grayscale pass is not drawn while the app is in front.
+    @Test func aColoredRuleKeepsTheTintInFullColor() throws {
+        let manager = rig.manager()
+        manager.setEnabled(true, for: 1)
+        manager.intensity = 0.45
+        manager.whitepoint = 0.8
+        manager.saturation = 0.2
+        manager.saturationEnabled = true
+        let global = manager.effectiveTarget
+        #expect(close(global.saturation, 0.2))
+        manager.setActiveApp(.photoshop(.colored))
+        let colored = manager.effectiveTarget
+        #expect(close(colored.intensity, global.intensity))
+        #expect(close(colored.whitepoint, global.whitepoint))
+        #expect(colored.saturation == 1)
+        #expect(manager.activeAppRule == .colored)
+        #expect(!AppRule.colored.hasAmounts)
+        #expect(AppRule.colored.saturation == 100)
+        #expect(AppRule.colored.text == "colored")
+        // Nothing to edit: the sliders keep editing Auto or Manual.
+        #expect(manager.rule(.colored, showing: 0.1, on: .color) == .colored)
+        #expect(manager.rule(.colored, showingSaturation: 0.3) == .colored)
+        #expect(manager.rule(.hold(color: 10, whitepoint: 90), steppedBy: 5, on: .color) != .colored)
+        #expect(manager.rule(.colored, replacing: .hold(color: 10, whitepoint: 90)) == .colored)
+        #expect(manager.rule(AppRule.Kind.colored, replacing: .shift(color: 5, whitepoint: 0)) == .colored)
+        let round = try JSONDecoder().decode(AppRule.self, from: JSONEncoder().encode(AppRule.colored))
+        #expect(round == .colored)
+        manager.setActiveApp(nil)
+        #expect(close(manager.effectiveTarget.saturation, 0.2))
+    }
+
     @Test(arguments: [false, true]) func appSaturationFadesAndRestoresTheGlobalLevel(auto: Bool) throws {
         let manager = rig.manager(ruleFade: 0.4)
         manager.adaptiveEnabled = auto
@@ -429,7 +461,7 @@ private func close(_ a: Double, _ b: Double, _ tolerance: Double = 1e-5) -> Bool
     /// The resolver's table: each rule, in Manual and in Auto, with and without a Fixed
     /// channel, and under a pause and a peek, on the displays and in the status.
     @Test func theResolverTable() {
-        let rules: [AppRule?] = [nil, .pause, .hold(color: 40, whitepoint: 70),
+        let rules: [AppRule?] = [nil, .pause, .colored, .hold(color: 40, whitepoint: 70),
                                  .shift(color: -20, whitepoint: 10), .shift(color: 50, whitepoint: -50)]
         for auto in [false, true] {
             for fixed in [false, true] {
@@ -459,7 +491,7 @@ private func close(_ a: Double, _ b: Double, _ tolerance: Double = 1e-5) -> Bool
                     }
                     let expected: (intensity: Double, whitepoint: Double)
                     switch rule {
-                    case nil, .pause?:
+                    case nil, .pause?, .colored?:
                         expected = model
                     case .hold(let color, let white, _)?:
                         expected = (SliderPercent.unit(color), WhitepointScale.output(percent: Double(white)))

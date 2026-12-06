@@ -12,7 +12,7 @@ internal sealed record StoredRule(string BundleID, string Name, string Kind, int
 {
     public AppStatus ToStatus(string? name = null)
     {
-        object value = Kind == "pause" ? new { } : new { Color, Whitepoint, Saturation };
+        object value = Kind is "pause" or "colored" ? new { } : new { Color, Whitepoint, Saturation };
         var rule = new Dictionary<string, object> { [Kind] = value };
         return new(BundleID, name ?? Name, JsonSerializer.SerializeToElement(rule, CommandReply.JsonOptions));
     }
@@ -433,13 +433,19 @@ internal sealed class SettingsStore
                 kind = properties[0].Name;
                 levels = properties[0].Value;
             }
-            if (kind is not ("pause" or "hold" or "shift"))
+            if (kind is not ("pause" or "hold" or "shift" or "colored"))
                 continue;
             var floor = kind == "shift" ? -100 : 0;
             var color = ReadRuleAmount(levels, "color", floor);
             var whitepoint = ReadRuleAmount(levels, "whitepoint", floor);
             var saturation = ReadRuleAmount(levels, "saturation", floor);
-            if (kind != "pause" && (color == null || whitepoint == null))
+            if (kind is "colored")
+            {
+                color = 0;
+                whitepoint = 0;
+                saturation = null;
+            }
+            else if (kind != "pause" && (color == null || whitepoint == null))
                 continue;
             if (kind == "hold" && saturation == 100)
                 saturation = null;

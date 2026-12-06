@@ -10,9 +10,12 @@ enum AppRule: Codable, Sendable, Equatable {
     case hold(color: Int, whitepoint: Int, saturation: Int? = nil)
     /// This much added to what Auto or Manual shows: −100…100 each.
     case shift(color: Int, whitepoint: Int, saturation: Int? = nil)
+    /// Full color: the tint as Auto or Manual shows it, without saturation. Saturation below
+    /// 100% is a full-screen compositor pass, which slows apps that redraw with OpenGL.
+    case colored
 
     enum Kind: String, Codable, Sendable, CaseIterable {
-        case pause, hold, shift
+        case pause, hold, shift, colored
 
         /// "Pause", as Settings and the popover show it.
         var title: String { rawValue.prefix(1).uppercased() + rawValue.dropFirst() }
@@ -26,6 +29,7 @@ enum AppRule: Codable, Sendable, Equatable {
         case pause
         case hold(color: Double, whitepoint: Double, saturation: Double?)
         case shift(color: Double, whitepoint: Double, saturation: Double?)
+        case colored
     }
 
     init(from decoder: Decoder) throws {
@@ -33,6 +37,7 @@ enum AppRule: Codable, Sendable, Equatable {
         case .pause: self = .pause
         case .hold(let c, let w, let s): try self.init(kind: .hold, color: c, whitepoint: w, saturation: s)
         case .shift(let c, let w, let s): try self.init(kind: .shift, color: c, whitepoint: w, saturation: s)
+        case .colored: self = .colored
         }
     }
 
@@ -44,6 +49,7 @@ enum AppRule: Codable, Sendable, Equatable {
         let c = Int(color.rounded()), w = Int(whitepoint.rounded()), s = saturation.map { Int($0.rounded()) }
         switch kind {
         case .pause: self = .pause
+        case .colored: self = .colored
         case .hold: self = .hold(color: c, whitepoint: w, saturation: s == 100 ? nil : s)
         case .shift: self = .shift(color: c, whitepoint: w, saturation: s)
         }
@@ -54,23 +60,33 @@ enum AppRule: Codable, Sendable, Equatable {
         case .pause: .pause
         case .hold: .hold
         case .shift: .shift
+        case .colored: .colored
         }
     }
 
     /// True for a rule that changes the colour rather than hiding it.
     var shapesOutput: Bool { self != .pause }
 
-    /// Nil follows the global saturation switch and level.
+    /// True for a Hold or Shift, whose amounts the sliders and shortcuts edit.
+    var hasAmounts: Bool {
+        switch self {
+        case .hold, .shift: true
+        case .pause, .colored: false
+        }
+    }
+
+    /// Nil follows the global saturation switch and level. A Colored rule holds full color.
     var saturation: Int? {
         switch self {
         case .pause: nil
+        case .colored: 100
         case .hold(_, _, let value), .shift(_, _, let value): value
         }
     }
 
     func withSaturation(_ amount: Int?) -> AppRule {
         switch self {
-        case .pause: self
+        case .pause, .colored: self
         case .hold(let color, let whitepoint, _):
             .hold(color: color, whitepoint: whitepoint, saturation: amount.flatMap { $0 >= 100 ? nil : max(0, $0) })
         case .shift(let color, let whitepoint, _):
@@ -80,7 +96,7 @@ enum AppRule: Codable, Sendable, Equatable {
 
     func amount(_ channel: CommandChannel) -> Int? {
         switch self {
-        case .pause: nil
+        case .pause, .colored: nil
         case .hold(let color, let whitepoint, _), .shift(let color, let whitepoint, _):
             channel == .color ? color : whitepoint
         }
@@ -89,7 +105,7 @@ enum AppRule: Codable, Sendable, Equatable {
     /// The same rule with one channel's amount replaced, clamped to the rule's range.
     func with(_ channel: CommandChannel, _ amount: Int) -> AppRule {
         switch self {
-        case .pause:
+        case .pause, .colored:
             return self
         case .hold(let color, let whitepoint, _):
             let value = min(100, max(0, amount))
@@ -103,7 +119,7 @@ enum AppRule: Codable, Sendable, Equatable {
     /// Throws unless every amount is finite and in its rule's range.
     func validated() throws -> AppRule {
         switch self {
-        case .pause:
+        case .pause, .colored:
             break
         case .hold(let color, let whitepoint, _):
             guard [color, whitepoint, saturation].compactMap({ $0 }).allSatisfy({ (0...100).contains($0) }) else {
@@ -122,6 +138,7 @@ enum AppRule: Codable, Sendable, Equatable {
     var text: String {
         switch self {
         case .pause: "pause"
+        case .colored: "colored"
         case .hold(let color, let whitepoint, _):
             "hold color temp \(Self.percent(color)), white point \(Self.percent(whitepoint))" + (saturation.map { ", saturation \(Self.percent($0))" } ?? "")
         case .shift(let color, let whitepoint, _):

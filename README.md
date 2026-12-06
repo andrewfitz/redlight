@@ -100,7 +100,7 @@ Free, source-available blue light filter mac app that:
 - **Redesign**: a new popover, a setting-sun menu bar icon that shows how deep the filter is, a new app icon, the same colours in light and dark, and slides between Auto, Manual and Settings that stay smooth on fast displays
 - **Saturation**: take colour out of the screen, down to grayscale
 - **Kelvin**: show Color Temp as the colour temperature your display actually shows, calibrated to its colour profile, and set it as `redlight color 3400K`
-- **Per-App** rules on the popover: Pause, Hold or Shift the tint while an app is in front
+- **Per-App** rules on the popover: Pause, Hold, Shift or Colored while an app is in front
 - **Learn my adjustments**: Auto learns how you set each slider at each time of day
 - **Clear by**: a wake time for Auto, alongside Deepest by
 - **Keep Night Shift off**, so the two tints do not stack
@@ -176,6 +176,9 @@ Open **Per-App** on the popover, above Settings, and add any running app; it sta
 - **Shift**: a signed amount is added to whatever Auto or Manual shows, so the app follows
   the sun a little warmer or cooler than everything else. In Auto it stays inside the limit
   flags, and a Fixed slider is left alone.
+- **Colored**: the tint stays as Auto or Manual shows it, in full colour, without
+  Saturation. Saturation below 100% redraws the whole screen through the compositor, which
+  can slow apps that draw with OpenGL, such as Sublime Text; Colored turns it off for them.
 
 Color temp, white point, and saturation use whole percentages in the sliders, saved presets,
 per-app rules, CLI status, and Shortcuts. Fractional CLI inputs and settings from older
@@ -351,6 +354,7 @@ redlight apps set com.apple.FinalCut pause
 redlight apps set com.adobe.Photoshop hold 85 90
 redlight apps set com.apple.Safari shift -10 0
 redlight apps set com.apple.Preview shift 0 0 -100  # grayscale, keeping the current warmth and white point
+redlight apps set com.sublimetext.4 colored  # full colour in Sublime Text, keeping the tint
 redlight apps list               # also: remove <bundle-id>, clear
 redlight appearance dark
 redlight login on
@@ -365,7 +369,7 @@ redlight --version
 - Applying a preset turns Adaptive off and fades over two seconds. Setting a level while Adaptive is on shifts its curve within the limits
 - `on`, `toggle` and `resume` end a pause. While paused, `status` reports off and the minutes left
 - `pause <minutes>` while already paused replaces the running pause
-- `apps` takes bundle identifiers. `hold` takes Color temp then White point, 0 to 100; `shift` takes them signed, −100 to 100. Both take an optional third number for saturation. `apps list` prints one app per line, its bundle ID first. While an app with a rule is in front, the status line of `status` ends with its name and rule, such as “ · Photoshop: hold”, and `status` still reports on; `status --json` has it as `activeApp`, and every rule as `appRules`
+- `apps` takes bundle identifiers. `hold` takes Color temp then White point, 0 to 100; `shift` takes them signed, −100 to 100. Both take an optional third number for saturation. `colored` and `pause` take no numbers. `apps list` prints one app per line, its bundle ID first. While an app with a rule is in front, the status line of `status` ends with its name and rule, such as “ · Photoshop: hold”, and `status` still reports on; `status --json` has it as `activeApp`, and every rule as `appRules`
 - `color`, `whitepoint` and `saturation` and their steps change Auto or Manual, never an app's rule. Saturation runs from grayscale at 0% to full color at 100%, before the red filter and white point. In `status`, `set` is that value and `target` what the displays are given, an app's Hold or Shift included
 - `status --json` reports the location source (`auto`, `manual` or `timeZone`), never the coordinates
 - `status --json` reports learning as `enabled`, the parts of the day learned (`anchors`, and `colorAnchors` and `whitepointAnchors` for each slider) `summary`, a sentence for each slider, and `backups`, the resets `learn restore` can bring back

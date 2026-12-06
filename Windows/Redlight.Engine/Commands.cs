@@ -693,8 +693,8 @@ public sealed partial class ProductEngine
         (string Kind, Arguments Values) parsed = rule.ValueKind == JsonValueKind.Object
             ? ParseRule(rule)
             : (String(args.Get("kind", "rule")), args);
-        if (parsed.Kind is not ("pause" or "hold" or "shift"))
-            throw Invalid("A rule must be pause, hold, or shift.");
+        if (parsed.Kind is not ("pause" or "hold" or "shift" or "colored"))
+            throw Invalid("A rule must be pause, hold, shift, or colored.");
         var lower = parsed.Kind == "shift" ? -100 : 0;
         int Read(JsonElement value)
         {
@@ -704,7 +704,7 @@ public sealed partial class ProductEngine
             return (int)Math.Round(number, MidpointRounding.AwayFromZero);
         }
         var stored = new StoredRule(previous?.BundleID ?? id, name, parsed.Kind);
-        if (parsed.Kind != "pause")
+        if (parsed.Kind is not ("pause" or "colored"))
         {
             var saturation = parsed.Values.Get("saturation");
             int? amount = saturation.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ? null : Read(saturation);

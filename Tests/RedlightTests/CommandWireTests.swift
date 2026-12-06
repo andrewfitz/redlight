@@ -230,6 +230,7 @@ import Testing
         for (command, json) in [
             (RedlightCommand.appsList, #"{"appsList":{}}"#),
             (.apps(.set("com.adobe.Photoshop", .pause)), #"{"apps":{"_0":{"set":{"_0":"com.adobe.Photoshop","_1":{"pause":{}}}}}}"#),
+            (.apps(.set("com.sublimetext.4", .colored)), #"{"apps":{"_0":{"set":{"_0":"com.sublimetext.4","_1":{"colored":{}}}}}}"#),
             (.apps(.set("com.adobe.Photoshop", .hold(color: 40, whitepoint: 70))),
              #"{"apps":{"_0":{"set":{"_0":"com.adobe.Photoshop","_1":{"hold":{"color":40,"whitepoint":70}}}}}}"#),
             (.apps(.set("com.adobe.Photoshop", .shift(color: -10, whitepoint: 5))),

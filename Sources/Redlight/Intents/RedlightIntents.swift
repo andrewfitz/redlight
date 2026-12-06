@@ -451,10 +451,10 @@ struct TurnOffRedlightWakeTimeIntent: AppIntent {
 }
 
 enum RedlightAppRuleKind: String, AppEnum {
-    case pause, hold, shift
+    case pause, hold, shift, colored
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "App Rule"
     static let caseDisplayRepresentations: [Self: DisplayRepresentation] = [
-        .pause: "Pause", .hold: "Hold", .shift: "Shift",
+        .pause: "Pause", .hold: "Hold", .shift: "Shift", .colored: "Colored",
     ]
 }
 
@@ -464,7 +464,7 @@ enum RedlightAppRuleKind: String, AppEnum {
 struct SetRedlightAppRuleIntent: AppIntent {
     static let title: LocalizedStringResource = "Set Redlight App Rule"
     static let description = IntentDescription(
-        "While this app is in front: Pause hides the color filter, Hold shows its own Color Temp and White Point (0 to 100; 100 is no tint), and Shift adds its amounts (-100 to 100) to what Auto or Manual shows. Leave saturation empty to follow the global setting. Use the app's bundle ID, such as com.adobe.Photoshop.")
+        "While this app is in front: Pause hides the color filter, Hold shows its own Color Temp and White Point (0 to 100; 100 is no tint), Shift adds its amounts (-100 to 100) to what Auto or Manual shows, and Colored keeps the tint in full color, without Saturation. Leave saturation empty to follow the global setting. Use the app's bundle ID, such as com.adobe.Photoshop.")
     static let openAppWhenRun = false
     @Parameter(title: "Bundle ID") var bundleID: String
     @Parameter(title: "Rule", default: .pause) var rule: RedlightAppRuleKind
@@ -501,7 +501,7 @@ struct SetRedlightAppRuleIntent: AppIntent {
         self.bundleID = bundleID
         self.rule = rule
         switch rule {
-        case .pause: break
+        case .pause, .colored: break
         case .hold:
             if let color { holdColor = color }
             if let whitepoint { holdWhitepoint = whitepoint }
@@ -515,6 +515,7 @@ struct SetRedlightAppRuleIntent: AppIntent {
     var appRule: AppRule {
         switch rule {
         case .pause: .pause
+        case .colored: .colored
         case .hold: .hold(color: holdColor, whitepoint: holdWhitepoint, saturation: holdSaturation)
         case .shift: .shift(color: shiftColor, whitepoint: shiftWhitepoint, saturation: shiftSaturation)
         }
