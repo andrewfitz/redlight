@@ -4,20 +4,20 @@ Redlight runs in the Windows notification area. The panel gives you a switch for
 
 ## Install and try it
 
-Signed Windows installers are not published yet. They will be attached to a [GitHub release](https://github.com/andrewfitz/redlight/releases) alongside the Mac app; until then, build an unsigned copy as described in [Build and verify](#build-and-verify).
+Windows installers are not published yet. They will be attached to a [GitHub release](https://github.com/andrewfitz/redlight/releases) alongside the Mac app. Until then, build a copy as described in [Build and verify](#build-and-verify).
 
 Redlight supports Windows 11 version 24H2 (build 26100) and later. On an AMD or Intel PC, open the **win-x64 setup EXE**. On a Windows on Arm PC, open the **win-arm64 setup EXE**. Run it from your normal Windows account and follow the wizard. The installer includes the app, so installation works offline. Open **Redlight** from the Finish page or the Start menu. Click the sun in the notification area to open the controls.
 
 If you are switching from a portable copy, turn off **Launch at login** in that copy if you enabled it, then choose **Settings → Quit** before opening the installer. Your display preferences carry over.
 
-Signed release installers use the name `Redlight-<version>-win-<architecture>-setup.exe`. The testing installer ends in `-setup-unsigned.exe` and asks you to confirm installation of the development build. Windows may show **Unknown publisher** for that build.
+Installers are named `Redlight-<version>-win-<architecture>-setup.exe`. They are not code-signed, so the first time you open one, Windows SmartScreen shows **Windows protected your PC**. Choose **More info → Run anyway**. Check the file against the `.sha256` file beside it on the release page if you want to confirm the download. Windows blocks unsigned apps outright while [Smart App Control](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003) is on, with no per-app exception, so Redlight runs only after Smart App Control is turned off.
 
 Run the newer installer to upgrade. Setup preserves preferences and the existing launch-at-login choice. Fresh installations start Redlight at login by default. You can change **Launch at login** in Redlight’s Settings. If Windows requires approval, open **Task Manager → Startup apps**, select **Redlight.Host** (the Redlight icon), and choose **Enable**. To remove the app, open **Windows Settings → Apps → Installed apps → Redlight → Uninstall**.
 
-For portable use, extract the matching **win-x64** or **win-arm64** ZIP and open **RedlightShell.exe**. Installed and portable copies use the same preferences. For scripted deployment of a signed ZIP, run the following command in Windows PowerShell from the extracted folder.
+For portable use, extract the matching **win-x64** or **win-arm64** ZIP and open **RedlightShell.exe**. Installed and portable copies use the same preferences. For scripted deployment from the ZIP, run the following command in Windows PowerShell from the extracted folder.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy AllSigned -File .\Install-Redlight.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Redlight.ps1
 ```
 
 Add `-NoStartAtLogin` to opt out of login startup or `-AddToPath` to use the CLI from a new terminal. Setup removes the PATH entry it added during uninstall.
@@ -53,7 +53,7 @@ The CLI, panel, tray, and global shortcuts control a single background host in y
 
 Settings looks for releases that match the Windows architecture. A Windows on Arm PC checks for ARM64 packages even if the running copy is x64. Use **Check for updates automatically** to control scheduled checks. You can still check from Settings or with `redlight.exe update`.
 
-On an eligible signed per-user installation, **Update automatically** enables background download and verification. A normal **Quit** applies a staged update while that setting is on. With it off, **Check for updates** retrieves release information. Choose **Download version …** to download and verify an available signed update, then **Install version … and restart** to apply it and reopen Redlight. Portable and unsigned builds provide a release-page link for manual upgrades.
+On a copy installed with Setup, **Update automatically** enables background download and verification. A normal **Quit** applies a staged update while that setting is on. With it off, **Check for updates** retrieves release information. Choose **Download version …** to download and verify an available update, then **Install version … and restart** to apply it and reopen Redlight. Each release carries an update manifest signed with Redlight's update key, and the installed updater checks that signature and the download's checksum before installing. Portable copies provide a release-page link for manual upgrades.
 
 ### Diagnostics and self-test
 
@@ -117,7 +117,7 @@ The notification-area packages built from `2d97663` passed interactive tests on 
 
 ## Build and verify
 
-The [Windows release runbook](Packaging/RELEASE-SIGNING.md) covers signed packages, publisher verification and the shared macOS and Windows release tag.
+The [Windows release runbook](Packaging/RELEASING.md) covers the shared macOS and Windows release, update signing and crash symbols.
 
 The native build requires Swift, the .NET SDK version in the repository’s `global.json`, Visual Studio 2022 or newer with the C++ tools, CMake 3.27 or newer, and the Windows 11 10.0.26100.0 SDK. Run the validation script in PowerShell 7 on the matching host architecture. Supply an external build directory for the SDK outputs and self-contained packages. To update the WinUI dependencies, regenerate both Windows runtime graphs with `dotnet restore Windows/RedlightShell/RedlightShell.csproj --force-evaluate -p:RestoreLockedMode=false -p:Platform=x64`, then verify the changes to `Windows/RedlightShell/packages.lock.json`.
 

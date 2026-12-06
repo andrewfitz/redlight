@@ -211,7 +211,7 @@ jobs:
               $summary.shortcuts = 'passed'
               if ($env:TEST_INSTALL -eq 'true') {
                   $summary.installer = 'failed'
-                  $setup = Get-Item -LiteralPath (Join-Path $archive.DirectoryName ($archive.BaseName + '-setup-unsigned.exe'))
+                  $setup = Get-Item -LiteralPath (Join-Path $archive.DirectoryName ($archive.BaseName + '-setup.exe'))
                   $hash = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash
                   $sidecar = (Get-Content -LiteralPath ($setup.FullName + '.sha256') -Raw).TrimEnd()
                   if ($sidecar -ine "$hash  $($setup.Name)") { throw 'Setup checksum or file name differs from its sidecar.' }

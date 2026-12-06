@@ -62,9 +62,6 @@ internal static class InstalledUpdater
 
     private static Process? Launch(InstalledUpdateFiles files, string mode, string? version, bool relaunch = false)
     {
-        if (!files.IsVerified)
-            return null;
-
         string system = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0");
         var start = new ProcessStartInfo(Path.Combine(system, "powershell.exe"))
         {

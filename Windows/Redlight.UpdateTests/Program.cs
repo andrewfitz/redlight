@@ -4,9 +4,9 @@ using System.Text;
 using System.Text.Json;
 using Redlight.Updates;
 
-if (args is ["--signed-handoff", var fixtureVersion])
+if (args is ["--installed-handoff", var fixtureVersion])
 {
-    // This executable is signed and placed at the installed host path by test-signed-update.ps1.
+    // test-update.ps1 places this executable at the installed host path.
     var installedVersionPath = Path.Combine(AppContext.BaseDirectory, "VERSION");
     var installedVersion = File.ReadAllText(installedVersionPath);
     Assert(await InstalledUpdater.RunAsync("Probe", null, CancellationToken.None), "Managed updater probe failed.");

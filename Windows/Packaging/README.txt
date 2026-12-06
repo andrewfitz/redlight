@@ -16,24 +16,20 @@ and stop Redlight, choose Settings > Quit or run .\redlight.exe quit.
 Install or upgrade
 ------------------
 Download the matching -setup.exe from
-https://github.com/andrewfitz/redlight/releases, confirm Andrew Fitzgerald
-in the Digital Signatures tab of its file properties, and open Setup.
-Follow the installer to install or upgrade for your Windows account.
-The unsigned development installer is labeled as such and asks for
-explicit consent before it installs.
+https://github.com/andrewfitz/redlight/releases and open it. Redlight is
+not code-signed, so Windows SmartScreen may say "Windows protected your
+PC". Choose More info, then Run anyway. Follow the installer to install
+or upgrade for your Windows account. Windows blocks unsigned apps while
+Smart App Control is on, so turn it off in Windows Security to use
+Redlight.
 
-For manual installation from a signed ZIP, extract the complete archive
-into a new folder and open Windows PowerShell there. Use this command
-to verify the setup script signature and confirm the publisher.
+For manual installation from the ZIP, extract the complete archive into
+a new folder, open Windows PowerShell there, and run the setup script.
 
-    Get-AuthenticodeSignature -LiteralPath .\Install-Redlight.ps1 | Format-List Status,SignerCertificate
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Redlight.ps1
 
-Run the verified setup script.
-
-    powershell.exe -NoProfile -ExecutionPolicy AllSigned -File .\Install-Redlight.ps1
-
-Setup verifies the signed package inventory and product binaries before
-installing for your Windows user. Open Redlight from Start. To restore the
+Setup checks every file against the package inventory before installing
+for your Windows user. Open Redlight from Start. To restore the
 displays in an emergency, open Redlight - Reset display from Start or run
 redlight.exe reset --force from Windows+R. Stream Deck discovers the
 installed CLI the next time its plugin launches.
@@ -46,7 +42,7 @@ its entry on uninstall. An earlier redlight.exe on PATH takes precedence.
 Redlight starts at login after a new installation. Pass -NoStartAtLogin
 to opt out, or change the preference in Settings. Upgrades keep your
 existing preference. Open the newer Setup to upgrade, or extract the
-matching release ZIP into a new folder and run the signed setup command.
+matching release ZIP into a new folder and run the setup command.
 If Windows interrupts an upgrade, the next sign-in repairs the
 installation and keeps your launch-at-login preference.
 

@@ -3,13 +3,11 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('\A[0-9]+\.[0-9]+\.[0-9]+\z')][string]$Version,
     [Parameter(Mandatory)][string]$ArchiveDirectory,
-    [Parameter(Mandatory)][ValidatePattern('\A[0-9A-Fa-f]{40}\z')][string]$SigningCertificateThumbprint,
     [Parameter(Mandatory)][string]$OutputDirectory
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if (!$IsWindows) { throw 'Release package Authenticode verification requires Windows.' }
 
 $packageId = 'AndrewFitzgerald.Redlight'
 $schemaVersion = '1.10.0'
@@ -23,14 +21,10 @@ $installers = foreach ($architecture in 'x64', 'arm64') {
     $name = "$payload.zip"
     $archive = Get-Item -LiteralPath (Join-Path $ArchiveDirectory $name)
 
-    # Prevent writes to the ZIP while verification and hashing read the same bytes.
-    $stream = [IO.File]::Open($archive.FullName, 'Open', 'Read', 'Read')
-    try {
-        & (Join-Path $PSScriptRoot 'verify-signed-package.ps1') -Archive $archive.FullName `
-            -SigningCertificateThumbprint $SigningCertificateThumbprint
-        $hash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash
-    } finally {
-        $stream.Dispose()
+    # Hash the exact bytes downloaded from the release and match them to the release checksum.
+    $hash = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash
+    if ((Get-Content -LiteralPath "$($archive.FullName).sha256" -Raw).TrimEnd() -cne "$($hash.ToLowerInvariant())  $name") {
+        throw "$name does not match its release checksum."
     }
 
     @"

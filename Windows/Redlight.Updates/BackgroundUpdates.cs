@@ -21,7 +21,7 @@ public sealed class BackgroundUpdates : IDisposable
 {
     private const string Portable = "This is a portable copy. You can still check for updates.";
     private const string CustomProfile = "Automatic installation is available only with the default Redlight profile.";
-    private const string Unverified = "Automatic installation requires a verified signature. You can still check for updates.";
+    private const string Unverified = "Automatic installation is unavailable for this copy. Reinstall Redlight with Setup to restore it. You can still check for updates.";
     private const string StageFailed = "The update could not be downloaded and verified. Redlight will wait before retrying.";
     private const string ManualStageFailed = "The update could not be downloaded and verified. You can try again.";
     private readonly object gate = new();

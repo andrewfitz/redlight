@@ -8,7 +8,7 @@ internal static class BackgroundUpdateTests
         var root = Directory.CreateTempSubdirectory("Redlight-Updates-");
         try
         {
-            bool signed = false, verified = false;
+            bool installed = false, verified = false;
             var operations = new List<string>();
             var response = new TaskCompletionSource<UpdateResult>(TaskCreationOptions.RunContinuationsAsynchronously);
             var cleaned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -30,7 +30,7 @@ internal static class BackgroundUpdateTests
                         cleaned.TrySetResult();
                     return Task.FromResult(mode switch
                     {
-                        "Probe" => signed,
+                        "Probe" => installed,
                         "Stage" => verified && version == release.AvailableVersion,
                         "Cleanup" => true,
                         _ => throw new InvalidOperationException($"Unexpected updater operation: {mode}")
@@ -70,9 +70,9 @@ internal static class BackgroundUpdateTests
                 Assert(host.Snapshot.AvailableVersion == release.AvailableVersion && !host.Snapshot.CanInstallOnQuit &&
                     !host.RequestDownload(release.AvailableVersion) &&
                     !host.TryInstallOnQuit() && operations.SequenceEqual(["Probe"]) &&
-                    host.Snapshot.EligibilityReason?.Contains("verified signature", StringComparison.Ordinal) == true,
-                    "Unsigned installed builds discover updates without staging.");
-                signed = true;
+                    host.Snapshot.EligibilityReason?.Contains("Reinstall Redlight with Setup", StringComparison.Ordinal) == true,
+                    "Installations whose updater fails its probe discover updates without staging.");
+                installed = true;
                 clock.Advance(TimeSpan.FromMinutes(11));
                 await host.RequestCheck();
                 Assert(host.Snapshot.CanInstallOnQuit && host.Snapshot.StagedVersion is null && !host.TryInstallOnQuit(),

@@ -31,54 +31,12 @@ Filename: "{localappdata}\Programs\Redlight\RedlightShell.exe"; Description: "Op
 [Code]
 var
   InstallProgress: TOutputMarqueeProgressWizardPage;
-#if UnsignedBuild == "1"
-  DevelopmentConsent: TInputOptionWizardPage;
-#endif
 
 procedure InitializeWizard;
 begin
-#if UnsignedBuild == "1"
-  DevelopmentConsent := CreateInputOptionPage(wpWelcome,
-    'Unsigned development build', 'Windows cannot verify this build''s publisher.',
-    'Only install this build if you obtained it from a source you trust.',
-    False, False);
-  DevelopmentConsent.Add('Install this unsigned development build');
-#endif
   InstallProgress := CreateOutputMarqueeProgressPage('Installing Redlight',
     'Please wait while Setup verifies and installs Redlight for your Windows account.');
 end;
-
-#if UnsignedBuild == "1"
-function NextButtonClick(CurPageID: Integer): Boolean;
-begin
-  Result := True;
-  if (CurPageID = DevelopmentConsent.ID) and not WizardSilent then
-  begin
-    Result := DevelopmentConsent.Values[0];
-    if not Result then
-      MsgBox('Select the box to continue with this unsigned development build.',
-        mbInformation, MB_OK);
-  end;
-end;
-
-function HasDevelopmentConsent: Boolean;
-var
-  Index: Integer;
-begin
-  if not WizardSilent then
-  begin
-    Result := DevelopmentConsent.Values[0];
-    Exit;
-  end;
-  Result := False;
-  for Index := 1 to ParamCount do
-    if CompareText(ParamStr(Index), '/ALLOWUNSIGNED') = 0 then
-    begin
-      Result := True;
-      Exit;
-    end;
-end;
-#endif
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
@@ -87,14 +45,6 @@ var
   ExitCode: Integer;
 begin
   Result := '';
-#if UnsignedBuild == "1"
-  if not HasDevelopmentConsent then
-  begin
-    Result := 'Unsigned development builds require explicit consent. Use the wizard or pass /ALLOWUNSIGNED.';
-    Log(Result);
-    Exit;
-  end;
-#endif
   if not WizardSilent then
   begin
     InstallProgress.SetText('Preparing the installation files...', '');
@@ -110,9 +60,6 @@ begin
         ExpandConstant('{tmp}\Invoke-RedlightSetup.ps1') + '" -Archive "' +
         ExpandConstant('{tmp}\payload.zip') + '" -PackageName "{#PackageName}"' +
         ' -SHA256 "{#ArchiveHash}" -FailureFile "' + FailureFile + '"';
-#if UnsignedBuild == "1"
-      Arguments := Arguments + ' -AllowUnsignedPackage';
-#endif
       if not WizardSilent then
         InstallProgress.SetText('Verifying and installing Redlight...', 'This can take a minute.');
       if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),

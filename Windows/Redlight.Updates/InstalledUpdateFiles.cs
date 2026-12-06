@@ -1,11 +1,10 @@
-using Redlight.Security;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 namespace Redlight.Updates;
 
-// Locks the canonical install directories and signed file handles before a child resolves its script path.
+// Locks the canonical install directories and updater files before a child resolves its script path.
 internal sealed class InstalledUpdateFiles : IDisposable
 {
     private const uint ReadAttributes = 0x80;
@@ -17,7 +16,6 @@ internal sealed class InstalledUpdateFiles : IDisposable
     private readonly List<SafeFileHandle> handles = [];
 
     internal string ScriptPath { get; }
-    internal bool IsVerified { get; }
 
     internal InstalledUpdateFiles(string hostPath)
     {
@@ -27,9 +25,8 @@ internal sealed class InstalledUpdateFiles : IDisposable
         {
             Open(Path.GetDirectoryName(install)!, directory: true);
             Open(install, directory: true);
-            var host = Open(hostPath, directory: false);
-            var script = Open(ScriptPath, directory: false);
-            IsVerified = Authenticode.SameVerifiedPublisher(hostPath, host, ScriptPath, script);
+            Open(hostPath, directory: false);
+            Open(ScriptPath, directory: false);
         }
         catch
         {

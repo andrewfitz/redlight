@@ -4,8 +4,7 @@ param(
     [Parameter(Mandatory)][string]$Archive,
     [Parameter(Mandatory)][ValidatePattern('\ARedlight-\d+\.\d+\.\d+-win-(arm64|x64)\z')][string]$PackageName,
     [Parameter(Mandatory)][ValidatePattern('\A[0-9a-f]{64}\z')][string]$SHA256,
-    [Parameter(Mandatory)][string]$FailureFile,
-    [switch]$AllowUnsignedPackage
+    [Parameter(Mandatory)][string]$FailureFile
 )
 
 Set-StrictMode -Version Latest
@@ -21,13 +20,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $extracted)
     $setup = Join-Path (Join-Path $extracted $PackageName) 'Install-Redlight.ps1'
-    if (!$AllowUnsignedPackage) {
-        $signature = Get-AuthenticodeSignature -LiteralPath $setup
-        if ($signature.Status -ne 'Valid' -or !$signature.SignerCertificate) {
-            throw 'Windows could not verify the Redlight publisher. Download Setup from the official release page.'
-        }
-    }
-    & $setup -AllowUnsignedPackage:$AllowUnsignedPackage
+    & $setup
 } catch {
     [IO.File]::WriteAllText($FailureFile, $_.Exception.Message, [Text.UTF8Encoding]::new($false))
     exit 1

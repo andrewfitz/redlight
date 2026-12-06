@@ -274,9 +274,6 @@ public sealed class RedlightClient : IProductClient
         if (!File.Exists(path))
             throw new FileNotFoundException("Redlight's command host is missing from its installation.", path);
 
-        using var host = File.OpenRead(path);
-        HostAuthenticode.VerifySibling(path, host);
-
         try
         {
             return DetachedProcess.Start(path, breakAwayFromJob: true);

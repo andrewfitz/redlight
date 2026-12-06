@@ -64,10 +64,10 @@ This comparison checks registration and the sampled files. A matching manifest d
 
 Use a fresh disposable standard Windows account on the physical PC. Keep the desktop unlocked. If you already installed or used Redlight in your normal account, run this check from a different account and leave your normal copy and settings in place.
 
-Download the standalone Setup EXE and its `.sha256` sidecar for the same architecture and build as the kit. Put those two files in the extracted folder beside the product ZIP and its checksum. Open native Windows PowerShell in that folder and run the following command. This example uses x64. On ARM64, use the `win-arm64` archive and Setup names. Use the exact file names from your build, including `-unsigned` when supplied.
+Download the standalone Setup EXE and its `.sha256` sidecar for the same architecture and build as the kit. Put those two files in the extracted folder beside the product ZIP and its checksum. Open native Windows PowerShell in that folder and run the following command. This example uses x64. On ARM64, use the `win-arm64` archive and Setup names. Use the exact file names from your build.
 
 ```powershell
-powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\test-install.ps1 -ManualPhysical -Archive .\Redlight-2.0.0-win-x64.zip -SetupExe .\Redlight-2.0.0-win-x64-setup-unsigned.exe
+powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File .\test-install.ps1 -ManualPhysical -Archive .\Redlight-2.0.0-win-x64.zip -SetupExe .\Redlight-2.0.0-win-x64-setup.exe
 ```
 
 The check verifies both checksums and confirms that Setup embeds the exact kit ZIP. It stops if it finds an existing per-user installation, Redlight settings, registration or active Redlight process. When prompted, type `TEST SETUP` to approve installing, reinstalling and removing the fixture. Press Enter to decline. The automated check uses the standalone Setup EXE in silent mode, then opens the installed app and tests running-host reinstall, registered ordinary and quiet uninstall, and interruption recovery. It uses temporary test settings and restores the user PATH. The terminal prints the separate `Redlight-installer-…json` evidence file. Keep it with your portable results ZIP.

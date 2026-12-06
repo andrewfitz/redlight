@@ -21,7 +21,7 @@ function Expect-Blocked([string]$Message, [scriptblock]$Action) {
 $scratch = Join-Path $FixtureRoot ('Redlight.ManualSetupFixture.' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($scratch) | Out-Null
 try {
-    $file = Join-Path $scratch 'Redlight-2.0.0-win-x64-setup-unsigned.exe'
+    $file = Join-Path $scratch 'Redlight-2.0.0-win-x64-setup.exe'
     [IO.File]::WriteAllText($file,'synthetic installer fixture')
     $basename = [IO.Path]::GetFileName($file)
     $expected = (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()

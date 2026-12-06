@@ -7,7 +7,6 @@ param(
     [switch]$AddToPath,
     [switch]$AutomaticUpdate,
     [switch]$RecoveryOnly,
-    [switch]$AllowUnsignedPackage,
     [switch]$ShowUninstallErrors
 )
 
@@ -87,7 +86,6 @@ function Assert-OwnedInstallation([string]$Directory) {
     Assert-OwnershipMarker $Directory
     $managed = Read-PayloadInventory $Directory
     $managed.Add('SHA256SUMS.txt', '')
-    $managed.Add('package-authenticity.psd1', '')
     $managedDirectories = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($name in $managed.Keys) {
         $separator = $name.LastIndexOf('/')
@@ -114,36 +112,14 @@ function Assert-OwnedInstallation([string]$Directory) {
     }
 }
 
-function Get-VerifiedSigner([string]$Path) {
-    $signature = Get-AuthenticodeSignature -LiteralPath $Path
-    if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) {
-        throw "Setup could not verify the Authenticode signature on $Path. Download the release from the official release page."
-    }
-    return $signature.SignerCertificate.Thumbprint
-}
-
+# The release ZIP is checked before this script runs: by Setup against the hash built
+# into it, or by the updater against the signed update manifest. Here every staged
+# file must match the package inventory.
 function Copy-VerifiedPayload([string]$StagingDirectory) {
     [void][IO.Directory]::CreateDirectory($StagingDirectory)
     [IO.File]::WriteAllText((Join-Path $StagingDirectory 'PACKAGE-ID'), $packageId)
     $stagedInventory = Join-Path $StagingDirectory 'SHA256SUMS.txt'
     [IO.File]::Copy((Join-Path $PSScriptRoot 'SHA256SUMS.txt'), $stagedInventory)
-    $authenticityFile = Join-Path $PSScriptRoot 'package-authenticity.psd1'
-    $signature = Get-AuthenticodeSignature -LiteralPath $PSCommandPath
-    $publisher = $null
-    if (-not ($AllowUnsignedPackage -and -not $AutomaticUpdate -and $signature.Status -eq 'NotSigned' -and
-            -not (Test-Path -LiteralPath $authenticityFile))) {
-        $publisher = Get-VerifiedSigner $PSCommandPath
-        $stagedManifest = Join-Path $StagingDirectory 'package-authenticity.psd1'
-        [IO.File]::Copy($authenticityFile, $stagedManifest)
-        if ((Get-VerifiedSigner $stagedManifest) -ne $publisher) {
-            throw 'The package inventory and setup script have different Authenticode signers.'
-        }
-        $manifest = Import-PowerShellDataFile -LiteralPath $stagedManifest
-        if ($manifest.SHA256 -notmatch '^[0-9a-f]{64}$' -or
-            (Get-FileHash -LiteralPath $stagedInventory).Hash -ne $manifest.SHA256) {
-            throw 'The package inventory does not match the signed manifest.'
-        }
-    }
 
     $entries = Read-PayloadInventory $StagingDirectory
     foreach ($entry in $entries.GetEnumerator()) {
@@ -156,10 +132,6 @@ function Copy-VerifiedPayload([string]$StagingDirectory) {
         [IO.File]::Copy($sourceFile, $stagedFile, $entry.Key -eq 'PACKAGE-ID')
         if ((Get-FileHash -LiteralPath $stagedFile).Hash -ne $entry.Value) {
             throw "Payload hash mismatch: $($entry.Key)"
-        }
-        if ($publisher -and $entry.Key -match '(^|/)redlight[^/]*\.(exe|dll)$' -and
-            (Get-VerifiedSigner $stagedFile) -ne $publisher) {
-            throw "The Authenticode signer of $($entry.Key) differs from setup."
         }
         Unblock-File -LiteralPath $stagedFile
     }
@@ -663,13 +635,8 @@ function Set-Shortcut([string]$Path, [string]$Target, [string]$Arguments) {
 }
 
 function Set-Integration([string]$Version) {
-    $signature = Get-AuthenticodeSignature -LiteralPath $installedScript
-    $policy = if ($signature.Status -eq 'NotSigned') { 'Bypass' } else { 'AllSigned' }
-    $publisher = if ($policy -eq 'AllSigned') {
-        $null = Get-VerifiedSigner $installedScript
-        $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
-    } else { 'Redlight development build' }
-    $uninstallCommand = '"{0}" -NoProfile -ExecutionPolicy {1}' -f $windowsPowerShell, $policy
+    $publisher = 'Andrew Fitzgerald'
+    $uninstallCommand = '"{0}" -NoProfile -ExecutionPolicy Bypass' -f $windowsPowerShell
     $uninstallArguments = '-File "{0}" -Uninstall' -f $uninstallLauncher
     [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($uninstallSubkey).Dispose()
     [void](New-ItemProperty -Path $uninstallKey -Name 'ProductId' -Value $packageId -PropertyType String -Force)

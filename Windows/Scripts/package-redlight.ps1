@@ -15,45 +15,12 @@ param(
     [ValidatePattern('\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z')]
     [string]$PackageVersion,
     [switch]$IncludeSymbols,
-    [switch]$SignRelease,
-    [ValidatePattern('\A[0-9A-Fa-f]{40}\z')]
-    [string]$SigningCertificateThumbprint,
-    [ValidateSet('CurrentUser', 'LocalMachine')]
-    [string]$SigningCertificateStoreLocation = 'CurrentUser',
-    [uri]$TimestampServer,
-    [string]$SignTool = 'signtool.exe'
+    # The RSA public key the installed updater trusts. Tests pass a disposable key.
+    [string]$UpdatePublicKey = (Join-Path $PSScriptRoot '../Packaging/UPDATE-PUBLIC-KEY.xml')
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-
-if ($SignRelease) {
-    if (!$SigningCertificateThumbprint -or !$TimestampServer -or !$TimestampServer.IsAbsoluteUri -or
-        $TimestampServer.Scheme -notin @('http', 'https') -or !$TimestampServer.Host -or
-        $TimestampServer.UserInfo -or $TimestampServer.Fragment) {
-        throw 'Release signing requires -SigningCertificateThumbprint and an absolute HTTP(S) RFC 3161 -TimestampServer URL without credentials or fragments.'
-    }
-    if (!$IsWindows) { throw 'Release signing requires Windows and Windows SDK SignTool.' }
-    if ([IO.Path]::GetFileName($SignTool) -ne 'signtool.exe') { throw 'Pass Windows SDK signtool.exe to -SignTool.' }
-    $signToolPath = if ($SignTool -eq 'signtool.exe') {
-        (Get-Command -Name 'signtool.exe' -CommandType Application | Select-Object -First 1).Source
-    } else {
-        (Get-Item -LiteralPath $SignTool).FullName
-    }
-    $storePath = "Cert:\$SigningCertificateStoreLocation\My\$SigningCertificateThumbprint"
-    $certificate = Get-Item -LiteralPath $storePath -ErrorAction SilentlyContinue
-    if (!$certificate -or !$certificate.HasPrivateKey) {
-        throw "The signing certificate and its private key must be available in $storePath."
-    }
-    $now = Get-Date
-    if ($now -lt $certificate.NotBefore -or $now -gt $certificate.NotAfter) {
-        throw "The signing certificate is outside its validity period: $storePath"
-    }
-} else {
-    foreach ($option in @('SigningCertificateThumbprint', 'SigningCertificateStoreLocation', 'TimestampServer', 'SignTool')) {
-        if ($PSBoundParameters.ContainsKey($option)) { throw "-$option requires -SignRelease." }
-    }
-}
 
 $source = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $version = if ($PackageVersion) { $PackageVersion } else { (Get-Content -LiteralPath (Join-Path $source 'VERSION') -Raw).Trim() }
@@ -66,7 +33,6 @@ $rootPath = Join-Path $output $package
 $symbolZip = Join-Path $output "$package-symbols.zip"
 $reportPath = Join-Path $output "$package-inventory.json"
 $destinations = @($zipPath, $rootPath, "$zipPath.sha256", $reportPath)
-if ($SignRelease) { $destinations += "$zipPath.psd1" }
 if ($IncludeSymbols) { $destinations += $symbolZip }
 foreach ($destination in $destinations) {
     if (Test-Path -LiteralPath $destination) { throw "Output already exists: $destination" }
@@ -187,7 +153,6 @@ function New-SymbolBundle([string]$ProductArchiveHash) {
         schemaVersion = 1
         version = $version
         architecture = $Architecture
-        signed = [bool]$SignRelease
         productArchive = "$package.zip"
         productArchiveSha256 = $ProductArchiveHash
         modules = @($entries)
@@ -195,23 +160,6 @@ function New-SymbolBundle([string]$ProductArchiveHash) {
     if ($env:GITHUB_SHA) { $manifest['sourceRevision'] = $env:GITHUB_SHA }
     [IO.File]::WriteAllText((Join-Path $symbolStage 'symbols.json'), (($manifest | ConvertTo-Json -Depth 4) + "`n"))
     [IO.Compression.ZipFile]::CreateFromDirectory($symbolStage, (Join-Path $work "$package-symbols.zip"))
-}
-
-function Add-ReleaseSignature([string]$Path) {
-    $signingOptions = @('sign', '/s', 'My', '/sha1', $SigningCertificateThumbprint,
-        '/fd', 'SHA256', '/tr', $TimestampServer.AbsoluteUri, '/td', 'SHA256')
-    if ($SigningCertificateStoreLocation -eq 'LocalMachine') { $signingOptions += '/sm' }
-
-    & $signToolPath @signingOptions $path | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "Signing or timestamping failed for $path (exit $LASTEXITCODE)." }
-    & $signToolPath verify /pa /all /tw $path | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "Signature or timestamp verification failed for $path (exit $LASTEXITCODE)." }
-    $signature = Get-AuthenticodeSignature -LiteralPath $path
-    if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
-        !$signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $SigningCertificateThumbprint -or
-        !$signature.TimeStamperCertificate) {
-        throw "Expected a trusted embedded signature from $SigningCertificateThumbprint and a trusted timestamp on $path."
-    }
 }
 
 function Test-PeImage([string]$Path) {
@@ -332,51 +280,22 @@ try {
     [IO.File]::WriteAllText((Join-Path $stage 'VERSION'), "$version`n")
     [IO.File]::WriteAllText((Join-Path $stage 'ARCHITECTURE'), "$Architecture`n")
 
-    if ($SignRelease) {
-        Add-PayloadFile (Join-Path $source 'Windows/Packaging/Update-Redlight.ps1') 'Update-Redlight.ps1'
-    }
+    Add-PayloadFile (Join-Path $source 'Windows/Packaging/Update-Redlight.ps1') 'Update-Redlight.ps1'
+    Add-PayloadFile (Get-Item -LiteralPath $UpdatePublicKey).FullName 'UPDATE-PUBLIC-KEY.xml'
 
     $payload = @(foreach ($file in (Get-RelativeFiles $stage)) {
         $path = Join-Path $stage $file
-        $isPe = Test-PeImage $path
-        $signing = if ($isPe) { 'unchecked' } else { 'not-applicable' }
-        if ($SignRelease) {
-            if ($productBinaries.Contains($file) -or $file -in 'Install-Redlight.ps1', 'Update-Redlight.ps1') {
-                Add-ReleaseSignature $path
-                $signing = 'publisher'
-            } elseif ($isPe) {
-                $signature = Get-AuthenticodeSignature -LiteralPath $path
-                if ($signature.Status -eq 'NotSigned') {
-                    Add-ReleaseSignature $path
-                    $signing = 'publisher-signed-dependency'
-                } else {
-                    & $signToolPath verify /pa /all $path | Out-Host
-                    if ($LASTEXITCODE -ne 0 -or $signature.Status -ne 'Valid' -or
-                        $signature.SignatureType -ne 'Authenticode' -or !$signature.SignerCertificate) {
-                        throw "Expected a valid embedded vendor signature on $path."
-                    }
-                    $signing = 'vendor'
-                }
-            }
-        }
         [pscustomobject]@{
             path = $file
             bytes = (Get-Item -LiteralPath $path).Length
             sha256 = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant()
             swiftRuntime = $runtimeFiles.Contains($file)
-            pe = $isPe
-            signature = $signing
+            pe = Test-PeImage $path
         }
     })
     $inventory = foreach ($entry in $payload) { "$($entry.sha256)  $($entry.path)" }
     $inventoryPath = Join-Path $stage 'SHA256SUMS.txt'
     [IO.File]::WriteAllText($inventoryPath, (($inventory -join "`n") + "`n"))
-    if ($SignRelease) {
-        $packageAuthenticity = Join-Path $stage 'package-authenticity.psd1'
-        $inventoryHash = (Get-FileHash -LiteralPath $inventoryPath).Hash.ToLowerInvariant()
-        [IO.File]::WriteAllText($packageAuthenticity, "@{ SHA256 = '$inventoryHash' }`r`n", [Text.UTF8Encoding]::new($true))
-        Add-ReleaseSignature $packageAuthenticity
-    }
 
     $tempZip = Join-Path $work "$package.zip"
     $archive = [IO.Compression.ZipFile]::Open($tempZip, [IO.Compression.ZipArchiveMode]::Create)
@@ -397,19 +316,12 @@ try {
     finally { $archive.Dispose() }
 
     $zipHash = (Get-FileHash -LiteralPath $tempZip).Hash.ToLowerInvariant()
-    if ($SignRelease) {
-        $manifest = Join-Path $work "$package.zip.psd1"
-        $metadata = "@{ Version = '$version'; Architecture = '$Architecture'; FileName = '$package.zip'; SHA256 = '$zipHash' }"
-        [IO.File]::WriteAllText($manifest, "$metadata`r`n", [Text.Encoding]::Unicode)
-        Add-ReleaseSignature $manifest
-    }
     if ($IncludeSymbols) { New-SymbolBundle $zipHash }
     $report = [ordered]@{
         schemaVersion = 1
         version = $version
         architecture = $Architecture
         sourceRevision = $env:GITHUB_SHA
-        signed = [bool]$SignRelease
         archiveSha256 = $zipHash
         archiveBytes = (Get-Item -LiteralPath $tempZip).Length
         unpackedBytes = (Get-ChildItem -LiteralPath $stage -File -Recurse -Force | Measure-Object -Property Length -Sum).Sum
@@ -421,15 +333,13 @@ try {
     [IO.File]::WriteAllText((Join-Path $work 'archive.sha256'), "$zipHash  $package.zip`n")
     [IO.Directory]::Move($stage, $rootPath)
     [IO.File]::Move($tempZip, $zipPath)
-    if ($SignRelease) { [IO.File]::Move($manifest, "$zipPath.psd1") }
     [IO.File]::Move((Join-Path $work 'archive.sha256'), "$zipPath.sha256")
     [IO.File]::Move($inventoryReport, $reportPath)
     if ($IncludeSymbols) {
         [IO.File]::Move((Join-Path $work "$package-symbols.zip"), $symbolZip)
         Write-Host "Retained matching crash symbols at $symbolZip"
     }
-    $buildType = if ($SignRelease) { 'signed release' } else { 'unsigned development' }
-    Write-Host "Packaged $buildType build at $zipPath ($($report.archiveBytes) ZIP bytes, $($report.unpackedBytes) installed bytes, $($report.swiftRuntimeBytes) Swift runtime bytes)."
+    Write-Host "Packaged Redlight at $zipPath ($($report.archiveBytes) ZIP bytes, $($report.unpackedBytes) installed bytes, $($report.swiftRuntimeBytes) Swift runtime bytes)."
 }
 finally {
     Pop-Location

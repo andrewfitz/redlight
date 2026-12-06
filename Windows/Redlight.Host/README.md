@@ -12,7 +12,7 @@ The wire protocol uses the v9 request envelope with `v` and `command`. It accept
 
 `update [--open] --json` checks for releases without starting the host and writes an update result to stdout. `--open` opens the release page when an update is available. Failed checks, unsupported builds, and failures to open the release page exit with `1`.
 
-The default desktop profile also checks at startup and daily. Settings displays the available version. A signed per-user installation can stage an authenticated update in the background and install it after a successful normal Quit. Turning off **Update automatically** preserves release notifications. Custom profiles check only on request. The installer uses `quit --maintenance` to restore the display without triggering a staged update.
+The default desktop profile also checks at startup and daily. Settings displays the available version. A copy installed with Setup can stage a verified update in the background and install it after a successful normal Quit. Turning off **Update automatically** preserves release notifications. Custom profiles check only on request. The installer uses `quit --maintenance` to restore the display without triggering a staged update.
 
 Run the protocol and CLI tests from the repository root on Windows or macOS with the .NET 10 SDK.
 

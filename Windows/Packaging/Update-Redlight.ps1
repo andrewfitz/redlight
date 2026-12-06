@@ -79,15 +79,6 @@ function Exit-OperationLock($Lock) {
     finally { $Lock.File.Dispose() }
 }
 
-function Get-VerifiedSigner([string]$Path) {
-    $signature = Get-AuthenticodeSignature -LiteralPath $Path
-    if ($signature.Status -ne 'Valid' -or $signature.SignatureType -ne 'Authenticode' -or
-        !$signature.SignerCertificate -or !$signature.TimeStamperCertificate) {
-        throw "Missing trusted timestamped publisher signature on $Path."
-    }
-    return $signature.SignerCertificate
-}
-
 function Get-ShellArchitecture([string]$Path) {
     $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
     try {
@@ -103,44 +94,31 @@ function Get-ShellArchitecture([string]$Path) {
     } finally { $reader.Dispose() }
 }
 
-function Get-PublisherIdentity($Certificate) {
-    $authority = $Certificate.Extensions['2.5.29.35']
-    if (!$authority) { throw 'Update publisher mismatch: authority key identifier is missing.' }
-    return ([Convert]::ToBase64String($Certificate.SubjectName.RawData) + ':' +
-        [Convert]::ToBase64String($Certificate.IssuerName.RawData) + ':' + [Convert]::ToBase64String($authority.RawData))
-}
-
-function Get-IssuerPublicKey($Certificate) {
-    $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()
-    try {
-        # Authenticode already validates timestamped trust. This chain resolves the
-        # actual issuer, including for a correctly timestamped but now expired leaf.
-        $chain.ChainPolicy.RevocationMode = 'NoCheck'
-        $chain.ChainPolicy.VerificationFlags = 'IgnoreNotTimeValid'
-        $chain.ChainPolicy.UrlRetrievalTimeout = [TimeSpan]::FromSeconds(5)
-        if (!$chain.Build($Certificate) -or $chain.ChainElements.Count -lt 2) {
-            throw 'Update publisher mismatch: could not verify the issuing certificate.'
-        }
-        $issuer = $chain.ChainElements[1].Certificate.PublicKey
-        return ($issuer.Oid.Value + ':' + [Convert]::ToBase64String($issuer.EncodedParameters.RawData) + ':' +
-            [Convert]::ToBase64String($issuer.EncodedKeyValue.RawData))
-    } finally { $chain.Dispose() }
+# Release manifests carry an RSA PKCS #1 v1.5 SHA-256 signature over these exact
+# fields. new-update-manifest.ps1 produces the same message when it signs.
+function Get-UpdateMessage([string]$Name, [string]$ManifestVersion, [string]$Machine, [string]$Hash) {
+    return [Text.Encoding]::UTF8.GetBytes("Redlight Windows update`n$Name`n$ManifestVersion`n$Machine`n$Hash`n")
 }
 
 function Get-VerifiedManifest([string]$Path) {
     if ([IO.FileInfo]::new($Path).Length -gt 128KB) { throw 'Update manifest exceeds the size limit.' }
-    $signer = Get-VerifiedSigner $Path
-    if ($signer.Thumbprint -ne $publisher.Thumbprint -and (
-        (Get-PublisherIdentity $signer) -cne (Get-PublisherIdentity $publisher) -or
-        (Get-IssuerPublicKey $signer) -cne (Get-IssuerPublicKey $publisher))) {
-        throw 'Update publisher mismatch.'
-    }
     $data = Import-PowerShellDataFile -LiteralPath $Path
     if ($data.Version -cne $Version -or $data.Architecture -cne $architecture -or
-        $data.FileName -cne $fileName -or $data.SHA256 -isnot [string] -or $data.SHA256 -notmatch '\A[0-9a-f]{64}\z') {
+        $data.FileName -cne $fileName -or $data.SHA256 -isnot [string] -or $data.SHA256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+        $data.Signature -isnot [string] -or $data.Signature.Length -gt 1024) {
         throw 'Unexpected update manifest metadata.'
     }
-    return @{ SHA256 = $data.SHA256; Thumbprint = $signer.Thumbprint }
+    try { $signature = [Convert]::FromBase64String($data.Signature) }
+    catch { throw 'Update manifest signature mismatch.' }
+    $key = [Security.Cryptography.RSA]::Create()
+    try {
+        $key.FromXmlString([IO.File]::ReadAllText($updatePublicKey))
+        if ($key.KeySize -lt 3072 -or !$key.VerifyData((Get-UpdateMessage $fileName $Version $architecture $data.SHA256),
+                $signature, [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)) {
+            throw 'Update manifest signature mismatch.'
+        }
+    } finally { $key.Dispose() }
+    return @{ SHA256 = $data.SHA256 }
 }
 
 function Assert-VerifiedArchive([string]$Path, [string]$Hash) {
@@ -242,14 +220,10 @@ function Receive-Asset([uri]$Uri, [string]$Destination, [long]$Limit, [switch]$R
     throw 'Too many attempts to resolve the update asset URL.'
 }
 
-function Get-VerifiedInstalledVersion($Signer) {
+function Get-InstalledVersion {
     $shell = Join-Path $PSScriptRoot 'RedlightShell.exe'
     $assembly = Join-Path $PSScriptRoot 'RedlightShell.dll'
-    foreach ($component in @($shell, $assembly, $hostPath)) {
-        if ((Get-VerifiedSigner $component).Thumbprint -ne $Signer.Thumbprint) {
-            throw "Installed component publisher mismatch: $component."
-        }
-    }
+    if (![IO.File]::Exists($updatePublicKey)) { throw 'The installed update key is missing.' }
     $installed = [Diagnostics.FileVersionInfo]::GetVersionInfo($assembly).ProductVersion.Split('+')[0]
     if ((Get-ShellArchitecture $shell) -cne $architecture -or
         [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ARCHITECTURE')).Trim() -cne $architecture -or
@@ -262,12 +236,12 @@ function Get-VerifiedInstalledVersion($Signer) {
 $local = [Environment]::GetFolderPath('LocalApplicationData')
 if ($PSScriptRoot -ne (Join-Path $local 'Programs\Redlight')) { throw 'Updates require a per-user installation.' }
 $hostPath = Join-Path $PSScriptRoot 'Redlight.Host.exe'
+$updatePublicKey = Join-Path $PSScriptRoot 'UPDATE-PUBLIC-KEY.xml'
 $architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
 if ($architecture -notin 'arm64', 'x64') { throw 'Unsupported update architecture.' }
 if ($Mode -in 'Stage', 'Install' -and !$Version) { throw 'Updates require a newer version.' }
 if ($Mode -ne 'Install') {
-    $publisher = Get-VerifiedSigner $PSCommandPath
-    $installed = Get-VerifiedInstalledVersion $publisher
+    $installed = Get-InstalledVersion
     if ($Mode -eq 'Probe') { return }
     if ($Mode -eq 'Stage' -and [version]$Version -le $installed) { throw 'Updates require a newer version.' }
 }
@@ -285,7 +259,6 @@ $updateLock = $null
 $locks = @()
 $work = $null
 $mayRelaunch = $false
-$restartThumbprint = $null
 $installSucceeded = $false
 $exitCode = 0
 try {
@@ -350,22 +323,20 @@ try {
         $loadedScript = [IO.File]::OpenRead($PSCommandPath)
         [IO.File]::WriteAllText($logPath, '')
         Write-InstallLog "Installing Redlight $Version."
-        # The managed launcher authenticates and locks the host and this script
-        # through loading. Acknowledge loading before cold Authenticode checks.
+        # The managed launcher locks the host and this script through loading.
+        # Acknowledge loading before the slower verification below.
         [Console]::WriteLine('Redlight updater ready')
         if (!$parent.WaitForExit(30000)) {
             Write-InstallLog 'The installed host did not quit before the installation deadline.'
             exit 1
         }
         $mayRelaunch = $true
-        $publisher = Get-VerifiedSigner $PSCommandPath
-        $restartThumbprint = $publisher.Thumbprint
         if ($parent.ExitCode -ne 0) { throw 'The installed host exited with an error.' }
     } finally {
         if ($loadedScript) { $loadedScript.Dispose() }
         if ($parent) { $parent.Dispose() }
     }
-    if ([version]$Version -le (Get-VerifiedInstalledVersion $publisher)) { throw 'Updates require a newer version.' }
+    if ([version]$Version -le (Get-InstalledVersion)) { throw 'Updates require a newer version.' }
 
     foreach ($asset in @($manifestPath, $zipPath)) { $locks += [IO.File]::OpenRead($asset) }
     $manifest = Get-VerifiedManifest $manifestPath
@@ -389,15 +360,13 @@ try {
             } finally { $stream.Dispose() }
         }
     } finally { $archive.Dispose() }
-    if ((Get-VerifiedSigner (Join-Path $payload 'Install-Redlight.ps1')).Thumbprint -ne $manifest.Thumbprint -or
-        [IO.File]::ReadAllText((Join-Path $payload 'VERSION')).Trim() -cne $Version -or
+    if ([IO.File]::ReadAllText((Join-Path $payload 'VERSION')).Trim() -cne $Version -or
         [IO.File]::ReadAllText((Join-Path $payload 'ARCHITECTURE')).Trim() -cne $architecture) {
         throw 'Unexpected update payload.'
     }
     & (Join-Path $payload 'Install-Redlight.ps1') -AutomaticUpdate *>&1 |
         ForEach-Object { Write-InstallLog ([string]$_) }
     $installSucceeded = $true
-    $restartThumbprint = $manifest.Thumbprint
     Write-InstallLog "Redlight $Version installed."
 } catch {
     if ($Mode -ne 'Install' -or !$mayRelaunch) { throw }
@@ -417,13 +386,7 @@ try {
             try {
                 Assert-RegularPath $PSScriptRoot
                 Assert-RegularPath $hostPath
-                $restartHost = [IO.File]::OpenRead($hostPath)
-                try {
-                    if (!$restartThumbprint -or (Get-VerifiedSigner $hostPath).Thumbprint -ne $restartThumbprint) {
-                        throw 'The installed host does not match the verified signer.'
-                    }
-                    Start-Process -FilePath $hostPath -WorkingDirectory $PSScriptRoot
-                } finally { $restartHost.Dispose() }
+                Start-Process -FilePath $hostPath -WorkingDirectory $PSScriptRoot
             }
             catch { Write-InstallLog ("Could not restart Redlight: " + $_.Exception.Message); $exitCode = 1 }
         }

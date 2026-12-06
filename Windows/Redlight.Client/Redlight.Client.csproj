@@ -4,7 +4,4 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
-  <ItemGroup>
-    <Compile Include="../Shared/Authenticode.cs" Link="Authenticode.cs" />
-  </ItemGroup>
 </Project>

@@ -7,10 +7,6 @@ on:
         description: Build and retain matching crash symbols for this validation run
         type: boolean
         default: false
-      signed-update:
-        description: Exercise signed update installation with a disposable certificate and a live timestamp service
-        type: boolean
-        default: false
   pull_request:
     paths:
       - '.github/workflows/windows-validation.yml'
@@ -123,28 +119,22 @@ jobs:
           PRODUCT_ARCHIVE: ${{ steps.validation.outputs.product-archive }}
           ISCC: ${{ steps.inno.outputs.compiler }}
         run: |
-          $setup = ./Windows/Scripts/package-setup.ps1 -Archive $env:PRODUCT_ARCHIVE -OutputDirectory $env:RUNNER_TEMP -Iscc $env:ISCC -UnsignedDevelopment
+          $setup = ./Windows/Scripts/package-setup.ps1 -Archive $env:PRODUCT_ARCHIVE -OutputDirectory $env:RUNNER_TEMP -Iscc $env:ISCC
           "installer=$($setup.FullName)" >> $env:GITHUB_OUTPUT
           $env:Path = "$env:SystemRoot/System32;$env:SystemRoot"
           ./Windows/Scripts/test-install.ps1 -Archive $env:PRODUCT_ARCHIVE -SetupExe $setup.FullName -Headless
-      - name: Test package signing preflight and update trust
+      - name: Test update manifest signing and package architecture
         run: |
-          $kits = Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' KitsRoot10
-          $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
-          $signTool = Join-Path $kits "bin/10.0.26100.0/$arch/signtool.exe"
-          ./Windows/Scripts/tests/test-package-signing.ps1 -TestDirectory $env:RUNNER_TEMP -SignTool $signTool
+          ./Windows/Scripts/tests/test-update-manifest.ps1 -TestDirectory $env:RUNNER_TEMP
           ./Windows/Scripts/tests/test-package-architecture.ps1 -TestDirectory $env:RUNNER_TEMP
-      - name: Install and update a timestamped package
-        if: ${{ inputs.signed-update }}
+      - name: Install and update through the installed updater
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
           AUTOMATION_LIBRARY: ${{ steps.validation.outputs.automation-library }}
           SWIFT_RUNTIME: ${{ steps.validation.outputs.swift-runtime }}
-          CI_TIMESTAMP_SERVER: ${{ vars.WINDOWS_CI_TIMESTAMP_SERVER }}
           ISCC: ${{ steps.inno.outputs.compiler }}
         run: |
-          if (!$env:CI_TIMESTAMP_SERVER) { throw 'Configure the WINDOWS_CI_TIMESTAMP_SERVER repository variable.' }
-          ./Windows/Scripts/tests/test-signed-update.ps1 -Architecture $env:ARCHITECTURE -AutomationLibrary $env:AUTOMATION_LIBRARY -SwiftRuntimeDirectory $env:SWIFT_RUNTIME -TestDirectory $env:RUNNER_TEMP -TimestampServer $env:CI_TIMESTAMP_SERVER -Iscc $env:ISCC
+          ./Windows/Scripts/tests/test-update.ps1 -Architecture $env:ARCHITECTURE -AutomationLibrary $env:AUTOMATION_LIBRARY -SwiftRuntimeDirectory $env:SWIFT_RUNTIME -TestDirectory $env:RUNNER_TEMP -Iscc $env:ISCC
       # The archive and the installer are written to different folders. The artifact's root is
       # their common ancestor, so they are staged side by side: the Stream Deck and physical
       # jobs look for the archive at the root of the downloaded artifact.

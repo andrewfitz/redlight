@@ -128,7 +128,6 @@ function Assert-PhysicalSetupPayload([string]$ArchivePath, [string]$InstallerPat
 
 function Confirm-ManualPhysicalSetup([string]$SetupName) {
     Write-Host 'This test installs, reinstalls, and removes a disposable Redlight copy in this account. Use a fresh account and keep this desktop unlocked.'
-    if ($SetupName -clike '*-unsigned.exe') { Write-Host 'This is an unsigned development build. Continue only if you trust its source.' }
     Assert-True ((Read-Host 'Type TEST SETUP to approve installing and removing the fixture') -ceq 'TEST SETUP') 'Setup lifecycle test declined.'
 }
 
@@ -148,10 +147,9 @@ function Assert-ManualPhysicalState {
     Assert-True (!$active.Count) 'A Redlight command is active in this session.'
 }
 
-function Invoke-StandaloneSetup([bool]$AllowUnsigned, [int]$ExpectedExitCode, [string]$LogName) {
+function Invoke-StandaloneSetup([int]$ExpectedExitCode, [string]$LogName) {
     $log = Join-Path $testRoot $LogName
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"")
-    if ($AllowUnsigned) { $arguments += '/ALLOWUNSIGNED' }
     # Setup may restart the tray host. Wait for the wizard itself to exit.
     $process = Start-Process -FilePath $SetupExe -ArgumentList $arguments -PassThru
     try {
@@ -159,10 +157,6 @@ function Invoke-StandaloneSetup([bool]$AllowUnsigned, [int]$ExpectedExitCode, [s
         $process.WaitForExit()
         $exitCode = $process.ExitCode
     } finally { $process.Dispose() }
-    if (-not $AllowUnsigned -and $ExpectedExitCode -eq 0 -and (Test-Path -LiteralPath $log)) {
-        $unsignedConsent = (Get-Content -LiteralPath $log -Raw) -like '*Unsigned development builds require explicit consent*'
-        Assert-True (-not $unsignedConsent) 'Signed Setup entered the unsigned consent path.'
-    }
     if ($exitCode -ne $ExpectedExitCode) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log | Out-Host }
         throw "Standalone setup returned $exitCode, expected $ExpectedExitCode."
@@ -328,7 +322,7 @@ try {
         Assert-ManualPhysicalState
         $SetupExe = (Resolve-Path -LiteralPath $SetupExe).Path
         $setupName = [IO.Path]::GetFileName($SetupExe)
-        Assert-True ($setupName -cin @("$packageName-setup.exe", "$packageName-setup-unsigned.exe")) 'Setup must be the matching standalone installer for this ZIP.'
+        Assert-True ($setupName -ceq "$packageName-setup.exe") 'Setup must be the matching standalone installer for this ZIP.'
         $results.archiveSha256 = Get-VerifiedPhysicalFile $archivePath
         Assert-RedlightNativePayload $archivePath $packageName $platform.machine
         $results.architecture = $platform.name
@@ -361,30 +355,19 @@ try {
     $portableCli = Join-Path $package 'redlight.exe'
     $portableHost = Join-Path $package 'Redlight.Host.exe'
     $portableSetup = Join-Path $package 'Install-Redlight.ps1'
-    $setupOptions = @{}
-    $unsigned = -not (Test-Path -LiteralPath (Join-Path $package 'package-authenticity.psd1'))
-    if ($unsigned) {
+    $inventoryPath = Join-Path $package 'SHA256SUMS.txt'
+    $inventory = [IO.File]::ReadAllBytes($inventoryPath)
+    try {
+        $modifiedInventory = [Text.Encoding]::UTF8.GetString($inventory)
+        $firstHashCharacter = if ($modifiedInventory[0] -eq '0') { '1' } else { '0' }
+        [IO.File]::WriteAllText($inventoryPath, $firstHashCharacter + $modifiedInventory.Substring(1))
         $rejected = $false
         try { & $portableSetup }
-        catch { $rejected = $_.Exception.Message -like '*could not verify the Authenticode signature*' }
-        Assert-True ($rejected -and -not (Test-Path -LiteralPath $installed)) 'Setup accepted an unsigned ZIP without an explicit opt-in.'
-        $setupOptions.AllowUnsignedPackage = $true
-        $results.rejectedUnsigned = $true
-    } else {
-        $inventoryPath = Join-Path $package 'SHA256SUMS.txt'
-        $inventory = [IO.File]::ReadAllBytes($inventoryPath)
-        try {
-            $modifiedInventory = [Text.Encoding]::UTF8.GetString($inventory)
-            $firstHashCharacter = if ($modifiedInventory[0] -eq '0') { '1' } else { '0' }
-            [IO.File]::WriteAllText($inventoryPath, $firstHashCharacter + $modifiedInventory.Substring(1))
-            $rejected = $false
-            try { & $portableSetup }
-            catch { $rejected = $_.Exception.Message -like '*does not match the signed manifest*' }
-            Assert-True ($rejected -and -not (Test-Path -LiteralPath $installed)) 'Setup accepted a modified signed-package inventory.'
-            $results.rejectedModifiedSignedInventory = $true
-        }
-        finally { [IO.File]::WriteAllBytes($inventoryPath, $inventory) }
+        catch { $rejected = $_.Exception.Message -like '*Payload hash mismatch*' }
+        Assert-True ($rejected -and -not (Test-Path -LiteralPath $installed)) 'Setup accepted a package whose files do not match its inventory.'
+        $results.rejectedModifiedInventory = $true
     }
+    finally { [IO.File]::WriteAllBytes($inventoryPath, $inventory) }
     $portableVersion = (& $portableCli --version | Out-String).Trim()
     # A Git build shows the abbreviated commit alongside the release version.
     $versionPattern = '\A' + [regex]::Escape($version) + '(?: \([0-9a-f]{12}\))?\z'
@@ -409,7 +392,7 @@ try {
     [IO.File]::WriteAllText($unrelatedFile, 'preserve this')
     [IO.File]::WriteAllText($unrelatedInventory, 'unrelated inventory')
     $rejected = $false
-    try { & $portableSetup @setupOptions }
+    try { & $portableSetup }
     catch { $rejected = $_.Exception.Message -like '*cannot identify a Redlight installation*' }
     Assert-True ($rejected -and [IO.File]::ReadAllText($unrelatedFile) -eq 'preserve this') 'Setup modified a directory it does not own.'
     Remove-Item -LiteralPath $unrelatedFile, $unrelatedInventory
@@ -422,7 +405,7 @@ try {
     $heldSetupLock = [IO.File]::Open($setupLockPath, 'OpenOrCreate', 'ReadWrite', 'None')
     try {
         $rejected = $false
-        try { & $portableSetup @setupOptions }
+        try { & $portableSetup }
         catch { $rejected = $_.Exception.Message -like '*Another Redlight setup is running*' }
         Assert-True ($rejected -and -not (Test-Path -LiteralPath $installed)) 'Setup ran while its per-user lock was held.'
     }
@@ -433,24 +416,18 @@ try {
     $squatter = [Threading.EventWaitHandle]::new($false, 'ManualReset', "Global\Redlight.Setup.$identity")
     try {
         if ($SetupExe) {
-            if ($unsigned) {
-                $log = Invoke-StandaloneSetup $false 7 'setup-consent.log'
-                Assert-True ((Get-Content -LiteralPath $log -Raw) -like '*require explicit consent*') 'Setup rejected the unsigned build for the wrong reason.'
-                Assert-True (-not (Test-Path -LiteralPath $installed)) 'The standalone installer accepted unsigned payload without consent.'
-                $results.standaloneRejectedUnsigned = $true
-            }
             # Reproduce launching Setup from a terminal whose module path omits
             # Windows PowerShell's inbox modules. The subsequent upgrade uses the normal path.
             $originalModulePath = $env:PSModulePath
             try {
                 $env:PSModulePath = Join-Path $testRoot 'terminal-modules'
-                $null = Invoke-StandaloneSetup $unsigned 0 'setup-install.log'
+                $null = Invoke-StandaloneSetup 0 'setup-install.log'
             }
             finally { $env:PSModulePath = $originalModulePath }
             $results.standaloneInstallWithCustomModulePath = $true
             $results.standaloneInstall = $true
         } else {
-            & $portableSetup @setupOptions
+            & $portableSetup
         }
         $ownsInstallation = $true
     }
@@ -486,7 +463,7 @@ try {
     if ($SetupExe) {
         $duplicate = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Cinesomatic.Redlight_is1'
         Assert-True (-not (Test-Path -LiteralPath $duplicate)) 'The standalone installer registered a duplicate Installed Apps entry.'
-        $null = Invoke-StandaloneSetup $unsigned 0 'setup-upgrade.log'
+        $null = Invoke-StandaloneSetup 0 'setup-upgrade.log'
         Assert-True ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion) -eq $version) 'Standalone upgrade changed the Installed Apps version.'
         Assert-True ((Get-OptionalRegistryValue $runKey) -eq $hostCommand) 'Standalone upgrade lost the login preference.'
         $results.standaloneUpgrade = $true
@@ -495,13 +472,13 @@ try {
     $unownedFile = Join-Path $installed 'user-file.txt'
     [IO.File]::WriteAllText($unownedFile, 'keep this')
     $rejected = $false
-    try { & $portableSetup @setupOptions }
+    try { & $portableSetup }
     catch { $rejected = $_.Exception.Message -like '*Move this file or folder*' }
     Assert-True ($rejected -and [IO.File]::ReadAllText($unownedFile) -eq 'keep this') 'Setup did not preserve an unowned file.'
     Remove-Item -LiteralPath $unownedFile
     [IO.Directory]::Move($installed, $backup)
     [void][IO.Directory]::CreateDirectory($stage)
-    & $portableSetup @setupOptions -AddToPath
+    & $portableSetup -AddToPath
     Assert-True ((Test-Path -LiteralPath $cli) -and -not (Test-Path -LiteralPath $backup)) 'Setup did not recover an interrupted upgrade.'
     Assert-True (-not (Test-Path -LiteralPath $stage)) 'Setup did not recover an abandoned staging directory.'
     Assert-True (-not (Test-Path -LiteralPath $recoveryLauncher)) 'Successful setup retained an upgrade recovery launcher.'
@@ -543,9 +520,9 @@ try {
         $null = Invoke-Cli $cli @('color', '42')
         $null = Invoke-Cli $cli @('off')
         if ($SetupExe) {
-            $null = Invoke-StandaloneSetup $unsigned 0 'setup-reinstall-while-running.log'
+            $null = Invoke-StandaloneSetup 0 'setup-reinstall-while-running.log'
         } else {
-            & $portableSetup @setupOptions
+            & $portableSetup
         }
         Assert-True ($before.HasExited -and $before.ExitCode -eq 0) 'The original host survived upgrade or failed on shutdown.'
         Assert-True ($window.WaitForExit(10000)) 'The shell survived upgrade.'
@@ -605,7 +582,7 @@ try {
     $results.restoredUserPath = $true
     Assert-True ((Get-ChildItem -LiteralPath $env:REDLIGHT_PROFILE_DIR -File | Measure-Object).Count -gt 0) 'Uninstall removed settings.'
     $results.uninstall = $true
-    & $portableSetup @setupOptions -NoStartAtLogin
+    & $portableSetup -NoStartAtLogin
     Assert-True (-not (Get-OptionalRegistryValue $runKey)) 'Setup did not respect -NoStartAtLogin.'
     $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $recoveryCommand = '"{0}" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy RemoteSigned -File "{1}" -RecoveryOnly' -f $windowsPowerShell, $recoveryLauncher

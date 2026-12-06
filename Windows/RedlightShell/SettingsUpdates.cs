@@ -38,7 +38,7 @@ internal sealed partial class SettingsPage
             on => new { command = "automaticUpdates", value = on });
         toggle.Input.IsEnabled = eligible;
         var detail = eligible ? "Download verified updates in the background and install them when Redlight next quits."
-            : Value(updates, "eligibilityReason") ?? "Automatic updates require a signed per-user installation. You can still check for updates.";
+            : Value(updates, "eligibilityReason") ?? "Automatic updates require Redlight installed with Setup. You can still check for updates.";
         ToolTipService.SetToolTip(toggle, detail);
         AutomationProperties.SetHelpText(toggle.Input, detail);
         AddDividedRow(general, LabeledRow("Update automatically", toggle));
